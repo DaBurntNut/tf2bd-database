@@ -1307,13 +1307,37 @@ class CliTests(unittest.TestCase):
         # Use a temporary snapshot path so tests never touch the repository file.
         argv = ["--database", str(self.database), "--snapshot", str(self.root / "snapshot.json"), *extra]
         stdout, stderr = io.StringIO(), io.StringIO()
+        # A runner sets GITHUB_STEP_SUMMARY and GITHUB_OUTPUT on every step.
+        # Inheriting them would make these tests take a different path on CI
+        # than on a laptop -- and write into the real job summary -- so the
+        # whole GITHUB_ namespace is dropped and each test opts in via ``env``.
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("GITHUB_")}
+        environment.update(env or {})
         with (
-            mock.patch.dict(os.environ, env or {}, clear=False),
+            mock.patch.dict(os.environ, environment, clear=True),
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
         ):
             code = main(argv)
         return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_a_runners_github_environment_does_not_leak_into_a_cli_test(self):
+        """These tests must not behave differently inside GitHub Actions.
+
+        A runner exports GITHUB_STEP_SUMMARY and GITHUB_OUTPUT to every step.
+        Inheriting them made a CLI test take a path on CI that it never took
+        locally, and write into the real job summary while doing it.
+        """
+        leaked = self.root / "ambient-summary.md"
+        ambient = {
+            "GITHUB_STEP_SUMMARY": str(leaked),
+            "GITHUB_OUTPUT": str(self.root / "ambient-output.txt"),
+        }
+        with mock.patch.dict(os.environ, ambient, clear=False):
+            code, _, _ = self.run_cli("--database", str(self.root / "missing.json"))
+        self.assertEqual(code, 2)
+        self.assertFalse(leaked.exists(), "the ambient step summary was written to")
+        self.assertFalse((self.root / "ambient-output.txt").exists())
 
     def test_the_log_says_would_update_on_a_dry_run_and_updated_for_real(self):
         """Two different words for the same run, and nothing pinned which one
