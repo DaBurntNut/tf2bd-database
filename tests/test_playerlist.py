@@ -507,6 +507,25 @@ class DisplayPathTests(unittest.TestCase):
             playerlist_module._redact_diagnostic_preview(deep_marker, len(deep_marker)),
         )
 
+    def test_a_nested_secret_is_omitted_when_the_scheme_itself_is_encoded(self):
+        """The recognisable ``https%3A`` spelling is not the only one.
+
+        Encode the scheme LETTERS too and no encoded-scheme pattern matches,
+        so the omission rests entirely on the other half of the test: percent
+        escapes next to a plain URL prefix. The surrounding value is longer
+        than the preview, so the escapes cannot be decoded and checked -- and
+        showing it anyway publishes a credential a reader can decode by hand.
+
+        Nothing covered this branch: the existing cases all contain
+        ``https%3A``, which short-circuits the check before the flag is read.
+        """
+        encoded_scheme = "%68%74%74%70%73%3A%2F%2F"  # "https://"
+        value = f"https://ok.invalid/{encoded_scheme}u%3Aghp_NESTEDSECRET%40evil.invalid/" + "z" * 80
+        self.assertGreater(len(value), playerlist_module.MAX_SHOWN_VALUE_CHARS)
+        shown = playerlist_module._shown(value)
+        self.assertNotIn("ghp_NESTEDSECRET", shown)
+        self.assertIn("too long to inspect safely", shown)
+
     def test_a_percent_encoded_field_name_cannot_hide_its_value(self):
         # A key can encode its own separator, so the raw spelling never looks
         # like a field name. Both the raw and the decoded spelling must redact.
