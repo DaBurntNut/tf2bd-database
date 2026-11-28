@@ -280,6 +280,48 @@ class UntouchedPathTests(unittest.TestCase):
         sync_module._atomic_write_bytes(target, b"long name\n")
         self.assertEqual(target.read_bytes(), b"long name\n")
 
+    def test_no_at_risk_ids_is_never_a_mass_removal(self):
+        """With nothing at risk there is no proportion to judge.
+
+        The second test divides the demotions by what the database could lose;
+        at zero that comparison is ``to_demote > 0``, which calls any removal
+        at all a mass removal and blocks the run.
+        """
+        self.assertFalse(
+            sync_module._looks_like_mass_removal(
+                removed=0,
+                baseline=0,
+                to_demote=sync_module.MASS_DEMOTION_MIN_DATABASE_IDS,
+                at_risk=0,
+            )
+        )
+        self.assertTrue(
+            sync_module._looks_like_mass_removal(
+                removed=0,
+                baseline=0,
+                to_demote=sync_module.MASS_DEMOTION_MIN_DATABASE_IDS,
+                at_risk=1,
+            )
+        )
+
+    def test_a_zero_file_descriptor_is_still_closed(self):
+        """``fd == 0`` is a real descriptor: stdin may simply be closed.
+
+        The guard exists to skip the close once the text handle owns the
+        descriptor, which it marks with -1. Treating 0 as "already handed
+        over" leaks the descriptor on every failure instead.
+        """
+        with (
+            mock.patch("sync_vorobey_hackerpolice.os.open", return_value=0),
+            mock.patch("sync_vorobey_hackerpolice.os.fstat") as fstat,
+            mock.patch("sync_vorobey_hackerpolice.os.close") as close,
+        ):
+            fstat.return_value = os.stat_result((0o040755, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+            with self.assertRaises(OSError):
+                sync_module._open_github_output(str(self.root / "out.txt"))
+
+        close.assert_called_once_with(0)
+
     def test_write_through_a_symlink_updates_the_target_and_keeps_the_link(self):
         """A symlinked playerlist must be edited, not replaced by a plain file.
 
@@ -294,6 +336,23 @@ class UntouchedPathTests(unittest.TestCase):
         self.assertTrue(link.is_symlink())
         self.assertEqual(real.read_bytes(), b"new\n")
         self.assertEqual(link.read_bytes(), b"new\n")
+
+    def test_write_through_a_symlink_whose_target_does_not_exist_yet(self):
+        """A dangling link is where the first snapshot or report lands.
+
+        Resolving strictly would raise instead of returning the path to
+        create, so the very first run through a prepared symlink would fail
+        while every later run succeeded.
+        """
+        missing = self.root / "not-yet.json"
+        link = self.root / "link.json"
+        link.symlink_to(missing)
+        self.assertFalse(missing.exists())
+
+        sync_module._atomic_write_bytes(link, b"first\n")
+
+        self.assertTrue(link.is_symlink())
+        self.assertEqual(missing.read_bytes(), b"first\n")
 
     def test_write_through_a_chain_of_symlinks_lands_on_the_final_file(self):
         real = self.root / "real.json"

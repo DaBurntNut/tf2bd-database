@@ -147,6 +147,45 @@ class ReportTests(unittest.TestCase):
 
                 self.assertIn("[U:1:100]", body)
 
+    def test_running_text_does_not_get_the_table_escapes(self):
+        """Outside a table there is no cell splitter, so the escape is just a backslash.
+
+        The docstring warns that escaping here would print a Windows path as
+        ``C:\\\\x``; nothing checked it, so the default could have flipped and
+        put a stray backslash into every path the header shows.
+        """
+        self.assertEqual(report_module._code("C:\\x.json"), "`C:\\x.json`")
+        self.assertEqual(report_module._code("a|b.json"), "`a|b.json`")
+        self.assertEqual(report_module._code("C:\\x.json", in_table=True), "`C:\\\\x.json`")
+
+    def test_an_angle_bracket_autolink_proof_is_rendered_inert(self):
+        """``<https://...>`` is an autolink: GFM turns it into a live link.
+
+        A proof that needs no redaction still must not become clickable by
+        accident, so the whole thing goes inside one code span rather than
+        being split into escaped text and a span.
+        """
+        cell = report_module._evidence_cell(["<https://ok.invalid/p>"])
+
+        self.assertEqual(cell, "`<https://ok.invalid/p>`")
+
+    def test_a_youtube_link_naming_two_videos_is_left_exactly_as_it_was(self):
+        """Two ``v`` values cannot both be the video a proof means.
+
+        Dropping the blank one makes the link look unambiguous and rewrites it
+        to a single canonical video, so the report would show a link the proof
+        never gave.
+        """
+        for link in (
+            "https://www.youtube.com/watch?v=&v=8vuiJpSXKY4",
+            "https://www.youtube.com/watch?v=8vuiJpSXKY4&v=",
+        ):
+            with self.subTest(link=link):
+                cell = report_module._evidence_cell([link])
+
+                self.assertIn(link, cell)
+                self.assertNotIn("youtu.be", cell)
+
     def test_ansi_escapes_cannot_repaint_the_job_log(self):
         """The workflow `cat`s this report into the job log: ESC must not survive."""
         change = Change("[U:1:100]", "\x1b[31mRED\x1b[0m", ("suspicious",), ("cheater",))
