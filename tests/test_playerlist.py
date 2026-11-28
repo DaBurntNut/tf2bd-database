@@ -742,6 +742,23 @@ class ValidateTests(unittest.TestCase):
         self.assertIn("integer too large to display", result.errors[0])
         self.assertLessEqual(len(result.errors[0]), 200)
 
+    def test_an_ordinary_bad_integer_steamid_is_named_in_the_message(self):
+        """The "too large" guard must fire for pathological ints ONLY.
+
+        The schema lets ``steamid`` be a bare integer, so a broken one is a
+        plain number a maintainer has to recognise. Lower the guard's
+        threshold and every message here degrades to the placeholder --
+        telling the maintainer a number was wrong but not which one, which is
+        the whole value of the message. Only the huge-integer test above
+        existed, and it passes just as happily when the guard is too eager.
+        """
+        for steamid in (-5, 2**64, 99999999999999999999):
+            with self.subTest(steamid=steamid):
+                result = validate({"players": [{"steamid": steamid, "attributes": ["cheater"]}]})
+                self.assertEqual(result.error_count, 1)
+                self.assertIn(str(steamid), result.errors[0])
+                self.assertNotIn("too large to display", result.errors[0])
+
     def test_validation_keeps_exact_counts_but_bounds_logged_details(self):
         players = [{"steamid": "not-a-steamid", "attributes": []} for _ in range(120)]
         result = validate({"players": players})

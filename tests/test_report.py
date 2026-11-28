@@ -1126,6 +1126,25 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report.count("| [Profile]("), 100)
         report.encode("utf-8")
 
+    def test_the_closing_sentence_escapes_a_steamid_it_cannot_vouch_for(self):
+        """The closing sentence is prose: no code span protects a value there.
+
+        It used to paste SteamIDs in raw, which is safe only while
+        normalize_steamid keeps returning ``[U:1:<digits>]`` -- an invariant
+        held in a different module. A canonical ID must still appear verbatim,
+        so real reports do not change, but anything else is escaped like any
+        other untrusted text.
+        """
+        canonical = render_report(self.info([Change("[U:1:7]", "n", ("suspicious",), ("cheater",))]))
+        self.assertIn("for this SteamID: [U:1:7];", canonical)
+
+        hostile = "[U:1:7] and @admin #1 <b>"
+        report = render_report(self.info([Change(hostile, "n", ("suspicious",), ("cheater",))]))
+        sentence = next(line for line in report.splitlines() if "nothing else is modified" in line)
+        self.assertNotIn(hostile, sentence)
+        for raw in ("@admin", "#1", "<b>"):
+            self.assertNotIn(raw, sentence)
+
     def test_the_report_drops_the_fewest_rows_that_fit(self):
         """Shrinking must not throw away more rows than the budget requires."""
         changes = [Change(f"[U:1:{1000 + n}]", "x" * 900, ("suspicious",), ("cheater",)) for n in range(200)]
@@ -1768,16 +1787,21 @@ class ClosingMessageTests(unittest.TestCase):
 
     def test_closing_sentence_is_bounded_for_a_huge_run(self):
         limit = report_module.MAX_CLOSING_STEAMIDS
-        at_limit = [Change(f"[U+{n}]", "n", ("suspicious",), ("cheater",)) for n in range(limit)]
-        over = [Change(f"[U+{n}]", "n", ("suspicious",), ("cheater",)) for n in range(limit + 25)]
+        # Canonical IDs: the closing sentence prints those verbatim, so the
+        # assertions below measure the cap and not the escaping of a
+        # placeholder shape that normalize_steamid never produces.
+        # Number from 1: account id 0 is unusable, and unusable IDs sort last,
+        # which would silently shift which IDs land inside the cap.
+        at_limit = [Change(f"[U:1:{n}]", "n", ("suspicious",), ("cheater",)) for n in range(1, limit + 1)]
+        over = [Change(f"[U:1:{n}]", "n", ("suspicious",), ("cheater",)) for n in range(1, limit + 26)]
         # At the cap, list every ID without an overflow suffix.
         at_cap = render_closing(at_limit, database="db.json")
         self.assertNotIn("more", at_cap)
-        self.assertIn(f"[U+{limit - 1}]", at_cap)  # The final ID is included.
+        self.assertIn(f"[U:1:{limit}]", at_cap)  # The final ID is included.
         closing = render_closing(over, database="db.json")
         self.assertIn(" and 25 more", closing)
-        self.assertIn(f"[U+{limit - 1}]", closing)  # IDs up to the cap are listed.
-        self.assertNotIn(f"[U+{limit}]", closing)  # IDs above the cap are omitted.
+        self.assertIn(f"[U:1:{limit}]", closing)  # IDs up to the cap are listed.
+        self.assertNotIn(f"[U:1:{limit + 1}]", closing)  # IDs above the cap are omitted.
         self.assertLess(len(closing), 4_000)
 
     def test_closing_sentence_counts_hidden_ids_with_thousands_separators(self):
