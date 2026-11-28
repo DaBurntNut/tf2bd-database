@@ -878,13 +878,18 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
     if not info.database_warnings:
         return []
 
+    # This block speaks only for the problems it lists. It used to add "and
+    # nothing was blocked", which is a claim about the whole run -- and a run
+    # can go ahead while refusing part of its work, so the line sat four lines
+    # under "Demotion: skipped ..." contradicting it. Whether anything was
+    # refused is reported once, in the header, by the code that decided it.
     shown = info.database_warnings[:MAX_DATABASE_WARNINGS]
     hidden = info.database_warnings_omitted + max(0, len(info.database_warnings) - len(shown))
     total = len(info.database_warnings) + info.database_warnings_omitted
     lines = [
         "> [!WARNING]",
         f"> **{_count(total)} {plural(total, 'problem', 'problems')} found in "
-        f"{_code(info.database_label)}.** The sync still ran and nothing was blocked. "
+        f"{_code(info.database_label)}.** {plural(total, 'This', 'These')} did not stop the sync. "
         f"Please fix {plural(total, 'it', 'them')} when you can.",
         ">",
     ]

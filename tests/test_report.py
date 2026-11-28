@@ -2574,12 +2574,16 @@ class DatabaseWarningTests(unittest.TestCase):
         body = render_report(self.info(database_warnings=("just the one",)))
         self.assertIn("**1 problem found in", body)
         self.assertNotIn("1 problems", body)
+        self.assertIn("This did not stop the sync.", body)
+        self.assertNotIn("These did not", body)
         self.assertIn("Please fix it when you can.", body)
         self.assertNotIn("fix them", body)
 
     def test_several_problems_read_as_several(self):
         body = render_report(self.info(database_warnings=("one", "two")))
         self.assertIn("**2 problems found in", body)
+        self.assertIn("These did not stop the sync.", body)
+        self.assertNotIn("This did not", body)
         self.assertIn("Please fix them when you can.", body)
         self.assertNotIn("fix it when", body)
 
@@ -2588,6 +2592,23 @@ class DatabaseWarningTests(unittest.TestCase):
         body = render_report(self.info(database_warnings=("kept",), database_warnings_omitted=1))
         self.assertIn("...and 1 more", body)
         self.assertIn("**2 problems found in", body)
+
+    def test_the_box_makes_no_claim_about_the_rest_of_the_run(self):
+        """A run can publish while refusing part of its work.
+
+        The box announced "The sync still ran and nothing was blocked" four
+        lines under "Demotion: **skipped - ...**", in the same pull request
+        body. It knows what it is listing; it does not know what the run did,
+        and the header already says that once.
+        """
+        skipped = "skipped - the current list contains 1 unusable SteamID entry"
+        body = render_report(self.info(database_warnings=("one", "two"), demotion_note=skipped))
+        self.assertIn(f"Demotion: **{skipped}**", body)
+        self.assertIn(
+            "**2 problems found in `Garou3299`.** These did not stop the sync. Please fix them when you can.",
+            body,
+        )
+        self.assertNotIn("nothing was blocked", body)
 
     def test_it_shows_up_even_when_there_is_nothing_else_to_report(self):
         """The no-changes path returns early; the warning must survive it."""
