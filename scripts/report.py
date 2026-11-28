@@ -101,6 +101,15 @@ _ESCAPES = {
     "`": "\\`",
     # Encode @ to prevent mention notifications.
     "@": "&#64;",
+    # Encode # for the same reason, and one more. A player name reaches the
+    # bot's pull request body verbatim, and GitHub reads "#12" there as a
+    # reference -- which posts a backlink on that issue -- while "Fixes #12"
+    # is a closing keyword that shuts the issue when the pull request merges.
+    # A player chooses their own name, so leaving # literal lets a stranger
+    # close this repository's issues through the bot. An entity renders as a
+    # plain # and matches neither parser. It also defuses a leading # being
+    # read as a heading.
+    "#": "&#35;",
     # Escape emphasis and strikethrough markers.
     "*": "\\*",
     "_": "\\_",
@@ -348,6 +357,8 @@ _YOUTUBE_ID_PATH = re.compile(r"^/(?:shorts|embed|live|v)/(?P<id>[A-Za-z0-9_-]+)
 # cannot survive just because the citation happened to use the short spelling.
 _YOUTUBE_SHORT = re.compile(r"^https?://youtu\.be/(?P<id>[A-Za-z0-9_-]+)(?:\?(?P<query>[^#]*))?(?:#.*)?$", re.ASCII)
 _VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]+$", re.ASCII)
+# The exact shape normalize_steamid emits; anything else is untrusted text.
+_CANONICAL_STEAMID = re.compile(r"^\[U:1:\d+\]$", re.ASCII)
 # Query keys that name a position in the video, and the forms YouTube accepts
 # for one: bare seconds ("42"), any of the hour/minute/second units in that
 # order ("42s", "5m", "2h", "1h30m", "1m30s", "1h2m3s"), and a trailing count
@@ -563,11 +574,28 @@ def _sorted_steamids(steamids: Sequence[str]) -> list[str]:
     return sorted(steamids, key=_steamid_sort_key)
 
 
+def _safe_steamid(steamid: str) -> str:
+    """A SteamID for RUNNING PROSE, where no code span protects it.
+
+    Every other untrusted string in this file goes through the one escape
+    table; the closing sentence pasted SteamIDs in raw. That is safe only
+    because ``normalize_steamid`` returns ``[U:1:<digits>]`` and nothing
+    else, so the sentence depends on an invariant held in another module --
+    exactly the "safe in one place and not the other" split the escaping
+    policy exists to prevent.
+
+    A canonical SteamID is returned verbatim, so real reports are unchanged
+    to the byte. Anything else is escaped like any other untrusted text.
+    """
+    return steamid if _CANONICAL_STEAMID.match(steamid) else _text(steamid)
+
+
 def _steamid_list(steamids: Sequence[str], limit: int = MAX_CLOSING_STEAMIDS) -> str:
     """Comma-separated SteamIDs, shortened with ``and N more`` past ``limit``."""
-    if len(steamids) <= limit:
-        return ", ".join(steamids)
-    return ", ".join(steamids[:limit]) + f" and {_count(len(steamids) - limit)} more"
+    safe = [_safe_steamid(steamid) for steamid in steamids]
+    if len(safe) <= limit:
+        return ", ".join(safe)
+    return ", ".join(safe[:limit]) + f" and {_count(len(safe) - limit)} more"
 
 
 def _change_sort_key(change: Change) -> tuple[bool, int]:
@@ -1045,12 +1073,19 @@ def render_report(info: RunInfo) -> str:
     """
     promotions, demotions = _prepare_changes(info)
     closing_sentence = render_closing(info.changes, database=info.database_label)
-    text = _render_body(info, MAX_CHANGE_TABLE_ROWS, MAX_REMOVED_TABLE_ROWS, promotions, demotions, closing_sentence)
-    for change_limit, removed_limit in _SHRINK_STEPS:
-        if _utf8_len(text) <= MAX_REPORT_BYTES:
-            break
-        text = _render_body(info, change_limit, removed_limit, promotions, demotions, closing_sentence)
-    # The memo only has to live as long as this report; dropping it here keeps a
-    # long-lived caller (or the test suite) from holding onto proof text.
-    _EVIDENCE_STATUS_CACHE.clear()
+    try:
+        text = _render_body(
+            info, MAX_CHANGE_TABLE_ROWS, MAX_REMOVED_TABLE_ROWS, promotions, demotions, closing_sentence
+        )
+        for change_limit, removed_limit in _SHRINK_STEPS:
+            if _utf8_len(text) <= MAX_REPORT_BYTES:
+                break
+            text = _render_body(info, change_limit, removed_limit, promotions, demotions, closing_sentence)
+    finally:
+        # The memo only has to live as long as this report; dropping it here keeps a
+        # long-lived caller (or the test suite) from holding onto proof text. In a
+        # ``finally`` because a render that does not finish is exactly when that
+        # matters: Ctrl-C between the two renders above used to leave every proof
+        # link of a half-built report sitting in a module global.
+        _EVIDENCE_STATUS_CACHE.clear()
     return _safe(_fit_body(text))

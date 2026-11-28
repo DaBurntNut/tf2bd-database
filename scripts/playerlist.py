@@ -27,6 +27,19 @@ MAX_STEAMID_INSTANCE = 2**20
 
 # Bound local reads; the fetch path uses the same limit.
 MAX_FILE_BYTES = 64 * 1024 * 1024
+_BYTES_PER_MIB = 1024 * 1024
+
+
+def size_limit_message(subject: str, limit_bytes: int) -> str:
+    """The one phrasing for "this thing is over the size limit".
+
+    Three call sites across two modules spelled out the same sentence and
+    the same ``// (1024 * 1024)``, and no test checked the number in any of
+    them -- so all three could print the limit in BYTES ("67108864 MiB")
+    and the suite stayed green. One sentence, tested once.
+    """
+    return f"{subject} is larger than the {limit_bytes // _BYTES_PER_MIB} MiB safety limit"
+
 
 CANONICAL_PREFIX = "[U:1:"
 CANONICAL_SUFFIX = "]"
@@ -61,6 +74,9 @@ MAX_SHOWN_VALUE_CHARS = 120
 # could fit the preview is rejected by it.
 _MAX_SHOWN_INT_BITS = MAX_SHOWN_VALUE_CHARS * 4
 MAX_VALIDATION_MESSAGES = 100
+# Bound how many unexpected key names one warning spells out. Anything past
+# this is counted rather than listed -- see _unexpected_keys.
+_MAX_SHOWN_KEYS = 3
 
 # CPython refuses to build an int from more than 4,300 digits by default; cap
 # the text before ``int()`` so the limit is ours and not a version-dependent
@@ -80,6 +96,11 @@ MIN_OPAQUE_CREDENTIAL_CHARS = 12
 SCHEMA_STEAMID = re.compile(r"\[[A-Za-z]:\d:\d+(?::\d+)?\]")
 SCHEMA_LAST_SEEN_KEYS = frozenset({"player_name", "time"})
 SCHEMA_ENTRY_KEYS = frozenset({"attributes", "last_seen", "proof", "steamid"})
+# The schema sets additionalProperties:false at every level, not just inside an
+# entry. A stray key beside "players", or inside "file_info", makes the editor
+# reject the whole file -- every subscriber loses the list, not one row.
+SCHEMA_TOP_LEVEL_KEYS = frozenset({"$schema", "file_info", "players"})
+SCHEMA_FILE_INFO_KEYS = frozenset({"authors", "description", "title", "update_url"})
 
 # Substrings that make a field or query-parameter name look like a credential.
 #
@@ -451,6 +472,21 @@ def _shown(value: Any) -> str:
     else:
         text = repr(value)
     return text if len(text) <= MAX_SHOWN_VALUE_CHARS else text[:MAX_SHOWN_VALUE_CHARS] + "…"
+
+
+def _unexpected_keys(keys: list[str]) -> str:
+    """Name the unexpected keys, counting any this refuses to list.
+
+    Reads as ``key: 'version'`` or ``keys: 'a', 'b', 'c' (2 more omitted)``.
+    Listing the first three and saying nothing about the rest makes a file
+    look fixed after three edits and then fails it again; every other cap in
+    here reports what it dropped.
+    """
+    label = "key" if len(keys) == 1 else "keys"
+    listed = ", ".join(_shown(key) for key in keys[:_MAX_SHOWN_KEYS])
+    if len(keys) > _MAX_SHOWN_KEYS:
+        listed += f" ({len(keys) - _MAX_SHOWN_KEYS} more omitted)"
+    return f"{label}: {listed}"
 
 
 # Bound paths included in diagnostics.
@@ -848,8 +884,7 @@ def load(path: Path) -> tuple[PlayerList, str]:
         # ValueError also covers paths the OS cannot encode (for example, NUL).
         raise PlayerListError(f"cannot read {display_path(path)}: {error_reason(exc)}") from exc
     if len(raw) > MAX_FILE_BYTES:
-        limit = MAX_FILE_BYTES // (1024 * 1024)
-        raise PlayerListError(f"{display_path(path)} is larger than the {limit} MiB safety limit")
+        raise PlayerListError(size_limit_message(display_path(path), MAX_FILE_BYTES))
     try:
         # utf-8-sig accepts UTF-8 files with or without a BOM.
         original = raw.decode("utf-8-sig")
@@ -923,15 +958,18 @@ def _check_declared_schema(result: ValidationResult, position: int, shown: str, 
     # unresolvable one already produced an error naming the same field, and one
     # problem per field is the rule everywhere else in here.
     if canonical is not None and isinstance(steamid, str) and not SCHEMA_STEAMID.fullmatch(steamid):
+        # Name the spelling that is really in the file. ``shown`` is the
+        # canonical id, so reusing it here prints the same value twice --
+        # "([U:1:500]) ... expected [U:1:500]" -- which tells the maintainer
+        # nothing about what to change.
         result.add_warning(
-            f"players[{position}] ({shown}) stores a steamid the declared schema rejects, expected {canonical}"
+            f"players[{position}] ({_shown(steamid)}) stores a steamid the declared schema rejects, "
+            f"expected {canonical}"
         )
 
     unexpected_entry = sorted(set(player) - SCHEMA_ENTRY_KEYS)
     if unexpected_entry:
-        shown_keys = ", ".join(_shown(key) for key in unexpected_entry[:3])
-        label = "key" if len(unexpected_entry) == 1 else "keys"
-        result.add_warning(f"players[{position}] ({shown}) has unexpected {label}: {shown_keys}")
+        result.add_warning(f"players[{position}] ({shown}) has unexpected {_unexpected_keys(unexpected_entry)}")
 
     if "last_seen" not in player:
         return
@@ -950,14 +988,50 @@ def _check_declared_schema(result: ValidationResult, position: int, shown: str, 
         result.add_warning(f"players[{position}] ({shown}) has a non-string 'last_seen.player_name'")
     unexpected = sorted(set(last_seen) - SCHEMA_LAST_SEEN_KEYS)
     if unexpected:
-        shown_keys = ", ".join(_shown(key) for key in unexpected[:3])
-        label = "key" if len(unexpected) == 1 else "keys"
-        result.add_warning(f"players[{position}] ({shown}) has unexpected 'last_seen' {label}: {shown_keys}")
+        result.add_warning(f"players[{position}] ({shown}) has unexpected 'last_seen' {_unexpected_keys(unexpected)}")
+
+
+def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> None:
+    """Warn about the file-level shape the declared schema refuses.
+
+    Per-entry keys are checked beside the entry that owns them. These two
+    levels have no entry to hang off, and the editor treats them exactly as
+    harshly: additionalProperties:false means one stray key at the top, or one
+    inside file_info, and the file will not load at all.
+
+    Warn rather than fail, matching every other schema-shape check here. The
+    sync reads and writes the file perfectly well either way, so a typo in a
+    hand-edited header must not stop the bot publishing -- it must only be
+    impossible to miss.
+
+    Only *unexpected* keys are reported, never missing ones. A caller may hold
+    a partial database -- every fixture in the suite is one -- and the schema's
+    required "$schema" is something a human deletes rather than a bot drops,
+    which the editor reports plainly the moment the file loads. An extra key is
+    the one that is easy to add and invisible afterwards.
+    """
+    unexpected_top = sorted(set(database) - SCHEMA_TOP_LEVEL_KEYS)
+    if unexpected_top:
+        result.add_warning(f"the file has unexpected top-level {_unexpected_keys(unexpected_top)}")
+
+    file_info = database.get("file_info")
+    if file_info is None:
+        return
+    if not isinstance(file_info, dict):
+        result.add_warning("'file_info' is not an object")
+        return
+    unexpected_info = sorted(set(file_info) - SCHEMA_FILE_INFO_KEYS)
+    if unexpected_info:
+        result.add_warning(f"'file_info' has unexpected {_unexpected_keys(unexpected_info)}")
+    authors = file_info.get("authors")
+    if "authors" in file_info and (not isinstance(authors, list) or not authors):
+        result.add_warning("'file_info.authors' must be a non-empty array, which the declared schema requires")
 
 
 def validate(database: PlayerList) -> ValidationResult:
     """Check the invariants this tool relies on (unique, usable SteamIDs)."""
     result = ValidationResult()
+    _check_schema_envelope(database, result)
 
     players = database.get("players")
     if not isinstance(players, list):

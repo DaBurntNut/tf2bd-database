@@ -507,6 +507,55 @@ class DisplayPathTests(unittest.TestCase):
             playerlist_module._redact_diagnostic_preview(deep_marker, len(deep_marker)),
         )
 
+    def test_the_size_limit_is_reported_in_mebibytes_not_bytes(self):
+        """The number in the sentence was never checked anywhere.
+
+        Three call sites each divided by ``1024 * 1024`` by hand, and every
+        test only looked for the words "safety limit". Break the arithmetic
+        and all three say "67108864 MiB" -- a number that reads as 64
+        terabytes -- while the suite stays green.
+        """
+        message = playerlist_module.size_limit_message("thing", 64 * 1048576)
+        self.assertEqual(message, "thing is larger than the 64 MiB safety limit")
+        # The real limit, phrased the way an operator actually sees it.
+        self.assertIn(
+            f"the {playerlist_module.MAX_FILE_BYTES // 1048576} MiB safety limit",
+            playerlist_module.size_limit_message("db.json", playerlist_module.MAX_FILE_BYTES),
+        )
+
+    def test_an_ordinary_long_url_is_still_shown_not_omitted(self):
+        """The omission must stay narrow, or every message turns into it.
+
+        A long URL with no percent escapes has nothing hidden inside it to
+        decode, so it is previewed normally. Widen the condition -- treat a
+        URL prefix as sufficient on its own -- and any long URL in a
+        validation message becomes the placeholder, which tells a maintainer
+        nothing about which value was wrong.
+        """
+        value = "https://example.invalid/" + "a" * 120
+        shown = playerlist_module._shown(value)
+        self.assertNotIn("omitted", shown)
+        self.assertIn("https://example.invalid/", shown)
+
+    def test_a_nested_secret_is_omitted_when_the_scheme_itself_is_encoded(self):
+        """The recognisable ``https%3A`` spelling is not the only one.
+
+        Encode the scheme LETTERS too and no encoded-scheme pattern matches,
+        so the omission rests entirely on the other half of the test: percent
+        escapes next to a plain URL prefix. The surrounding value is longer
+        than the preview, so the escapes cannot be decoded and checked -- and
+        showing it anyway publishes a credential a reader can decode by hand.
+
+        Nothing covered this branch: the existing cases all contain
+        ``https%3A``, which short-circuits the check before the flag is read.
+        """
+        encoded_scheme = "%68%74%74%70%73%3A%2F%2F"  # "https://"
+        value = f"https://ok.invalid/{encoded_scheme}u%3Aghp_NESTEDSECRET%40evil.invalid/" + "z" * 80
+        self.assertGreater(len(value), playerlist_module.MAX_SHOWN_VALUE_CHARS)
+        shown = playerlist_module._shown(value)
+        self.assertNotIn("ghp_NESTEDSECRET", shown)
+        self.assertIn("too long to inspect safely", shown)
+
     def test_a_percent_encoded_field_name_cannot_hide_its_value(self):
         # A key can encode its own separator, so the raw spelling never looks
         # like a field name. Both the raw and the decoded spelling must redact.
@@ -635,6 +684,14 @@ class DisplayPathTests(unittest.TestCase):
             ("Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
             ("Bearer eyJhbGciOi.eyJzdWIi.SflK", "eyJhbGciOi"),
             ("Bearer HUNTER2", "HUNTER2"),
+            # Word-shaped secrets: no digit, no punctuation, one case, short.
+            # An explicit separator is what redacts these -- prose never writes
+            # "Basic:" before a word -- and every case above carries a digit,
+            # so the shape rule redacts them whether the separator counts or
+            # not. Without one of these, dropping the separator rule leaks.
+            ("Basic: letmein", "letmein"),
+            ("Bearer: password", "password"),
+            ("Bearer = hunter", "hunter"),
         ):
             with self.subTest(value=value):
                 shown = redact_diagnostic_text(value)
@@ -741,6 +798,23 @@ class ValidateTests(unittest.TestCase):
         self.assertIn("unusable steamid", result.errors[0])
         self.assertIn("integer too large to display", result.errors[0])
         self.assertLessEqual(len(result.errors[0]), 200)
+
+    def test_an_ordinary_bad_integer_steamid_is_named_in_the_message(self):
+        """The "too large" guard must fire for pathological ints ONLY.
+
+        The schema lets ``steamid`` be a bare integer, so a broken one is a
+        plain number a maintainer has to recognise. Lower the guard's
+        threshold and every message here degrades to the placeholder --
+        telling the maintainer a number was wrong but not which one, which is
+        the whole value of the message. Only the huge-integer test above
+        existed, and it passes just as happily when the guard is too eager.
+        """
+        for steamid in (-5, 2**64, 99999999999999999999):
+            with self.subTest(steamid=steamid):
+                result = validate({"players": [{"steamid": steamid, "attributes": ["cheater"]}]})
+                self.assertEqual(result.error_count, 1)
+                self.assertIn(str(steamid), result.errors[0])
+                self.assertNotIn("too large to display", result.errors[0])
 
     def test_validation_keeps_exact_counts_but_bounds_logged_details(self):
         players = [{"steamid": "not-a-steamid", "attributes": []} for _ in range(120)]
@@ -911,6 +985,19 @@ class DeclaredSchemaTests(unittest.TestCase):
                     f"{spelling} is stored in a form the schema forbids: {warnings}",
                 )
 
+    def test_the_rejected_spelling_warning_names_the_spelling_to_change(self):
+        """The warning has to say what is in the file and what to write instead.
+
+        It used to label the entry with the canonical id, so it printed the
+        same value on both sides -- "([U:1:500]) ... expected [U:1:500]" --
+        leaving the maintainer no way to see what was wrong with it.
+        """
+        warnings = self._only_warnings({"steamid": "STEAM_0:0:250", "attributes": ["cheater"]})
+        self.assertEqual(
+            warnings,
+            ["players[0] ('STEAM_0:0:250') stores a steamid the declared schema rejects, expected [U:1:500]"],
+        )
+
     def test_the_canonical_spellings_are_not_flagged(self):
         for spelling in ("[U:1:123]", "[U:1:123:2]", 76561197960531246):
             with self.subTest(steamid=spelling):
@@ -981,6 +1068,121 @@ class DeclaredSchemaTests(unittest.TestCase):
         )
         self.assertTrue(any("unexpected key: 'notes'" in w for w in warnings), warnings)
         self.assertTrue(any("unexpected 'last_seen' key: 'zz'" in w for w in warnings), warnings)
+
+    def test_a_stray_key_outside_the_entries_is_named(self):
+        """additionalProperties:false applies to the file, not only to an entry.
+
+        One unexpected key beside "players", or one inside "file_info", and the
+        editor refuses the whole file: every subscriber loses the list rather
+        than one row. Entry-level keys were already reported; these two levels
+        have no entry to hang the message off and were silent.
+        """
+        base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
+
+        result = validate({**base, "version": 2})
+        self.assertEqual(result.errors, [], "a shape issue must never block a sync")
+        self.assertIn("the file has unexpected top-level key: 'version'", result.warnings)
+
+        result = validate({**base, "version": 2, "notes": "x"})
+        self.assertIn("the file has unexpected top-level keys: 'notes', 'version'", result.warnings)
+
+        result = validate({**base, "file_info": {"authors": ["a"], "contact": "x"}})
+        self.assertEqual(result.errors, [])
+        self.assertIn("'file_info' has unexpected key: 'contact'", result.warnings)
+
+    def test_unexpected_keys_beyond_the_third_are_counted_not_dropped(self):
+        """Listing three and staying quiet about the rest fails the file twice.
+
+        The maintainer deletes the three keys named, re-runs, and is told
+        about three more. Every other cap in here reports what it left out.
+        """
+        base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
+        extra = dict.fromkeys(("alpha", "beta", "delta", "gamma", "omega", "zeta"), 1)
+
+        result = validate({**base, **extra})
+        self.assertEqual(result.errors, [], "a shape issue must never block a sync")
+        self.assertIn(
+            "the file has unexpected top-level keys: 'alpha', 'beta', 'delta' (3 more omitted)",
+            result.warnings,
+        )
+
+    def test_exactly_three_unexpected_keys_claims_nothing_was_omitted(self):
+        base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
+
+        result = validate({**base, "alpha": 1, "beta": 1, "delta": 1})
+        self.assertIn("the file has unexpected top-level keys: 'alpha', 'beta', 'delta'", result.warnings)
+
+        result = validate({**base, "alpha": 1, "beta": 1, "delta": 1, "gamma": 1})
+        self.assertIn(
+            "the file has unexpected top-level keys: 'alpha', 'beta', 'delta' (1 more omitted)",
+            result.warnings,
+        )
+
+    def test_every_unexpected_key_warning_counts_what_it_left_out(self):
+        """All four levels share one renderer, so none of them can drift."""
+        extra = dict.fromkeys(("alpha", "beta", "delta", "gamma"), 1)
+        player = {"steamid": "[U:1:1]", "attributes": ["cheater"], "last_seen": {"time": 1, **extra}, **extra}
+        result = validate({"$schema": "x", "players": [player], "file_info": {"authors": ["a"], **extra}, **extra})
+
+        self.assertEqual(result.errors, [])
+        tail = "'alpha', 'beta', 'delta' (1 more omitted)"
+        self.assertEqual(
+            sorted(result.warnings),
+            sorted(
+                [
+                    f"the file has unexpected top-level keys: {tail}",
+                    f"'file_info' has unexpected keys: {tail}",
+                    f"players[0] ([U:1:1]) has unexpected keys: {tail}",
+                    f"players[0] ([U:1:1]) has unexpected 'last_seen' keys: {tail}",
+                ]
+            ),
+        )
+
+    def test_a_file_info_the_schema_refuses_is_flagged_without_failing(self):
+        base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
+
+        for value in ("nope", 7, [], True):
+            with self.subTest(file_info=value):
+                result = validate({**base, "file_info": value})
+                self.assertEqual(result.errors, [])
+                self.assertIn("'file_info' is not an object", result.warnings)
+
+        for authors in ([], "me", 7, None):
+            with self.subTest(authors=authors):
+                result = validate({**base, "file_info": {"authors": authors}})
+                self.assertEqual(result.errors, [])
+                self.assertTrue(
+                    any("'file_info.authors' must be a non-empty array" in w for w in result.warnings),
+                    result.warnings,
+                )
+
+    def test_the_envelope_check_stays_quiet_on_what_the_schema_allows(self):
+        """A partial database is a legal input; only *extra* keys are reported.
+
+        Every fixture here is a bare ``{"players": [...]}``, and the sync holds
+        one too while it works. Reporting a missing ``$schema`` or a missing
+        ``file_info`` would make the common case noisy for a mistake a human
+        makes once and the editor names immediately.
+        """
+        full = {
+            "$schema": "https://example.invalid/playerlist.schema.json",
+            "file_info": {"authors": ["me"], "title": "t", "description": "d", "update_url": "u"},
+            "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}],
+        }
+        self.assertEqual(validate(full).warnings, [])
+        self.assertEqual(validate({"players": []}).warnings, [])
+        self.assertEqual(validate({k: v for k, v in full.items() if k != "file_info"}).warnings, [])
+        self.assertEqual(validate({k: v for k, v in full.items() if k != "$schema"}).warnings, [])
+
+    def test_the_shipped_files_satisfy_their_own_declared_schema(self):
+        """The real database and snapshot must stay loadable by the editor."""
+        root = Path(__file__).resolve().parent.parent
+        for name in ("playerlist.garou3299.json", "snapshot/playerlist.vorobey-hackerpolice.json"):
+            with self.subTest(name=name):
+                database = json.loads((root / name).read_text(encoding="utf-8"))
+                result = validate(database)
+                self.assertEqual(result.errors, [], name)
+                self.assertEqual(result.warnings, [], name)
 
     def test_a_missing_last_seen_is_fine(self):
         """It is optional in the schema, and most of a hand-built list omits it."""

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import http.client
 import io
 import json
@@ -68,6 +69,17 @@ class HackerpoliceIndexTests(unittest.TestCase):
     def test_duplicates_keep_the_first_entry(self):
         index = index_of(hackerpolice_entry("[U:1:100]", ["first"]), hackerpolice_entry("[U:1:100]", ["second"]))
         self.assertEqual(index.by_steamid["[U:1:100]"]["proof"], ["first"])
+
+    def test_the_index_cannot_be_rewritten_after_it_is_built(self):
+        """The index is the one record of what upstream said.
+
+        Promotion, demotion and the snapshot diff all read it; letting any of
+        them reassign a field would make the run's decisions depend on order.
+        """
+        index = index_of(hackerpolice_entry("[U:1:100]"))
+
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            index.total = 99
 
     def test_missing_players_array_is_an_error(self):
         with self.assertRaises(SyncError):
@@ -328,6 +340,28 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(sources._redact_source(oversized), "[URL omitted: too long to inspect safely]")
         # A path that merely CONTAINS a URL keeps its surrounding text.
         self.assertIn("/tmp/", sources._redact_source("/tmp/see https://example.invalid/l.json"))
+
+    def test_a_url_of_exactly_the_parse_limit_is_still_inspected(self):
+        """The limit is the longest URL still handled, not the first one refused.
+
+        Only the exact boundary separates the two readings, and both the
+        redactor and the download allowlist fail closed one character later,
+        so an off-by-one here quietly throws away a legitimate link and
+        quietly refuses a legitimate source.
+        """
+        head = "https://ok.invalid/p?token=BOUNDARY_SECRET&x="
+        at_limit = head + "y" * (sources._MAX_URL_PARSE_CHARS - len(head))
+        self.assertEqual(len(at_limit), sources._MAX_URL_PARSE_CHARS)
+
+        shown = sources.redact_url(at_limit)
+
+        self.assertNotIn("BOUNDARY_SECRET", shown)
+        self.assertIn("token=REDACTED", shown)
+        self.assertTrue(sources._allowed_download_url("https://ok.invalid/list.json", at_limit))
+
+        one_longer = at_limit + "y"
+        self.assertEqual(sources.redact_url(one_longer), "[URL omitted: too long to inspect safely]")
+        self.assertFalse(sources._allowed_download_url("https://ok.invalid/list.json", one_longer))
 
     def test_malformed_http_components_with_ambiguous_encoded_delimiters_fail_closed(self):
         self.assertEqual(sources.redact_url("https:/example.invalid/a%20b"), "https:/example.invalid/a%20b")
@@ -762,6 +796,112 @@ class SourceFetchTests(unittest.TestCase):
         shown = sources.redact_urls_in_text("Proof: " + encoded_proof)
         self.assertNotIn("OVER_ENCODED_PROSE_SECRET", shown)
         self.assertIn("nested", shown.lower())
+
+    def test_percent_escaped_prose_without_a_url_is_kept_whole(self):
+        """Escapes alone are not a nested URL.
+
+        The omission marker replaces the entire value, so firing it on ordinary
+        percent-escaped prose would throw away a readable proof to hide a URL
+        that was never there.
+        """
+        text = "plain words here"
+        for _ in range(sources._MAX_NESTED_URL_DEPTH + 2):
+            text = sources.urllib.parse.quote(text, safe="")
+
+        self.assertIsNone(sources._redacted_encoded_urls(text, 0))
+
+    def test_nested_inspection_refuses_at_exactly_the_depth_limit(self):
+        """Depth ``_MAX_NESTED_URL_DEPTH`` is already too deep, not the last allowed step.
+
+        Checked by equality rather than by the absence of the secret: one layer
+        past the limit the credential is stripped anyway, so only the marker
+        itself proves the guard, not the inspection, produced the result.
+        """
+        nested = "https://user:AT_LIMIT_SECRET@client.invalid/callback"
+        for _ in range(6):
+            nested = sources.urllib.parse.quote(nested, safe="")
+
+        shown = sources._redacted_encoded_urls(nested, sources._MAX_NESTED_URL_DEPTH)
+
+        self.assertEqual(shown, "[nested URL omitted: too deep to inspect safely]")
+        self.assertNotIn("AT_LIMIT_SECRET", shown)
+
+    def test_text_still_encoded_after_inspection_is_omitted_whole(self):
+        """Fail closed over the whole value, never half-decoded.
+
+        Returning the readable prefix with the marker glued on would leak the
+        shape of the value and invite a reader to decode the rest by hand.
+        """
+        tail = "a b c"
+        for _ in range(sources._MAX_NESTED_URL_DEPTH + 2):
+            tail = sources.urllib.parse.quote(tail, safe="")
+
+        shown = sources._redacted_encoded_urls("https://ok.invalid/p?x=" + tail, 0)
+
+        self.assertEqual(shown, "[nested URL omitted: too deep to inspect safely]")
+
+    def test_the_no_inspect_pass_does_not_decode_an_encoded_url(self):
+        """``inspect_encoded_urls=False`` must really not inspect.
+
+        This is the inner pass the nested walk makes on an already-decoded view;
+        decoding again here would re-enter the walk it was told to skip. The
+        caller, not this pass, decides whether the value is safe to show.
+        """
+        text = "see https%3A%2F%2Fuser%3Atok3n%40ok.invalid%2Fp here"
+
+        shown = sources._redact_urls_in_text(text, 0, decode_entities=False, inspect_encoded_urls=False)
+
+        self.assertEqual(shown, text)
+
+    def test_a_semicolon_separated_query_cannot_smuggle_a_credential(self):
+        """Some servers split a query on ``;`` even though ``parse_qsl`` does not.
+
+        Left unsplit, ``ref=main;access_token=...`` is one parameter named
+        ``ref``, so the credential-name check never sees the token's name.
+        """
+        shown = sources.redact_url("https://ok.invalid/p?ref=main;access_token=SEMICOLON_SECRET")
+
+        self.assertNotIn("SEMICOLON_SECRET", shown)
+        self.assertEqual(shown, "https://ok.invalid/p?ref=main&access_token=REDACTED")
+
+    def test_a_fragment_without_an_equals_sign_is_not_read_as_a_query(self):
+        """A bare ``#anchor`` is not an OAuth response; do not invent a parameter.
+
+        The anchors here are deliberately credential-shaped words. Without the
+        ``=`` test they are parsed as a query and rewritten to ``token=REDACTED``,
+        which corrupts a working link to hide a secret that was never there.
+        """
+        for fragment in ("token", "Bearer", "SECRETVALUE123"):
+            with self.subTest(fragment=fragment):
+                url = "https://ok.invalid/p#" + fragment
+
+                shown = sources.redact_url(url)
+
+                self.assertEqual(shown, url)
+                self.assertNotIn("=REDACTED", shown)
+
+    def test_a_blank_credential_parameter_is_still_named_and_redacted(self):
+        """``access_token=`` carries no secret today, but the name is the signal.
+
+        Dropping blank parameters would also drop the evidence that a
+        credential-shaped field was present at all.
+        """
+        shown = sources.redact_url("https://ok.invalid/p?access_token=&ref=main")
+
+        self.assertEqual(shown, "https://ok.invalid/p?access_token=REDACTED&ref=main")
+
+    def test_userinfo_hidden_in_a_scheme_only_path_is_omitted_whole(self):
+        """``https:user%40host/p`` has no authority, so the ``@`` hides in the path.
+
+        It cannot be shown to be safe, so the whole URL goes rather than a
+        tidied-up version that implies it was understood.
+        """
+        for url in ("https:user%3AP4SSWORD%40host/path", "http:tok3n%40host/p"):
+            with self.subTest(url=url):
+                shown = sources.redact_url(url)
+
+                self.assertEqual(shown, "[malformed URL omitted]")
+                self.assertNotIn("P4SSWORD", shown)
 
     def test_redact_url_credentials_inside_prose_without_rewriting_the_prose(self):
         text = "Context: https://user:PROSE_PASSWORD@example.invalid/watch?token=PROSE_TOKEN."
@@ -1397,6 +1537,49 @@ class SourceFetchTests(unittest.TestCase):
             self.assertIn(str(second), message)
             self.assertIn("no usable SteamIDs", message)
 
+    def test_a_failover_is_announced_instead_of_passing_silently(self):
+        """A survived source failure must not be invisible.
+
+        Falling back is logged at debug level only, so a nightly run whose
+        primary upstream broke prints nothing unusual and exits 0. The sole
+        trace is a different URL on the report's "Fetched from" line, which
+        reads as normal unless you remember the order of DEFAULT_SOURCES.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            broken = Path(tmp) / "broken.json"
+            good = Path(tmp) / "good.json"
+            good.write_text(dumps({"players": [{"steamid": "[U:1:7]", "attributes": ["cheater"]}]}), encoding="utf-8")
+            with self.assertLogs("vorobey_sources", level="WARNING") as captured:
+                _, source, _ = load_first_available_raw([str(broken), str(good)])
+            self.assertEqual(source, str(good))
+            self.assertEqual(
+                captured.output,
+                [
+                    f"WARNING:vorobey_sources:Skipped an unusable source: cannot read {broken}: "
+                    "No such file or directory",
+                    f"WARNING:vorobey_sources:Fell back to source {good}.",
+                ],
+            )
+
+    def test_a_healthy_first_source_warns_about_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / "good.json"
+            good.write_text(dumps({"players": [{"steamid": "[U:1:7]", "attributes": ["cheater"]}]}), encoding="utf-8")
+            with self.assertNoLogs("vorobey_sources", level="WARNING"):
+                load_first_available_raw([str(good)])
+
+    def test_sources_that_all_fail_are_reported_once_not_twice(self):
+        """Every failure already appears in the error, so warning too would double it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "a.json"
+            second = Path(tmp) / "b.json"
+            with (
+                self.assertNoLogs("vorobey_sources", level="WARNING"),
+                self.assertRaises(SyncError) as caught,
+            ):
+                load_first_available_raw([str(first), str(second)])
+            self.assertEqual(str(caught.exception).count("No such file or directory"), 2)
+
     def test_a_refused_http_source_falls_back_to_the_next_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             local = Path(tmp) / "list.json"
@@ -1676,6 +1859,82 @@ class SourceFetchTests(unittest.TestCase):
             handler.redirect_request(request, None, 302, "Found", Message(), "http://example.invalid/list.json")
         upgraded = handler.redirect_request(request, None, 302, "Found", Message(), "https://cdn.invalid/list.json")
         self.assertEqual(upgraded.full_url, "https://cdn.invalid/list.json")
+
+    def test_a_redirect_to_another_host_does_not_carry_credentials(self):
+        """``urllib`` copies every header onto a redirected request.
+
+        ``requests`` and ``curl`` drop the credential headers as soon as the
+        host changes; ``urllib`` does not, so a redirect off GitHub would hand
+        the token to whatever host the Location names. Nothing sends a token
+        today -- this keeps adding one later from becoming a leak.
+        """
+        handler = sources._HttpsOnlyRedirectHandler()
+        secrets = {
+            "Authorization": "Bearer REDIRECT_TOKEN",
+            "Proxy-Authorization": "Basic REDIRECT_TOKEN",
+            "Cookie": "session=REDIRECT_TOKEN",
+            "User-Agent": "tf2bd",
+        }
+        request = urllib.request.Request("https://raw.githubusercontent.com/o/r/main/l.json", headers=secrets)
+        moved = handler.redirect_request(request, None, 302, "Found", Message(), "https://objects.invalid/signed")
+        carried = [*moved.headers.items(), *moved.unredirected_hdrs.items()]
+        for name, value in carried:
+            with self.subTest(header=name):
+                self.assertNotIn("REDIRECT_TOKEN", value, f"{name} followed the redirect off-host")
+        self.assertGreaterEqual(len(carried), 1, "the redirected request kept no headers at all")
+        # The identifying header is not a credential and must survive.
+        self.assertEqual(moved.get_header("User-agent"), "tf2bd")
+
+    def test_a_redirect_within_the_same_host_keeps_its_credentials(self):
+        """Stripping on every redirect would break ordinary same-host hops.
+
+        The comparison ignores letter case and the implied :443, because a
+        Location may spell either differently without changing the host.
+        """
+        handler = sources._HttpsOnlyRedirectHandler()
+        request = urllib.request.Request(
+            "https://raw.githubusercontent.com/o/r/main/l.json",
+            headers={"Authorization": "Bearer REDIRECT_TOKEN"},
+        )
+        for location in (
+            "https://raw.githubusercontent.com/o/r/main/other.json",
+            "https://RAW.GITHUBUSERCONTENT.COM/o/r/main/other.json",
+            "https://raw.githubusercontent.com:443/o/r/main/other.json",
+        ):
+            with self.subTest(location=location):
+                moved = handler.redirect_request(request, None, 302, "Found", Message(), location)
+                self.assertEqual(moved.get_header("Authorization"), "Bearer REDIRECT_TOKEN")
+        # A different port is a different endpoint, so the token stays behind.
+        other_port = handler.redirect_request(
+            request, None, 302, "Found", Message(), "https://raw.githubusercontent.com:8443/o/r/main/x.json"
+        )
+        self.assertIsNone(other_port.get_header("Authorization"))
+
+    def test_a_redirect_urllib_declines_to_follow_stays_declined(self):
+        """``urllib`` returning no request means "do not redirect".
+
+        The base class raises for the cases it refuses today, so this path is
+        defensive -- but it must stay a clean "no" rather than becoming an
+        attribute error on None if a future release starts returning it.
+        """
+        handler = sources._HttpsOnlyRedirectHandler()
+        request = urllib.request.Request("https://raw.githubusercontent.com/o/r/main/l.json")
+        with mock.patch.object(urllib.request.HTTPRedirectHandler, "redirect_request", return_value=None):
+            self.assertIsNone(
+                handler.redirect_request(request, None, 302, "Found", Message(), "https://cdn.invalid/x.json")
+            )
+
+    def test_a_malformed_port_in_a_redirect_is_treated_as_a_different_host(self):
+        """A Location whose port will not parse must not be read as "same host"."""
+        handler = sources._HttpsOnlyRedirectHandler()
+        request = urllib.request.Request(
+            "https://raw.githubusercontent.com/o/r/main/l.json",
+            headers={"Authorization": "Bearer REDIRECT_TOKEN"},
+        )
+        moved = handler.redirect_request(
+            request, None, 302, "Found", Message(), "https://raw.githubusercontent.com:99999/o/r/main/x.json"
+        )
+        self.assertIsNone(moved.get_header("Authorization"))
 
     def test_downgrade_redirect_error_redacts_credentials_in_location(self):
         handler = sources._HttpsOnlyRedirectHandler()

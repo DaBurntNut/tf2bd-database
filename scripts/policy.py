@@ -78,6 +78,11 @@ __all__ = [
 MAX_EVIDENCE_LINK_CHARS = 500
 MAX_EVIDENCE_LINKS = 10
 
+# How much of a long link to keep, named once so the cap and the extra
+# character cannot drift apart. The slice below is the only thing that bounds
+# the text, so a second copy of this width would be a knob that turns nothing.
+_EVIDENCE_LINK_KEEP_CHARS = MAX_EVIDENCE_LINK_CHARS + 1
+
 
 # Prefix for TF2BD automatic racist records, including the opening reason quote.
 RACIST_PROOF_PREFIX = '[auto] automatically marked: Racist | reason: "'
@@ -161,8 +166,7 @@ def _evidence_links(entry: dict[str, Any]) -> tuple[tuple[str, ...], int]:
         link = item.strip()
         if not link:
             continue
-        if len(link) > MAX_EVIDENCE_LINK_CHARS + 1:
-            link = link[: MAX_EVIDENCE_LINK_CHARS + 1]
+        link = link[:_EVIDENCE_LINK_KEEP_CHARS]
         if link in shown:
             continue
         if len(links) < MAX_EVIDENCE_LINKS:

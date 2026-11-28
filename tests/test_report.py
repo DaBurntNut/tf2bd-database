@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import html
 import itertools
 import re
 import string
@@ -97,6 +98,93 @@ class ReportTests(unittest.TestCase):
             **kwargs,
         }
         return RunInfo(database_path=Path("playerlist.garou3299.json"), source=source, **values)
+
+    def test_a_pipe_in_upstream_text_cannot_add_a_column_to_a_table(self):
+        """GFM splits a row on every unescaped ``|``, including inside a code span.
+
+        The attribute list and the evidence preview are the two cells built
+        from text this repository does not control, so a ``|`` in either would
+        shift every following cell one column to the left and corrupt the row.
+        """
+        long_piped_proof = "https://ok.invalid/a|b/" + "x" * 600
+        change = Change(
+            "[U:1:100]",
+            "piped",
+            ("sus|picious",),
+            ("chea|ter",),
+            evidence=(long_piped_proof,),
+        )
+
+        report = render_report(self.info([change]))
+
+        row = next(line for line in report.splitlines() if line.startswith("| `[U:1:100]`"))
+        self.assertEqual(row.count("|") - row.count("\\|"), 7)
+        self.assertIn("sus\\|picious", row)
+        self.assertIn("a\\|b", row)
+        # The third cell built from a bare string. A canonical SteamID cannot
+        # hold a pipe, but the cell does not get to assume its input was clean.
+        self.assertEqual(report_module._steamid_cell("a|b"), "`a\\|b`")
+
+    def test_the_body_prepares_whichever_change_list_it_was_not_given(self):
+        """``_render_body`` takes both lists or neither; one alone is a caller bug.
+
+        ``render_report`` passes both because it renders repeatedly, so the
+        ``None`` path is only reached by other callers -- and a guard that
+        checked both at once would hand the table a ``None`` to iterate.
+        """
+        change = Change("[U:1:100]", "solo", ("suspicious",), ("cheater",))
+        info = self.info([change])
+
+        for promotions, demotions in (([change], None), (None, [])):
+            with self.subTest(promotions=promotions is not None):
+                body = report_module._render_body(
+                    info,
+                    report_module.MAX_CHANGE_TABLE_ROWS,
+                    report_module.MAX_REMOVED_TABLE_ROWS,
+                    promotions,
+                    demotions,
+                )
+
+                self.assertIn("[U:1:100]", body)
+
+    def test_running_text_does_not_get_the_table_escapes(self):
+        """Outside a table there is no cell splitter, so the escape is just a backslash.
+
+        The docstring warns that escaping here would print a Windows path as
+        ``C:\\\\x``; nothing checked it, so the default could have flipped and
+        put a stray backslash into every path the header shows.
+        """
+        self.assertEqual(report_module._code("C:\\x.json"), "`C:\\x.json`")
+        self.assertEqual(report_module._code("a|b.json"), "`a|b.json`")
+        self.assertEqual(report_module._code("C:\\x.json", in_table=True), "`C:\\\\x.json`")
+
+    def test_an_angle_bracket_autolink_proof_is_rendered_inert(self):
+        """``<https://...>`` is an autolink: GFM turns it into a live link.
+
+        A proof that needs no redaction still must not become clickable by
+        accident, so the whole thing goes inside one code span rather than
+        being split into escaped text and a span.
+        """
+        cell = report_module._evidence_cell(["<https://ok.invalid/p>"])
+
+        self.assertEqual(cell, "`<https://ok.invalid/p>`")
+
+    def test_a_youtube_link_naming_two_videos_is_left_exactly_as_it_was(self):
+        """Two ``v`` values cannot both be the video a proof means.
+
+        Dropping the blank one makes the link look unambiguous and rewrites it
+        to a single canonical video, so the report would show a link the proof
+        never gave.
+        """
+        for link in (
+            "https://www.youtube.com/watch?v=&v=8vuiJpSXKY4",
+            "https://www.youtube.com/watch?v=8vuiJpSXKY4&v=",
+        ):
+            with self.subTest(link=link):
+                cell = report_module._evidence_cell([link])
+
+                self.assertIn(link, cell)
+                self.assertNotIn("youtu.be", cell)
 
     def test_ansi_escapes_cannot_repaint_the_job_log(self):
         """The workflow `cat`s this report into the job log: ESC must not survive."""
@@ -320,11 +408,17 @@ class ReportTests(unittest.TestCase):
             return len(_UNESCAPED_PIPE.findall(line)) - 1
 
         header_cells = None
+        compared = 0
         for line in report.splitlines():
             if line.startswith("| SteamID |"):
                 header_cells = cells(line)
             elif line.startswith("| `["):
                 self.assertEqual(cells(line), header_cells, line)
+                compared += 1
+        # Without this the test passes on a report that renders no rows at all:
+        # every assertion above lives inside the loop. Three changes went in, so
+        # three rows must have come back out.
+        self.assertEqual(compared, 3, "expected a row per change; the table lost rows")
 
     def test_unusable_steamid_renders_name_without_a_link(self):
         changes = (Change(steamid="nope", name="someone", before=("suspicious",), after=("cheater",)),)
@@ -561,6 +655,21 @@ class ReportTests(unittest.TestCase):
         report = render_report(self.info(source="https://example.invalid/@octocat/playerlist.json"))
         self.assertIn("&#64;octocat", report)
         self.assertNotIn("@octocat", report)
+
+    def test_a_name_cannot_reference_or_close_an_issue(self):
+        """A player picks their own name, and it reaches the bot's PR body.
+
+        GitHub reads ``#12`` in a pull request body as a reference and posts a
+        backlink on that issue; ``Fixes #12`` is a closing keyword that shuts
+        the issue when the pull request merges. Either one lets a stranger
+        reach into this repository's issue tracker through the bot, so ``#``
+        becomes an entity: it renders as a plain ``#`` and matches no parser.
+        """
+        for name in ("Fixes #1", "see #42", "# Fake heading"):
+            with self.subTest(name=name):
+                cell = report_module._cell(name)
+                self.assertNotIn("#", cell.replace("&#35;", ""))
+                self.assertIn("&#35;", cell)
 
     def test_fetch_url_credentials_are_redacted(self):
         """A --source may carry a token; the PR body is public to the repo."""
@@ -1060,12 +1169,24 @@ class ReportTests(unittest.TestCase):
         the review table. ``&#8203;`` did the same with a zero-width space, and
         ``&#64;admin`` rendered ``@admin``: a mention ping from the bot's own
         pull request, which the ``@`` -> ``&#64;`` escape exists to prevent.
+
+        Assert on what a reader SEES -- the cell with entity references
+        resolved once, as a renderer resolves them -- not on the exact escape
+        spelling, which changes whenever a character joins ``_ESCAPES``.
+
+        Cover NAMED entities too, not just numeric ones. Escaping ``#`` already
+        defuses every ``&#...;`` spelling on its own, so numeric cases alone
+        stop proving that ``&`` is escaped -- and ``&lt;script&gt;`` needs no
+        ``#`` at all.
         """
-        for name in ("&#x202E;evil", "&#8203;hidden", "&#64;admin"):
+        for name in ("&#x202E;evil", "&#8203;hidden", "&#64;admin", "&lt;script&gt;", "&amp;"):
             with self.subTest(name=name):
-                cell = report_module._cell(name)
-                self.assertNotIn("&#", cell.replace("&#64;", "").replace("&amp;", ""))
-                self.assertIn("&amp;#", cell)  # Entity syntax is now inert text.
+                shown = html.unescape(report_module._cell(name))
+                # The spelling survives verbatim: it was never interpreted.
+                self.assertEqual(shown, name)
+                self.assertNotIn("\u202e", shown)  # No right-to-left override.
+                self.assertNotIn("\u200b", shown)  # No zero-width space.
+                self.assertNotIn("@", shown)  # No mention ping.
 
     def test_change_tables_are_capped(self):
         changes = [
@@ -1091,6 +1212,25 @@ class ReportTests(unittest.TestCase):
         self.assertIn("more entries not shown here", report)
         self.assertEqual(report.count("| [Profile]("), 100)
         report.encode("utf-8")
+
+    def test_the_closing_sentence_escapes_a_steamid_it_cannot_vouch_for(self):
+        """The closing sentence is prose: no code span protects a value there.
+
+        It used to paste SteamIDs in raw, which is safe only while
+        normalize_steamid keeps returning ``[U:1:<digits>]`` -- an invariant
+        held in a different module. A canonical ID must still appear verbatim,
+        so real reports do not change, but anything else is escaped like any
+        other untrusted text.
+        """
+        canonical = render_report(self.info([Change("[U:1:7]", "n", ("suspicious",), ("cheater",))]))
+        self.assertIn("for this SteamID: [U:1:7];", canonical)
+
+        hostile = "[U:1:7] and @admin #1 <b>"
+        report = render_report(self.info([Change(hostile, "n", ("suspicious",), ("cheater",))]))
+        sentence = next(line for line in report.splitlines() if "nothing else is modified" in line)
+        self.assertNotIn(hostile, sentence)
+        for raw in ("@admin", "#1", "<b>"):
+            self.assertNotIn(raw, sentence)
 
     def test_the_report_drops_the_fewest_rows_that_fit(self):
         """Shrinking must not throw away more rows than the budget requires."""
@@ -1734,16 +1874,21 @@ class ClosingMessageTests(unittest.TestCase):
 
     def test_closing_sentence_is_bounded_for_a_huge_run(self):
         limit = report_module.MAX_CLOSING_STEAMIDS
-        at_limit = [Change(f"[U+{n}]", "n", ("suspicious",), ("cheater",)) for n in range(limit)]
-        over = [Change(f"[U+{n}]", "n", ("suspicious",), ("cheater",)) for n in range(limit + 25)]
+        # Canonical IDs: the closing sentence prints those verbatim, so the
+        # assertions below measure the cap and not the escaping of a
+        # placeholder shape that normalize_steamid never produces.
+        # Number from 1: account id 0 is unusable, and unusable IDs sort last,
+        # which would silently shift which IDs land inside the cap.
+        at_limit = [Change(f"[U:1:{n}]", "n", ("suspicious",), ("cheater",)) for n in range(1, limit + 1)]
+        over = [Change(f"[U:1:{n}]", "n", ("suspicious",), ("cheater",)) for n in range(1, limit + 26)]
         # At the cap, list every ID without an overflow suffix.
         at_cap = render_closing(at_limit, database="db.json")
         self.assertNotIn("more", at_cap)
-        self.assertIn(f"[U+{limit - 1}]", at_cap)  # The final ID is included.
+        self.assertIn(f"[U:1:{limit}]", at_cap)  # The final ID is included.
         closing = render_closing(over, database="db.json")
         self.assertIn(" and 25 more", closing)
-        self.assertIn(f"[U+{limit - 1}]", closing)  # IDs up to the cap are listed.
-        self.assertNotIn(f"[U+{limit}]", closing)  # IDs above the cap are omitted.
+        self.assertIn(f"[U:1:{limit}]", closing)  # IDs up to the cap are listed.
+        self.assertNotIn(f"[U:1:{limit + 1}]", closing)  # IDs above the cap are omitted.
         self.assertLess(len(closing), 4_000)
 
     def test_closing_sentence_counts_hidden_ids_with_thousands_separators(self):
@@ -2333,6 +2478,32 @@ class RenderMemoTests(unittest.TestCase):
             changes=(Change("[U:1:1]", "name", ("suspicious",), ("cheater",), evidence=("https://e.invalid/1",)),),
         )
         render_report(info)
+        self.assertEqual(report_module._EVIDENCE_STATUS_CACHE, {})
+
+    def test_a_render_that_does_not_finish_leaves_no_proof_text_either(self):
+        """The memo must be emptied on the way out, however the render ends.
+
+        Clearing it on the last line only honours the promise when nothing goes
+        wrong, and "nothing went wrong" is the case that does not need the
+        promise. Ctrl-C between the two renders -- the sync handles an interrupt
+        and exits 130 -- used to leave every proof link of a half-built report
+        sitting in a module global.
+        """
+        info = RunInfo(
+            database_path=Path("playerlist.garou3299.json"),
+            source="https://example.invalid/list.json",
+            source_total=1,
+            source_skipped=0,
+            dry_run=False,
+            changes=(Change("[U:1:1]", "name", ("suspicious",), ("cheater",), evidence=("https://e.invalid/1",)),),
+        )
+        report_module._EVIDENCE_STATUS_CACHE.clear()
+        # Raise after the first render has populated the memo, not before.
+        with (
+            mock.patch.object(report_module, "_utf8_len", side_effect=KeyboardInterrupt),
+            self.assertRaises(KeyboardInterrupt),
+        ):
+            render_report(info)
         self.assertEqual(report_module._EVIDENCE_STATUS_CACHE, {})
 
 

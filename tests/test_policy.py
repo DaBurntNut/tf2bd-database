@@ -768,6 +768,22 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(len(change.evidence[0]), policy.MAX_EVIDENCE_LINK_CHARS + 1)
         self.assertEqual(change.evidence_omitted, 0)
 
+    def test_a_link_sitting_exactly_at_the_cap_is_kept_whole(self):
+        """The clip must not nibble a link that is already short enough.
+
+        ``report`` treats anything longer than the cap as truncated and refuses
+        to make it clickable, so trimming a link that exactly fits would
+        silently downgrade a perfectly good proof URL to plain text.
+        """
+        link = "https://example.invalid/" + "x" * (policy.MAX_EVIDENCE_LINK_CHARS - 24)
+        self.assertEqual(len(link), policy.MAX_EVIDENCE_LINK_CHARS)
+        index = index_of(hackerpolice_entry("[U:1:100]", [link]))
+        database = {"players": [player("[U:1:100]", ["suspicious"])]}
+
+        change = promote(database, index)[0]
+
+        self.assertEqual(change.evidence, (link,))
+
 
 class SyncInvariantTests(unittest.TestCase):
     def test_an_id_listed_upstream_is_never_demoted(self):
