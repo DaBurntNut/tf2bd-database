@@ -101,6 +101,15 @@ _ESCAPES = {
     "`": "\\`",
     # Encode @ to prevent mention notifications.
     "@": "&#64;",
+    # Encode # for the same reason, and one more. A player name reaches the
+    # bot's pull request body verbatim, and GitHub reads "#12" there as a
+    # reference -- which posts a backlink on that issue -- while "Fixes #12"
+    # is a closing keyword that shuts the issue when the pull request merges.
+    # A player chooses their own name, so leaving # literal lets a stranger
+    # close this repository's issues through the bot. An entity renders as a
+    # plain # and matches neither parser. It also defuses a leading # being
+    # read as a heading.
+    "#": "&#35;",
     # Escape emphasis and strikethrough markers.
     "*": "\\*",
     "_": "\\_",

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import html
 import itertools
 import re
 import string
@@ -568,6 +569,21 @@ class ReportTests(unittest.TestCase):
         self.assertIn("&#64;octocat", report)
         self.assertNotIn("@octocat", report)
 
+    def test_a_name_cannot_reference_or_close_an_issue(self):
+        """A player picks their own name, and it reaches the bot's PR body.
+
+        GitHub reads ``#12`` in a pull request body as a reference and posts a
+        backlink on that issue; ``Fixes #12`` is a closing keyword that shuts
+        the issue when the pull request merges. Either one lets a stranger
+        reach into this repository's issue tracker through the bot, so ``#``
+        becomes an entity: it renders as a plain ``#`` and matches no parser.
+        """
+        for name in ("Fixes #1", "see #42", "# Fake heading"):
+            with self.subTest(name=name):
+                cell = report_module._cell(name)
+                self.assertNotIn("#", cell.replace("&#35;", ""))
+                self.assertIn("&#35;", cell)
+
     def test_fetch_url_credentials_are_redacted(self):
         """A --source may carry a token; the PR body is public to the repo."""
         info = RunInfo(
@@ -1066,12 +1082,24 @@ class ReportTests(unittest.TestCase):
         the review table. ``&#8203;`` did the same with a zero-width space, and
         ``&#64;admin`` rendered ``@admin``: a mention ping from the bot's own
         pull request, which the ``@`` -> ``&#64;`` escape exists to prevent.
+
+        Assert on what a reader SEES -- the cell with entity references
+        resolved once, as a renderer resolves them -- not on the exact escape
+        spelling, which changes whenever a character joins ``_ESCAPES``.
+
+        Cover NAMED entities too, not just numeric ones. Escaping ``#`` already
+        defuses every ``&#...;`` spelling on its own, so numeric cases alone
+        stop proving that ``&`` is escaped -- and ``&lt;script&gt;`` needs no
+        ``#`` at all.
         """
-        for name in ("&#x202E;evil", "&#8203;hidden", "&#64;admin"):
+        for name in ("&#x202E;evil", "&#8203;hidden", "&#64;admin", "&lt;script&gt;", "&amp;"):
             with self.subTest(name=name):
-                cell = report_module._cell(name)
-                self.assertNotIn("&#", cell.replace("&#64;", "").replace("&amp;", ""))
-                self.assertIn("&amp;#", cell)  # Entity syntax is now inert text.
+                shown = html.unescape(report_module._cell(name))
+                # The spelling survives verbatim: it was never interpreted.
+                self.assertEqual(shown, name)
+                self.assertNotIn("\u202e", shown)  # No right-to-left override.
+                self.assertNotIn("\u200b", shown)  # No zero-width space.
+                self.assertNotIn("@", shown)  # No mention ping.
 
     def test_change_tables_are_capped(self):
         changes = [
