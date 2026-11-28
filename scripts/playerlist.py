@@ -48,6 +48,11 @@ CANONICAL_SUFFIX = "]"
 ATTRIBUTE_ORDER: tuple[str, ...] = ("cheater", "suspicious", "exploiter", "racist")
 KNOWN_ATTRIBUTES = frozenset(ATTRIBUTE_ORDER)
 
+# A pair this database does not allow on one SteamID: an account is either a
+# confirmed cheater or a suspected one. Either may be combined with the rest
+# (cheater + racist, suspicious + racist) -- just not with each other.
+CONTRADICTORY_ATTRIBUTES = frozenset({"cheater", "suspicious"})
+
 # SteamID digits are ASCII-only; Unicode digit checks accept extra characters.
 _ACCOUNT_ID_RE = re.compile(r"[0-9]+")
 # Accept case variants and canonicalize them for duplicate detection.
@@ -1066,6 +1071,19 @@ def validate(database: PlayerList) -> ValidationResult:
         for attribute in attributes:
             if attribute not in KNOWN_ATTRIBUTES:
                 result.add_warning(f"players[{position}] ({shown}) uses unknown attribute {_shown(attribute)}")
+
+        if {*attributes} >= CONTRADICTORY_ATTRIBUTES:
+            # An account is either a confirmed cheater or a suspected one, never
+            # both. The sync cannot produce this -- promotion always drops
+            # 'suspicious' as it adds 'cheater' -- so it means a hand edit, and
+            # nothing downstream would ever clear it: promotion skips an entry
+            # that already has 'cheater'. A warning, not an error, because the
+            # entry is still usable and refusing to run would stop the daily
+            # sync over a tag that needs a human to pick a side.
+            result.add_warning(
+                f"players[{position}] ({shown}) has both 'cheater' and 'suspicious'; "
+                f"an account is one or the other, so remove whichever is wrong"
+            )
 
         # Demotion filters proof values, so present entries must be lists of strings.
         proof = player.get("proof")

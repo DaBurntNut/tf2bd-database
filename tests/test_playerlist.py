@@ -246,9 +246,19 @@ class AttributeTests(unittest.TestCase):
         )
 
     def test_every_known_attribute_is_known_to_the_validator(self):
+        """No known attribute may draw an 'unknown attribute' warning.
+
+        Split over two entries because 'cheater' and 'suspicious' on one
+        SteamID is itself a warning; all four names are still exercised.
+        """
         self.assertEqual(KNOWN_ATTRIBUTES, frozenset({"cheater", "suspicious", "exploiter", "racist"}))
         result = validate(
-            {"players": [{"steamid": "[U:1:1]", "attributes": ["cheater", "suspicious", "exploiter", "racist"]}]}
+            {
+                "players": [
+                    {"steamid": "[U:1:1]", "attributes": ["cheater", "exploiter", "racist"]},
+                    {"steamid": "[U:1:2]", "attributes": ["suspicious", "exploiter", "racist"]},
+                ]
+            }
         )
         self.assertEqual(result.errors, [])
         self.assertEqual(result.warnings, [])
@@ -952,6 +962,50 @@ class ValidateTests(unittest.TestCase):
         result = validate({"players": [{"steamid": "[U:1:1]", "attributes": ["not-a-real-attribute"]}]})
         self.assertEqual(result.errors, [])
         self.assertEqual(len(result.warnings), 1)
+
+
+class ContradictoryAttributeTests(unittest.TestCase):
+    """``cheater`` and ``suspicious`` on one SteamID is a hand-edit mistake.
+
+    The sync cannot produce the pair -- promotion always drops ``suspicious``
+    as it adds ``cheater`` -- and nothing downstream clears it, because
+    promotion skips an entry that already carries ``cheater``. Without this
+    check the contradiction sits in the file indefinitely.
+    """
+
+    def test_cheater_and_suspicious_warns(self):
+        result = validate({"players": [{"steamid": "[U:1:1]", "attributes": ["cheater", "suspicious"]}]})
+        self.assertEqual(result.errors, [])
+        self.assertEqual(
+            result.warnings,
+            [
+                "players[0] ([U:1:1]) has both 'cheater' and 'suspicious'; "
+                "an account is one or the other, so remove whichever is wrong"
+            ],
+        )
+
+    def test_the_warning_survives_the_other_tags(self):
+        """racist and exploiter are legal with either one, so they must not mask it."""
+        result = validate(
+            {"players": [{"steamid": "[U:1:1]", "attributes": ["cheater", "suspicious", "racist", "exploiter"]}]}
+        )
+        self.assertEqual(result.errors, [])
+        self.assertEqual(len(result.warnings), 1)
+        self.assertIn("both 'cheater' and 'suspicious'", result.warnings[0])
+
+    def test_a_legal_pairing_is_silent(self):
+        for attributes in (
+            ["cheater"],
+            ["suspicious"],
+            ["cheater", "racist"],
+            ["suspicious", "racist"],
+            ["cheater", "racist", "exploiter"],
+            ["suspicious", "racist", "exploiter"],
+        ):
+            with self.subTest(attributes=attributes):
+                result = validate({"players": [{"steamid": "[U:1:1]", "attributes": attributes}]})
+                self.assertEqual(result.errors, [])
+                self.assertEqual(result.warnings, [])
 
 
 class DeclaredSchemaTests(unittest.TestCase):
