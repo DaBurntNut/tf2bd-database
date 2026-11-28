@@ -25,7 +25,7 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
@@ -83,7 +83,17 @@ __all__ = [
 
 
 class SyncError(Exception):
-    """A user-facing failure (bad input, unreachable source) rather than a bug."""
+    """A user-facing failure (bad input, unreachable source) rather than a bug.
+
+    ``details`` carries the specific lines behind a summarising message --
+    "the file has 3 problems" is not actionable without knowing which three.
+    The caller that knows them attaches them; the top-level handler prints
+    them where a maintainer will see them.
+    """
+
+    def __init__(self, *args: object, details: Sequence[str] = ()) -> None:
+        super().__init__(*args)
+        self.details = tuple(details)
 
 
 # Debug fetch details only in verbose mode; redact source URLs in every message.

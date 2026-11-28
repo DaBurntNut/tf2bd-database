@@ -81,6 +81,10 @@ LOGGER = logging.getLogger("sync_vorobey_hackerpolice")
 DEFAULT_DATABASE = "playerlist.garou3299.json"
 DEFAULT_SNAPSHOT = "snapshot/playerlist.vorobey-hackerpolice.json"
 
+# Enough detail on a failed run's summary page to act on, without reprinting a
+# broken file. validate() stops collecting at its own cap well before this.
+MAX_SUMMARY_DETAILS = 20
+
 # Veto demotion if removals exceed both the minimum count and fraction thresholds.
 MASS_DEMOTION_MIN_IDS = 50
 MASS_DEMOTION_MAX_FRACTION = 0.2
@@ -185,6 +189,33 @@ def _open_github_output(path: str) -> TextIO:
             os.close(fd)
 
 
+def _write_failure_summary(message: str, details: Sequence[str] = ()) -> None:
+    """Put the reason a blocked run stopped on the run's summary page.
+
+    The summary step only prints a report, and a run that stops never writes
+    one, so a maintainer clicking the failed run lands on a blank page with
+    the reason buried in the raw step log.
+
+    Never raises. This runs while the process is already failing, and a
+    second failure here would replace a precise diagnostic with a worse one.
+    """
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    # The message can quote the database, so bound it and keep it to one line.
+    lines = ["> [!CAUTION]", "> **The sync stopped. Nothing was written.**", ">", f"> {_one_line_message(message)}"]
+    if details:
+        lines.append(">")
+        # Bounded: a broken file can produce one of these per entry.
+        for detail in list(details)[:MAX_SUMMARY_DETAILS]:
+            lines.append(f"> - {_one_line_message(detail)}")
+        hidden = len(details) - MAX_SUMMARY_DETAILS
+        if hidden > 0:
+            lines.append(f"> - ...and {hidden:,} more")
+    with contextlib.suppress(OSError, ValueError), _open_github_output(path) as handle:
+        handle.write("\n".join(lines) + "\n")
+
+
 def _write_github_outputs(**outputs: str | int | bool) -> None:
     """Expose step outputs when running inside GitHub Actions."""
     path = os.environ.get("GITHUB_OUTPUT")
@@ -268,7 +299,8 @@ def load_database(path: Path) -> tuple[PlayerList, str]:
     if result.error_count:
         raise SyncError(
             f"{display_path(path)} has {result.error_count} "
-            f"{plural(result.error_count, 'problem', 'problems')}, nothing was written"
+            f"{plural(result.error_count, 'problem', 'problems')}, nothing was written",
+            details=result.errors,
         )
     return database, original
 
@@ -688,7 +720,7 @@ def run(args: argparse.Namespace) -> int:
     result = validate(database)
     _log_validation(result, "refusing to write an invalid database")
     if result.error_count:
-        raise SyncError("the synced playerlist is invalid, nothing was written")
+        raise SyncError("the synced playerlist is invalid, nothing was written", details=result.errors)
 
     # Render first; output or report failures must not advance the database or snapshot.
     rendered = dumps(database)
@@ -817,12 +849,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run(args)
     except SyncError as exc:
         LOGGER.error("error: %s", exc)
+        _write_failure_summary(str(exc), exc.details)
         return 2
     except OSError as exc:
         # Anything that reaches here escaped a handler that already names its file, so
         # the useful half is ``strerror`` -- ``str(OSError)`` would repeat the path.
         # It is still free-form text: redact it, flatten it, bound it before logging.
-        LOGGER.error("error: %s", _one_line_message(error_reason(exc)))
+        reason = error_reason(exc)
+        LOGGER.error("error: %s", _one_line_message(reason))
+        # Raw, not the logged form: the summary flattens it itself, and
+        # flattening twice would depend on that step being idempotent.
+        _write_failure_summary(reason)
         return 2
     except KeyboardInterrupt:
         # Return 128 + SIGINT for Ctrl-C; atomic writes clean up temporary files.

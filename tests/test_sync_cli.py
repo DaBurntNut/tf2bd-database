@@ -933,6 +933,140 @@ class StepOutputTests(unittest.TestCase):
         self.assertEqual(values["changed"], "false")
 
 
+class FailureSummaryTests(unittest.TestCase):
+    """A blocked run has to say why on the page the maintainer lands on.
+
+    The summary step only prints the report, and a run that stops never
+    writes one, so the summary page was blank and the reason lived in the
+    raw step log.
+    """
+
+    def summary_for(self, *players):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database = root / "list.json"
+            database.write_text(dumps({"$schema": "x", "file_info": {}, "players": list(players)}), encoding="utf-8")
+            source = root / "up.json"
+            source.write_text(
+                dumps({"$schema": "x", "file_info": {}, "players": [hackerpolice_entry("[U:1:1]")]}),
+                encoding="utf-8",
+            )
+            summary = root / "summary.md"
+            argv = [
+                "--database",
+                str(database),
+                "--source",
+                str(source),
+                "--snapshot",
+                str(root / "snap.json"),
+                "--report",
+                str(root / "r.md"),
+                "-q",
+            ]
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                code = main(argv)
+            return code, summary.read_text(encoding="utf-8") if summary.exists() else ""
+
+    def test_a_blocked_run_names_the_entries_that_blocked_it(self):
+        code, summary = self.summary_for(
+            {"steamid": "[U:1:100]", "attributes": []},
+            {"steamid": "[U:1:200]", "attributes": ["cheater", "cheater"]},
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("[!CAUTION]", summary)
+        self.assertIn("The sync stopped. Nothing was written.", summary)
+        self.assertIn("has 2 problems, nothing was written", summary)
+        self.assertIn("- [U:1:100] has no attributes", summary)
+        self.assertIn("- [U:1:200] has duplicate attributes", summary)
+
+    def test_a_successful_run_writes_no_failure_summary(self):
+        code, summary = self.summary_for({"steamid": "[U:1:1]", "attributes": ["suspicious"]})
+        self.assertEqual(code, 0)
+        self.assertEqual(summary, "")
+
+    def test_the_detail_list_is_bounded_and_counts_the_rest(self):
+        over = sync_module.MAX_SUMMARY_DETAILS + 3
+        code, summary = self.summary_for(*({"steamid": f"[U:1:{n + 1}]", "attributes": []} for n in range(over)))
+        self.assertEqual(code, 2)
+        self.assertEqual(summary.count("\n> - "), sync_module.MAX_SUMMARY_DETAILS + 1)
+        self.assertIn("...and 3 more", summary)
+
+    def test_a_newline_cannot_break_out_of_the_quote_block(self):
+        """Every line must start with '>' or it stops being part of the block.
+
+        Validation messages quote the database through repr(), which escapes
+        a newline today, so this guards the flattening rather than a reachable
+        input: the day a message interpolates a raw value, the summary must
+        not grow a line that escapes the callout.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                sync_module._write_failure_summary(
+                    "first line\nsecond line", ("detail one\ndetail two", "plain detail")
+                )
+            body = [line for line in summary.read_text(encoding="utf-8").splitlines() if line]
+        self.assertTrue(all(line.startswith(">") for line in body), body)
+        # display_raw escapes the newline into a visible two-character "\\n" rather
+        # than dropping it: the break stays legible without becoming a real line.
+        carrying = [line for line in body if "first line" in line]
+        self.assertEqual(len(carrying), 1, body)
+        self.assertIn("second line", carrying[0], "the newline must not start a second line")
+        detail = [line for line in body if "detail one" in line]
+        self.assertEqual(len(detail), 1, body)
+        self.assertIn("detail two", detail[0])
+
+    def test_an_unwritable_summary_never_replaces_the_real_error(self):
+        """This runs while the process is already failing; it must not add a
+        second failure on top of a precise diagnostic."""
+        with tempfile.TemporaryDirectory() as tmp:
+            unwritable = Path(tmp) / "a-directory"
+            unwritable.mkdir()
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(unwritable)}):
+                sync_module._write_failure_summary("the original problem", ("detail",))
+
+    def test_a_failure_with_no_detail_lines_still_says_why(self):
+        """Not every stop comes from validation: an unreadable file, a bad
+        path, a refused source all arrive with a message and nothing to list.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                sync_module._write_failure_summary("the source could not be read")
+            body = summary.read_text(encoding="utf-8")
+        self.assertIn("> the source could not be read", body)
+        self.assertNotIn("> - ", body, "no detail list when there are no details")
+
+    def test_an_unexpected_os_error_also_lands_on_the_summary_page(self):
+        """Two exits report a stop, not one.
+
+        A SyncError is the planned refusal; an OSError that escapes its own
+        handler is the unplanned one, and it leaves exactly the same blank
+        page if only the first is wired up.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            summary = root / "summary.md"
+            with (
+                mock.patch.object(sync_module, "run", side_effect=OSError(13, "permission denied")),
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                code = main(["--database", str(root / "db.json"), "--snapshot", str(root / "s.json")])
+            body = summary.read_text(encoding="utf-8")
+        self.assertEqual(code, 2)
+        self.assertIn("The sync stopped. Nothing was written.", body)
+        self.assertIn("permission denied", body)
+
+    def test_no_github_environment_means_no_file(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            sync_module._write_failure_summary("nothing should happen here")
+
+
 class GithubOutputTests(unittest.TestCase):
     """Step outputs stay one line each, so a value can never add an output."""
 
