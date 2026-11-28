@@ -1753,6 +1753,56 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Indexed 2 Vorobey hackerpolice SteamIDs", stderr)
 
+    def test_a_database_problem_reaches_the_pull_request(self):
+        """The whole point of the warning is that a human sees it.
+
+        validate() warnings went to the Actions log and nowhere else, and on
+        a day upstream has not changed the bot opens no pull request at all,
+        so nobody would ever look. Rendering the section is tested in
+        test_report; this pins the wiring that carries the warnings to it.
+        """
+        self.database.write_text(
+            dumps(
+                {
+                    "$schema": "x",
+                    "file_info": {},
+                    "players": [player("[U:1:100]", ["cheater", "suspicious"])],
+                }
+            ),
+            encoding="utf-8",
+        )
+        code, report, _ = self.run_cli("--source", str(self.source), "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("[!WARNING]", report)
+        self.assertIn("1 problem found in", report)
+        self.assertIn("has both 'cheater' and 'suspicious'", report)
+
+    def test_a_clean_database_adds_no_warning_section(self):
+        code, report, _ = self.run_cli("--source", str(self.source), "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertNotIn("[!WARNING]", report)
+
+    def test_the_count_includes_warnings_validate_never_kept(self):
+        """validate() stops collecting at its own cap and counts the rest.
+
+        Forwarding only the kept list would under-report the total, so the
+        pull request would say 100 problems when the file has more.
+        """
+        over_cap = playerlist_module.MAX_VALIDATION_MESSAGES + 1
+        self.database.write_text(
+            dumps(
+                {
+                    "$schema": "x",
+                    "file_info": {},
+                    "players": [player(f"[U:1:{n + 1}]", ["cheater", "suspicious"]) for n in range(over_cap)],
+                }
+            ),
+            encoding="utf-8",
+        )
+        code, report, _ = self.run_cli("--source", str(self.source), "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn(f"{over_cap} problems found in", report)
+
     def test_a_count_of_one_reads_as_one(self):
         """Every count in these lines agrees with its noun.
 

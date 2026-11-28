@@ -714,6 +714,10 @@ def run(args: argparse.Namespace) -> int:
             snapshot_changed=snapshot_changed,
             database_changed=modified,
             snapshot_path=snapshot_path,
+            # Taken from the post-sync check, so the report describes the file
+            # as it is being written rather than as it was found.
+            database_warnings=tuple(result.warnings),
+            database_warnings_omitted=result.warnings_omitted,
         )
     )
     # Use exactly one trailing newline for both the report file and stdout.

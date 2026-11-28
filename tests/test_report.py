@@ -33,6 +33,7 @@ from report import (
     MAX_ATTRIBUTE_CELLS,
     MAX_ATTRIBUTE_CHARS,
     MAX_CHANGE_TABLE_ROWS,
+    MAX_DATABASE_WARNINGS,
     MAX_EVIDENCE_LINK_CHARS,
     MAX_EVIDENCE_LINKS,
     MAX_REMOVED_TABLE_ROWS,
@@ -2505,6 +2506,96 @@ class RenderMemoTests(unittest.TestCase):
         ):
             render_report(info)
         self.assertEqual(report_module._EVIDENCE_STATUS_CACHE, {})
+
+
+class DatabaseWarningTests(unittest.TestCase):
+    """validate() warnings have to reach the reader.
+
+    They appeared only in the Actions log, and on a day upstream did not
+    change there is no pull request and nobody opens the log, so a bad entry
+    could sit in the file unnoticed indefinitely.
+    """
+
+    def info(self, **kwargs):
+        return RunInfo(
+            database_path=Path("playerlist.garou3299.json"),
+            source="https://example.invalid/list.json",
+            source_total=10,
+            source_skipped=0,
+            dry_run=False,
+            **kwargs,
+        )
+
+    WARNING = "players[0] ([U:1:2002]) has both 'cheater' and 'suspicious'"
+
+    def test_a_warning_is_published(self):
+        body = render_report(self.info(database_warnings=(self.WARNING,)))
+        self.assertIn("[!WARNING]", body)
+        self.assertIn("1 problem found in", body)
+        self.assertIn(self.WARNING, body)
+
+    def test_no_warnings_adds_nothing(self):
+        self.assertNotIn("[!WARNING]", render_report(self.info()))
+
+    def test_the_steamid_survives_rendering(self):
+        """_text() reads 'U:1:2002' as a URI scheme and fences part of it.
+
+        That mangles the one value a reader needs to find the row, so these
+        lines go through _code() instead.
+        """
+        body = render_report(self.info(database_warnings=(self.WARNING,)))
+        self.assertIn("([U:1:2002])", body)
+
+    def test_a_backtick_cannot_escape_the_code_span(self):
+        """A warning quotes the database, so it can contain anything."""
+        body = render_report(self.info(database_warnings=("a ` b ** c",)))
+        self.assertIn("``a ` b ** c``", body)
+
+    def test_the_published_list_is_capped_and_counts_the_rest(self):
+        warnings = tuple(f"problem number {n}" for n in range(MAX_DATABASE_WARNINGS + 5))
+        body = render_report(self.info(database_warnings=warnings))
+        self.assertIn(f"{MAX_DATABASE_WARNINGS + 5} problems found in", body)
+        self.assertIn(f"problem number {MAX_DATABASE_WARNINGS - 1}", body)
+        self.assertNotIn(f"problem number {MAX_DATABASE_WARNINGS}", body)
+        self.assertIn("...and 5 more", body)
+
+    def test_warnings_validate_dropped_are_still_counted(self):
+        """validate() stops collecting at its own cap; the total must not lie."""
+        body = render_report(self.info(database_warnings=("only one kept",), database_warnings_omitted=99))
+        self.assertIn("100 problems found in", body)
+        self.assertIn("...and 99 more", body)
+
+    def test_one_problem_reads_as_one_problem(self):
+        body = render_report(self.info(database_warnings=("just the one",)))
+        self.assertIn("**1 problem found in", body)
+        self.assertNotIn("1 problems", body)
+
+    def test_it_shows_up_even_when_there_is_nothing_else_to_report(self):
+        """The no-changes path returns early; the warning must survive it."""
+        body = render_report(self.info(database_warnings=(self.WARNING,)))
+        self.assertIn("**No changes.**", body)
+        self.assertIn("[!WARNING]", body)
+
+    def test_an_over_long_warning_is_replaced_rather_than_published(self):
+        """Redaction cannot inspect a value this long, so it publishes none of it."""
+        body = render_report(self.info(database_warnings=("x" * 5000,)))
+        self.assertIn("[text omitted: too long to inspect safely]", body)
+        self.assertNotIn("xxxxxxxxxx", body)
+        self.assertIn("**1 problem found in", body, "the count still reports it")
+
+    def test_warnings_cannot_push_the_report_over_the_byte_cap(self):
+        """The warning block sits in the header, which the shrink steps cannot trim.
+
+        The budget is lowered rather than the fixture enlarged: a realistic
+        warning is ~120 characters, and the only values big enough to breach
+        the real cap land in the band where URL redaction is quadratic, which
+        costs the suite ~20 seconds to assert exactly this.
+        """
+        warnings = tuple(f"players[{n}] ([U:1:{n}]) has both 'cheater' and 'suspicious'" for n in range(10))
+        with mock.patch.object(report_module, "MAX_REPORT_BYTES", 400):
+            body = render_report(self.info(database_warnings=warnings))
+        self.assertLessEqual(len(body.encode("utf-8")), 400)
+        self.assertIn("report truncated", body, "an over-budget report says so instead of ending mid-word")
 
 
 if __name__ == "__main__":

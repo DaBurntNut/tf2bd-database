@@ -44,6 +44,7 @@ __all__ = [
     "MAX_CHANGE_TABLE_ROWS",
     "MAX_CLOSING_STEAMIDS",
     "MAX_DATABASE_LABEL_CHARS",
+    "MAX_DATABASE_WARNINGS",
     "MAX_EVIDENCE_LINKS",
     "MAX_EVIDENCE_LINK_CHARS",
     "MAX_NAME_CHARS",
@@ -61,6 +62,10 @@ MAX_CHANGE_TABLE_ROWS = 150
 MAX_REMOVED_TABLE_ROWS = 300
 # Bound closing-sentence SteamID lists to keep the summary readable.
 MAX_CLOSING_STEAMIDS = 150
+# Show enough database warnings to act on without burying the actual changes.
+# validate() already stops collecting at MAX_VALIDATION_MESSAGES; this is the
+# narrower cap for the published report.
+MAX_DATABASE_WARNINGS = 20
 # Measure the shared report budget in UTF-8 bytes.
 MAX_REPORT_BYTES = 60_000
 # Cap row counts and cell lengths so large values cannot crowd out closing details.
@@ -750,6 +755,13 @@ class RunInfo:
     database_changed: bool = False
     # Report the snapshot path actually used.
     snapshot_path: Path | None = None
+    # Problems validate() found in the database. Warnings only -- an error
+    # aborts the run before a report is ever rendered. These reach the reader
+    # nowhere else: the Actions log is the only other place they appear, and on
+    # a day with no upstream change there is no run to go looking at.
+    database_warnings: tuple[str, ...] = ()
+    # Warnings validate() counted but did not keep, so the report can say so.
+    database_warnings_omitted: int = 0
 
     @property
     def database_label(self) -> str:
@@ -849,6 +861,40 @@ def _header_lines(info: RunInfo) -> list[str]:
         )
         label = _code(snapshot_label)
         lines.append(f"- Snapshot: {label} {verb} to an exact copy of the current upstream file")
+    lines.append("")
+    lines += _database_warning_lines(info)
+    return lines
+
+
+def _database_warning_lines(info: RunInfo) -> list[str]:
+    """Surface validate() warnings where the reader actually looks.
+
+    Nothing here blocks the sync -- these are warnings, and an error would
+    have aborted the run before any report existed. They are published
+    because the alternative is invisible: the Actions log is the only other
+    place they appear, and nobody reads it on a day the bot had nothing to
+    report.
+    """
+    if not info.database_warnings:
+        return []
+
+    shown = info.database_warnings[:MAX_DATABASE_WARNINGS]
+    hidden = info.database_warnings_omitted + max(0, len(info.database_warnings) - len(shown))
+    total = len(info.database_warnings) + info.database_warnings_omitted
+    lines = [
+        "> [!WARNING]",
+        f"> **{_count(total)} {plural(total, 'problem', 'problems')} found in "
+        f"{_code(info.database_label)}.** The sync ran anyway; these need a human.",
+        ">",
+    ]
+    # A code span, not escaped running text: a warning names the entry as
+    # "players[0] ([U:1:2002])", and _text() reads "U:1:2002" as a URI scheme
+    # and fences part of it, which mangles the SteamID -- the one thing a
+    # reader needs to find the row. _code() keeps it intact and is just as
+    # safe; it widens its own fence around any backticks in the value.
+    lines += [f"> - {_code(warning)}" for warning in shown]
+    if hidden:
+        lines.append(f"> - ...and {_count(hidden)} more")
     lines.append("")
     return lines
 
