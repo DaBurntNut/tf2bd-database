@@ -2601,7 +2601,7 @@ class DatabaseWarningTests(unittest.TestCase):
         body. It knows what it is listing; it does not know what the run did,
         and the header already says that once.
         """
-        skipped = "skipped - the current list contains 1 unusable SteamID entry"
+        skipped = "skipped - today's Vorobey hackerpolice list has 1 entry with an unusable SteamID"
         body = render_report(self.info(database_warnings=("one", "two"), demotion_note=skipped))
         self.assertIn(f"Demotion: **{skipped}**", body)
         self.assertIn(

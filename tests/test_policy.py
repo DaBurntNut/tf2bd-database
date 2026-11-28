@@ -266,8 +266,11 @@ class MassDemotionGuardTests(unittest.TestCase):
             )
         self.assertEqual(removed, set())
         self.assertFalse(update_snapshot)
-        self.assertIn("1 unusable SteamID entry", note)
+        # The note has to name the file at fault: a reader cannot act on
+        # "the current list" without knowing which of the three it means.
+        self.assertIn("today's Vorobey hackerpolice list has 1 entry with an unusable SteamID", note)
         self.assertIn("cannot be confirmed safely", note)
+        self.assertIn("Vorobey hackerpolice list", snapshot_note)
         self.assertIn("demotion candidates", snapshot_note)
 
         # Skipped input matters only when removals need confirmation.

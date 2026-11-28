@@ -638,17 +638,20 @@ def _plan_demotion(
                 plural(len(previous_index.by_steamid), "SteamID", "SteamIDs"),
             )
             if removed and source_skipped:
+                # Name the file. "the current list" left a reader guessing
+                # between three files -- this one, the snapshot, and the
+                # database -- and only one of them is at fault.
                 demotion_note = (
-                    f"skipped - the current list contains {source_skipped:,} unusable "
-                    f"SteamID {plural(source_skipped, 'entry', 'entries')}, so its upstream removals "
-                    "cannot be confirmed safely"
+                    f"skipped - today's Vorobey hackerpolice list has {source_skipped:,} "
+                    f"{plural(source_skipped, 'entry', 'entries')} with an unusable SteamID, "
+                    "so removals from it cannot be confirmed safely"
                 )
                 LOGGER.warning("Demotion %s.", demotion_note)
                 removed = set()
                 update_snapshot = False
                 snapshot_note = (
-                    "**not refreshed** - the current list is incomplete, so these removals stay "
-                    "demotion candidates until a clean list can confirm them"
+                    "**not refreshed** - today's Vorobey hackerpolice list is incomplete, so these "
+                    "removals stay demotion candidates until a complete list can confirm them"
                 )
             elif not args.allow_mass_demotion and _looks_like_mass_removal(
                 len(removed), len(previous_index.by_steamid), *demotion_impact
