@@ -982,6 +982,73 @@ class DeclaredSchemaTests(unittest.TestCase):
         self.assertTrue(any("unexpected key: 'notes'" in w for w in warnings), warnings)
         self.assertTrue(any("unexpected 'last_seen' key: 'zz'" in w for w in warnings), warnings)
 
+    def test_a_stray_key_outside_the_entries_is_named(self):
+        """additionalProperties:false applies to the file, not only to an entry.
+
+        One unexpected key beside "players", or one inside "file_info", and the
+        editor refuses the whole file: every subscriber loses the list rather
+        than one row. Entry-level keys were already reported; these two levels
+        have no entry to hang the message off and were silent.
+        """
+        base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
+
+        result = validate({**base, "version": 2})
+        self.assertEqual(result.errors, [], "a shape issue must never block a sync")
+        self.assertIn("the file has unexpected top-level key: 'version'", result.warnings)
+
+        result = validate({**base, "version": 2, "notes": "x"})
+        self.assertIn("the file has unexpected top-level keys: 'notes', 'version'", result.warnings)
+
+        result = validate({**base, "file_info": {"authors": ["a"], "contact": "x"}})
+        self.assertEqual(result.errors, [])
+        self.assertIn("'file_info' has unexpected key: 'contact'", result.warnings)
+
+    def test_a_file_info_the_schema_refuses_is_flagged_without_failing(self):
+        base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
+
+        for value in ("nope", 7, [], True):
+            with self.subTest(file_info=value):
+                result = validate({**base, "file_info": value})
+                self.assertEqual(result.errors, [])
+                self.assertIn("'file_info' is not an object", result.warnings)
+
+        for authors in ([], "me", 7, None):
+            with self.subTest(authors=authors):
+                result = validate({**base, "file_info": {"authors": authors}})
+                self.assertEqual(result.errors, [])
+                self.assertTrue(
+                    any("'file_info.authors' must be a non-empty array" in w for w in result.warnings),
+                    result.warnings,
+                )
+
+    def test_the_envelope_check_stays_quiet_on_what_the_schema_allows(self):
+        """A partial database is a legal input; only *extra* keys are reported.
+
+        Every fixture here is a bare ``{"players": [...]}``, and the sync holds
+        one too while it works. Reporting a missing ``$schema`` or a missing
+        ``file_info`` would make the common case noisy for a mistake a human
+        makes once and the editor names immediately.
+        """
+        full = {
+            "$schema": "https://example.invalid/playerlist.schema.json",
+            "file_info": {"authors": ["me"], "title": "t", "description": "d", "update_url": "u"},
+            "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}],
+        }
+        self.assertEqual(validate(full).warnings, [])
+        self.assertEqual(validate({"players": []}).warnings, [])
+        self.assertEqual(validate({k: v for k, v in full.items() if k != "file_info"}).warnings, [])
+        self.assertEqual(validate({k: v for k, v in full.items() if k != "$schema"}).warnings, [])
+
+    def test_the_shipped_files_satisfy_their_own_declared_schema(self):
+        """The real database and snapshot must stay loadable by the editor."""
+        root = Path(__file__).resolve().parent.parent
+        for name in ("playerlist.garou3299.json", "snapshot/playerlist.vorobey-hackerpolice.json"):
+            with self.subTest(name=name):
+                database = json.loads((root / name).read_text(encoding="utf-8"))
+                result = validate(database)
+                self.assertEqual(result.errors, [], name)
+                self.assertEqual(result.warnings, [], name)
+
     def test_a_missing_last_seen_is_fine(self):
         """It is optional in the schema, and most of a hand-built list omits it."""
         self.assertEqual(self._only_warnings({"steamid": "[U:1:1]", "attributes": ["cheater"]}), [])

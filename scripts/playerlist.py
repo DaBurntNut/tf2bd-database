@@ -80,6 +80,11 @@ MIN_OPAQUE_CREDENTIAL_CHARS = 12
 SCHEMA_STEAMID = re.compile(r"\[[A-Za-z]:\d:\d+(?::\d+)?\]")
 SCHEMA_LAST_SEEN_KEYS = frozenset({"player_name", "time"})
 SCHEMA_ENTRY_KEYS = frozenset({"attributes", "last_seen", "proof", "steamid"})
+# The schema sets additionalProperties:false at every level, not just inside an
+# entry. A stray key beside "players", or inside "file_info", makes the editor
+# reject the whole file -- every subscriber loses the list, not one row.
+SCHEMA_TOP_LEVEL_KEYS = frozenset({"$schema", "file_info", "players"})
+SCHEMA_FILE_INFO_KEYS = frozenset({"authors", "description", "title", "update_url"})
 
 # Substrings that make a field or query-parameter name look like a credential.
 #
@@ -955,9 +960,51 @@ def _check_declared_schema(result: ValidationResult, position: int, shown: str, 
         result.add_warning(f"players[{position}] ({shown}) has unexpected 'last_seen' {label}: {shown_keys}")
 
 
+def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> None:
+    """Warn about the file-level shape the declared schema refuses.
+
+    Per-entry keys are checked beside the entry that owns them. These two
+    levels have no entry to hang off, and the editor treats them exactly as
+    harshly: additionalProperties:false means one stray key at the top, or one
+    inside file_info, and the file will not load at all.
+
+    Warn rather than fail, matching every other schema-shape check here. The
+    sync reads and writes the file perfectly well either way, so a typo in a
+    hand-edited header must not stop the bot publishing -- it must only be
+    impossible to miss.
+
+    Only *unexpected* keys are reported, never missing ones. A caller may hold
+    a partial database -- every fixture in the suite is one -- and the schema's
+    required "$schema" is something a human deletes rather than a bot drops,
+    which the editor reports plainly the moment the file loads. An extra key is
+    the one that is easy to add and invisible afterwards.
+    """
+    unexpected_top = sorted(set(database) - SCHEMA_TOP_LEVEL_KEYS)
+    if unexpected_top:
+        shown_keys = ", ".join(_shown(key) for key in unexpected_top[:3])
+        label = "key" if len(unexpected_top) == 1 else "keys"
+        result.add_warning(f"the file has unexpected top-level {label}: {shown_keys}")
+
+    file_info = database.get("file_info")
+    if file_info is None:
+        return
+    if not isinstance(file_info, dict):
+        result.add_warning("'file_info' is not an object")
+        return
+    unexpected_info = sorted(set(file_info) - SCHEMA_FILE_INFO_KEYS)
+    if unexpected_info:
+        shown_keys = ", ".join(_shown(key) for key in unexpected_info[:3])
+        label = "key" if len(unexpected_info) == 1 else "keys"
+        result.add_warning(f"'file_info' has unexpected {label}: {shown_keys}")
+    authors = file_info.get("authors")
+    if "authors" in file_info and (not isinstance(authors, list) or not authors):
+        result.add_warning("'file_info.authors' must be a non-empty array, which the declared schema requires")
+
+
 def validate(database: PlayerList) -> ValidationResult:
     """Check the invariants this tool relies on (unique, usable SteamIDs)."""
     result = ValidationResult()
+    _check_schema_envelope(database, result)
 
     players = database.get("players")
     if not isinstance(players, list):
