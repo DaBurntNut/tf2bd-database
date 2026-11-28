@@ -414,19 +414,43 @@ class DocumentHandlingTests(unittest.TestCase):
         self.assertEqual(player_name({"last_seen": {"player_name": 12345}}), "12345")
         self.assertEqual(player_name({"last_seen": {"player_name": 10**5000}}), "<integer too large to display>")
         result = validate({"players": ["not a dict", player("[U:1:1]", ["cheater"])]})
-        self.assertIn("entry 1 is not an object", result.errors)
+        self.assertIn("entry 1 is not an object: 'not a dict'", result.errors)
 
-    def test_an_entry_with_no_usable_steamid_is_located_by_position(self):
-        """Messages normally name the SteamID, because a position stops being a
-        locator once the bot sorts the file. These two cannot: one is not even
-        an object, the other's steamid is the unusable thing. For them the
-        position is the only way to find the row, so it has to stay.
+    def test_an_entry_with_no_usable_steamid_quotes_something_searchable(self):
+        """Messages normally name the SteamID; these two have none to name.
+
+        "entry 2" is not a locator a human can use: finding it means counting
+        hundreds of entries by hand, and the number stops matching the file
+        at all once the bot sorts it. Each message therefore quotes something
+        that can be searched for -- the last known name, or the unreadable
+        value itself -- and keeps the position only as a last resort.
         """
+        entry = {"steamid": "nonsense", "last_seen": {"player_name": "Bob"}}
+        result = validate({"players": [player("[U:1:1]", ["cheater"]), entry]})
+        self.assertIn("the entry named 'Bob' has an unusable steamid: 'nonsense'", result.errors)
+        self.assertNotIn("entry 2 has an unusable steamid: 'nonsense'", result.errors)
+
+        result = validate({"players": [player("[U:1:1]", ["cheater"]), "not a dict"]})
+        self.assertIn("entry 2 is not an object: 'not a dict'", result.errors)
+
+    def test_an_unnamed_entry_falls_back_to_its_position(self):
+        """With no name and no readable SteamID, the position is all there is."""
         result = validate({"players": [player("[U:1:1]", ["cheater"]), {"steamid": "nonsense"}]})
         self.assertIn("entry 2 has an unusable steamid: 'nonsense'", result.errors)
 
-        result = validate({"players": [player("[U:1:1]", ["cheater"]), "not a dict"]})
-        self.assertIn("entry 2 is not an object", result.errors)
+    def test_a_hostile_name_cannot_forge_a_message(self):
+        """The name is attacker-controlled text from the file: bound and quote
+        it like any other untrusted value, so it cannot fake a second error or
+        repaint a terminal.
+        """
+        hostile = {"steamid": "nonsense", "attributes": ["cheater"]}
+        result = validate({"players": [{**hostile, "last_seen": {"player_name": "x\n[U:1:1] is fine"}}]})
+        self.assertEqual(len(result.errors), 1, result.errors)
+        self.assertNotIn("\n", result.errors[0])
+
+        result = validate({"players": [{**hostile, "last_seen": {"player_name": "N" * 500}}]})
+        self.assertEqual(len(result.errors), 1, result.errors)
+        self.assertLess(len(result.errors[0]), 300, result.errors[0])
 
     def test_steam_notation_with_too_many_digits_is_unusable(self):
         self.assertIsNone(normalize_steamid("STEAM_0:1:12345678901"))

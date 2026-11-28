@@ -1037,11 +1037,13 @@ def validate(database: PlayerList) -> ValidationResult:
     # Messages name the SteamID rather than the position. A position is only a
     # locator until the file is sorted, and the bot sorts before it reports, so
     # the number in a published message need not match the file the reader has
-    # open. The two messages below are the exceptions: neither has a usable
-    # SteamID to name, so the position is all there is to go on.
+    # open. Neither message below has a usable SteamID to name, so each quotes
+    # something the reader can search the file for -- the last known name, or
+    # failing that the unreadable value itself. The position is kept as a last
+    # resort because counting entries by hand is the only way to use it.
     for position, player in enumerate(players):
         if not isinstance(player, dict):
-            result.add_error(f"entry {position + 1} is not an object")
+            result.add_error(f"entry {position + 1} is not an object: {_shown(player)}")
             continue
 
         steamid = player.get("steamid")
@@ -1050,7 +1052,9 @@ def validate(database: PlayerList) -> ValidationResult:
             # Quote and bound untrusted values before logging. Build the preview once:
             # it redacts and escapes a value that can be as long as the file allows.
             shown = _shown(steamid)
-            result.add_error(f"entry {position + 1} has an unusable steamid: {shown}")
+            name = player_name(player)
+            where = f"the entry named {_shown(name)}" if name else f"entry {position + 1}"
+            result.add_error(f"{where} has an unusable steamid: {shown}")
         else:
             shown = canonical
             if canonical in seen:
