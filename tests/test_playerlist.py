@@ -507,6 +507,22 @@ class DisplayPathTests(unittest.TestCase):
             playerlist_module._redact_diagnostic_preview(deep_marker, len(deep_marker)),
         )
 
+    def test_the_size_limit_is_reported_in_mebibytes_not_bytes(self):
+        """The number in the sentence was never checked anywhere.
+
+        Three call sites each divided by ``1024 * 1024`` by hand, and every
+        test only looked for the words "safety limit". Break the arithmetic
+        and all three say "67108864 MiB" -- a number that reads as 64
+        terabytes -- while the suite stays green.
+        """
+        message = playerlist_module.size_limit_message("thing", 64 * 1048576)
+        self.assertEqual(message, "thing is larger than the 64 MiB safety limit")
+        # The real limit, phrased the way an operator actually sees it.
+        self.assertIn(
+            f"the {playerlist_module.MAX_FILE_BYTES // 1048576} MiB safety limit",
+            playerlist_module.size_limit_message("db.json", playerlist_module.MAX_FILE_BYTES),
+        )
+
     def test_an_ordinary_long_url_is_still_shown_not_omitted(self):
         """The omission must stay narrow, or every message turns into it.
 

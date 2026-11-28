@@ -27,6 +27,19 @@ MAX_STEAMID_INSTANCE = 2**20
 
 # Bound local reads; the fetch path uses the same limit.
 MAX_FILE_BYTES = 64 * 1024 * 1024
+_BYTES_PER_MIB = 1024 * 1024
+
+
+def size_limit_message(subject: str, limit_bytes: int) -> str:
+    """The one phrasing for "this thing is over the size limit".
+
+    Three call sites across two modules spelled out the same sentence and
+    the same ``// (1024 * 1024)``, and no test checked the number in any of
+    them -- so all three could print the limit in BYTES ("67108864 MiB")
+    and the suite stayed green. One sentence, tested once.
+    """
+    return f"{subject} is larger than the {limit_bytes // _BYTES_PER_MIB} MiB safety limit"
+
 
 CANONICAL_PREFIX = "[U:1:"
 CANONICAL_SUFFIX = "]"
@@ -853,8 +866,7 @@ def load(path: Path) -> tuple[PlayerList, str]:
         # ValueError also covers paths the OS cannot encode (for example, NUL).
         raise PlayerListError(f"cannot read {display_path(path)}: {error_reason(exc)}") from exc
     if len(raw) > MAX_FILE_BYTES:
-        limit = MAX_FILE_BYTES // (1024 * 1024)
-        raise PlayerListError(f"{display_path(path)} is larger than the {limit} MiB safety limit")
+        raise PlayerListError(size_limit_message(display_path(path), MAX_FILE_BYTES))
     try:
         # utf-8-sig accepts UTF-8 files with or without a BOM.
         original = raw.decode("utf-8-sig")

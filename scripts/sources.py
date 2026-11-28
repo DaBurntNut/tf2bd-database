@@ -40,6 +40,7 @@ from playerlist import (
     normalize_steamid,
     read_bounded_regular_file,
     redact_diagnostic_text,
+    size_limit_message,
     strict_json_loads,
 )
 
@@ -318,7 +319,7 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
     except (OSError, ValueError) as exc:
         raise SyncError(f"cannot read {_display_path(path)}: {error_reason(exc)}") from exc
     if len(raw) > MAX_FILE_BYTES:
-        raise SyncError(f"{_display_path(path)} is larger than the {MAX_FILE_BYTES // (1024 * 1024)} MiB safety limit")
+        raise SyncError(size_limit_message(_display_path(path), MAX_FILE_BYTES))
     document = _parse_document(raw, str(path))
     return HackerpoliceIndex.build(document, what=f"the previous snapshot {_display_path(path)}"), raw
 
@@ -838,9 +839,7 @@ def _redact_source(value: str) -> str:
 
 def _too_large(source: str) -> SyncError:
     """The one error used wherever a source exceeds the download budget."""
-    return SyncError(
-        f"{_redact_source(source)} is larger than the {MAX_SOURCE_BYTES // (1024 * 1024)} MiB safety limit"
-    )
+    return SyncError(size_limit_message(_redact_source(source), MAX_SOURCE_BYTES))
 
 
 def _safe_fetch_error(exc: Exception) -> str:
