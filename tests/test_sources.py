@@ -763,6 +763,62 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotIn("OVER_ENCODED_PROSE_SECRET", shown)
         self.assertIn("nested", shown.lower())
 
+    def test_percent_escaped_prose_without_a_url_is_kept_whole(self):
+        """Escapes alone are not a nested URL.
+
+        The omission marker replaces the entire value, so firing it on ordinary
+        percent-escaped prose would throw away a readable proof to hide a URL
+        that was never there.
+        """
+        text = "plain words here"
+        for _ in range(sources._MAX_NESTED_URL_DEPTH + 2):
+            text = sources.urllib.parse.quote(text, safe="")
+
+        self.assertIsNone(sources._redacted_encoded_urls(text, 0))
+
+    def test_nested_inspection_refuses_at_exactly_the_depth_limit(self):
+        """Depth ``_MAX_NESTED_URL_DEPTH`` is already too deep, not the last allowed step.
+
+        Checked by equality rather than by the absence of the secret: one layer
+        past the limit the credential is stripped anyway, so only the marker
+        itself proves the guard, not the inspection, produced the result.
+        """
+        nested = "https://user:AT_LIMIT_SECRET@client.invalid/callback"
+        for _ in range(6):
+            nested = sources.urllib.parse.quote(nested, safe="")
+
+        shown = sources._redacted_encoded_urls(nested, sources._MAX_NESTED_URL_DEPTH)
+
+        self.assertEqual(shown, "[nested URL omitted: too deep to inspect safely]")
+        self.assertNotIn("AT_LIMIT_SECRET", shown)
+
+    def test_text_still_encoded_after_inspection_is_omitted_whole(self):
+        """Fail closed over the whole value, never half-decoded.
+
+        Returning the readable prefix with the marker glued on would leak the
+        shape of the value and invite a reader to decode the rest by hand.
+        """
+        tail = "a b c"
+        for _ in range(sources._MAX_NESTED_URL_DEPTH + 2):
+            tail = sources.urllib.parse.quote(tail, safe="")
+
+        shown = sources._redacted_encoded_urls("https://ok.invalid/p?x=" + tail, 0)
+
+        self.assertEqual(shown, "[nested URL omitted: too deep to inspect safely]")
+
+    def test_the_no_inspect_pass_does_not_decode_an_encoded_url(self):
+        """``inspect_encoded_urls=False`` must really not inspect.
+
+        This is the inner pass the nested walk makes on an already-decoded view;
+        decoding again here would re-enter the walk it was told to skip. The
+        caller, not this pass, decides whether the value is safe to show.
+        """
+        text = "see https%3A%2F%2Fuser%3Atok3n%40ok.invalid%2Fp here"
+
+        shown = sources._redact_urls_in_text(text, 0, decode_entities=False, inspect_encoded_urls=False)
+
+        self.assertEqual(shown, text)
+
     def test_redact_url_credentials_inside_prose_without_rewriting_the_prose(self):
         text = "Context: https://user:PROSE_PASSWORD@example.invalid/watch?token=PROSE_TOKEN."
         shown = sources.redact_urls_in_text(text)
