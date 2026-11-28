@@ -507,6 +507,20 @@ class DisplayPathTests(unittest.TestCase):
             playerlist_module._redact_diagnostic_preview(deep_marker, len(deep_marker)),
         )
 
+    def test_an_ordinary_long_url_is_still_shown_not_omitted(self):
+        """The omission must stay narrow, or every message turns into it.
+
+        A long URL with no percent escapes has nothing hidden inside it to
+        decode, so it is previewed normally. Widen the condition -- treat a
+        URL prefix as sufficient on its own -- and any long URL in a
+        validation message becomes the placeholder, which tells a maintainer
+        nothing about which value was wrong.
+        """
+        value = "https://example.invalid/" + "a" * 120
+        shown = playerlist_module._shown(value)
+        self.assertNotIn("omitted", shown)
+        self.assertIn("https://example.invalid/", shown)
+
     def test_a_nested_secret_is_omitted_when_the_scheme_itself_is_encoded(self):
         """The recognisable ``https%3A`` spelling is not the only one.
 
@@ -654,6 +668,14 @@ class DisplayPathTests(unittest.TestCase):
             ("Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
             ("Bearer eyJhbGciOi.eyJzdWIi.SflK", "eyJhbGciOi"),
             ("Bearer HUNTER2", "HUNTER2"),
+            # Word-shaped secrets: no digit, no punctuation, one case, short.
+            # An explicit separator is what redacts these -- prose never writes
+            # "Basic:" before a word -- and every case above carries a digit,
+            # so the shape rule redacts them whether the separator counts or
+            # not. Without one of these, dropping the separator rule leaks.
+            ("Basic: letmein", "letmein"),
+            ("Bearer: password", "password"),
+            ("Bearer = hunter", "hunter"),
         ):
             with self.subTest(value=value):
                 shown = redact_diagnostic_text(value)
