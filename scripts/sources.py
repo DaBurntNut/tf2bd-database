@@ -1185,6 +1185,13 @@ def load_first_available_raw(sources: Iterable[str]) -> tuple[dict[str, Any], st
             # Treat empty or unusable results as broken mirrors and try the next source.
             failures.append(f"{_redact_source(source)}: no usable SteamIDs in its 'players' array")
             continue
+        if failures:
+            # A failover that nobody reports looks exactly like a healthy run: the
+            # only trace is a different URL on the report's "Fetched from" line.
+            # Say it out loud so a broken upstream shows up in the nightly log.
+            for failure in failures:
+                LOGGER.warning("Skipped an unusable source: %s", failure)
+            LOGGER.warning("Fell back to source %s.", _redact_source(source))
         return document, source, raw
 
     raise SyncError("cannot load the Vorobey hackerpolice list:\n  " + "\n  ".join(failures))

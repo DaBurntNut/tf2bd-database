@@ -1537,6 +1537,49 @@ class SourceFetchTests(unittest.TestCase):
             self.assertIn(str(second), message)
             self.assertIn("no usable SteamIDs", message)
 
+    def test_a_failover_is_announced_instead_of_passing_silently(self):
+        """A survived source failure must not be invisible.
+
+        Falling back is logged at debug level only, so a nightly run whose
+        primary upstream broke prints nothing unusual and exits 0. The sole
+        trace is a different URL on the report's "Fetched from" line, which
+        reads as normal unless you remember the order of DEFAULT_SOURCES.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            broken = Path(tmp) / "broken.json"
+            good = Path(tmp) / "good.json"
+            good.write_text(dumps({"players": [{"steamid": "[U:1:7]", "attributes": ["cheater"]}]}), encoding="utf-8")
+            with self.assertLogs("vorobey_sources", level="WARNING") as captured:
+                _, source, _ = load_first_available_raw([str(broken), str(good)])
+            self.assertEqual(source, str(good))
+            self.assertEqual(
+                captured.output,
+                [
+                    f"WARNING:vorobey_sources:Skipped an unusable source: cannot read {broken}: "
+                    "No such file or directory",
+                    f"WARNING:vorobey_sources:Fell back to source {good}.",
+                ],
+            )
+
+    def test_a_healthy_first_source_warns_about_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            good = Path(tmp) / "good.json"
+            good.write_text(dumps({"players": [{"steamid": "[U:1:7]", "attributes": ["cheater"]}]}), encoding="utf-8")
+            with self.assertNoLogs("vorobey_sources", level="WARNING"):
+                load_first_available_raw([str(good)])
+
+    def test_sources_that_all_fail_are_reported_once_not_twice(self):
+        """Every failure already appears in the error, so warning too would double it."""
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "a.json"
+            second = Path(tmp) / "b.json"
+            with (
+                self.assertNoLogs("vorobey_sources", level="WARNING"),
+                self.assertRaises(SyncError) as caught,
+            ):
+                load_first_available_raw([str(first), str(second)])
+            self.assertEqual(str(caught.exception).count("No such file or directory"), 2)
+
     def test_a_refused_http_source_falls_back_to_the_next_one(self):
         with tempfile.TemporaryDirectory() as tmp:
             local = Path(tmp) / "list.json"
