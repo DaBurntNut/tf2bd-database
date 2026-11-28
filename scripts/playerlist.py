@@ -934,11 +934,6 @@ class ValidationResult:
         """Every error seen, including those dropped at the cap."""
         return len(self.errors) + self.errors_omitted
 
-    @property
-    def warning_count(self) -> int:
-        """Every warning seen, including those dropped at the cap."""
-        return len(self.warnings) + self.warnings_omitted
-
     def __bool__(self) -> bool:
         """True when nothing blocked the file from being used."""
         return not self.errors and self.errors_omitted == 0
