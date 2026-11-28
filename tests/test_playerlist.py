@@ -985,6 +985,19 @@ class DeclaredSchemaTests(unittest.TestCase):
                     f"{spelling} is stored in a form the schema forbids: {warnings}",
                 )
 
+    def test_the_rejected_spelling_warning_names_the_spelling_to_change(self):
+        """The warning has to say what is in the file and what to write instead.
+
+        It used to label the entry with the canonical id, so it printed the
+        same value on both sides -- "([U:1:500]) ... expected [U:1:500]" --
+        leaving the maintainer no way to see what was wrong with it.
+        """
+        warnings = self._only_warnings({"steamid": "STEAM_0:0:250", "attributes": ["cheater"]})
+        self.assertEqual(
+            warnings,
+            ["players[0] ('STEAM_0:0:250') stores a steamid the declared schema rejects, expected [U:1:500]"],
+        )
+
     def test_the_canonical_spellings_are_not_flagged(self):
         for spelling in ("[U:1:123]", "[U:1:123:2]", 76561197960531246):
             with self.subTest(steamid=spelling):

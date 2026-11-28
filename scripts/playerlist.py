@@ -940,8 +940,13 @@ def _check_declared_schema(result: ValidationResult, position: int, shown: str, 
     # unresolvable one already produced an error naming the same field, and one
     # problem per field is the rule everywhere else in here.
     if canonical is not None and isinstance(steamid, str) and not SCHEMA_STEAMID.fullmatch(steamid):
+        # Name the spelling that is really in the file. ``shown`` is the
+        # canonical id, so reusing it here prints the same value twice --
+        # "([U:1:500]) ... expected [U:1:500]" -- which tells the maintainer
+        # nothing about what to change.
         result.add_warning(
-            f"players[{position}] ({shown}) stores a steamid the declared schema rejects, expected {canonical}"
+            f"players[{position}] ({_shown(steamid)}) stores a steamid the declared schema rejects, "
+            f"expected {canonical}"
         )
 
     unexpected_entry = sorted(set(player) - SCHEMA_ENTRY_KEYS)
