@@ -1090,6 +1090,54 @@ class DeclaredSchemaTests(unittest.TestCase):
         self.assertEqual(result.errors, [])
         self.assertIn("'file_info' has unexpected key: 'contact'", result.warnings)
 
+    def test_unexpected_keys_beyond_the_third_are_counted_not_dropped(self):
+        """Listing three and staying quiet about the rest fails the file twice.
+
+        The maintainer deletes the three keys named, re-runs, and is told
+        about three more. Every other cap in here reports what it left out.
+        """
+        base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
+        extra = dict.fromkeys(("alpha", "beta", "delta", "gamma", "omega", "zeta"), 1)
+
+        result = validate({**base, **extra})
+        self.assertEqual(result.errors, [], "a shape issue must never block a sync")
+        self.assertIn(
+            "the file has unexpected top-level keys: 'alpha', 'beta', 'delta' (3 more omitted)",
+            result.warnings,
+        )
+
+    def test_exactly_three_unexpected_keys_claims_nothing_was_omitted(self):
+        base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
+
+        result = validate({**base, "alpha": 1, "beta": 1, "delta": 1})
+        self.assertIn("the file has unexpected top-level keys: 'alpha', 'beta', 'delta'", result.warnings)
+
+        result = validate({**base, "alpha": 1, "beta": 1, "delta": 1, "gamma": 1})
+        self.assertIn(
+            "the file has unexpected top-level keys: 'alpha', 'beta', 'delta' (1 more omitted)",
+            result.warnings,
+        )
+
+    def test_every_unexpected_key_warning_counts_what_it_left_out(self):
+        """All four levels share one renderer, so none of them can drift."""
+        extra = dict.fromkeys(("alpha", "beta", "delta", "gamma"), 1)
+        player = {"steamid": "[U:1:1]", "attributes": ["cheater"], "last_seen": {"time": 1, **extra}, **extra}
+        result = validate({"$schema": "x", "players": [player], "file_info": {"authors": ["a"], **extra}, **extra})
+
+        self.assertEqual(result.errors, [])
+        tail = "'alpha', 'beta', 'delta' (1 more omitted)"
+        self.assertEqual(
+            sorted(result.warnings),
+            sorted(
+                [
+                    f"the file has unexpected top-level keys: {tail}",
+                    f"'file_info' has unexpected keys: {tail}",
+                    f"players[0] ([U:1:1]) has unexpected keys: {tail}",
+                    f"players[0] ([U:1:1]) has unexpected 'last_seen' keys: {tail}",
+                ]
+            ),
+        )
+
     def test_a_file_info_the_schema_refuses_is_flagged_without_failing(self):
         base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
 

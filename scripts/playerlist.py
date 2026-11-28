@@ -74,6 +74,9 @@ MAX_SHOWN_VALUE_CHARS = 120
 # could fit the preview is rejected by it.
 _MAX_SHOWN_INT_BITS = MAX_SHOWN_VALUE_CHARS * 4
 MAX_VALIDATION_MESSAGES = 100
+# Bound how many unexpected key names one warning spells out. Anything past
+# this is counted rather than listed -- see _unexpected_keys.
+_MAX_SHOWN_KEYS = 3
 
 # CPython refuses to build an int from more than 4,300 digits by default; cap
 # the text before ``int()`` so the limit is ours and not a version-dependent
@@ -469,6 +472,21 @@ def _shown(value: Any) -> str:
     else:
         text = repr(value)
     return text if len(text) <= MAX_SHOWN_VALUE_CHARS else text[:MAX_SHOWN_VALUE_CHARS] + "…"
+
+
+def _unexpected_keys(keys: list[str]) -> str:
+    """Name the unexpected keys, counting any this refuses to list.
+
+    Reads as ``key: 'version'`` or ``keys: 'a', 'b', 'c' (2 more omitted)``.
+    Listing the first three and saying nothing about the rest makes a file
+    look fixed after three edits and then fails it again; every other cap in
+    here reports what it dropped.
+    """
+    label = "key" if len(keys) == 1 else "keys"
+    listed = ", ".join(_shown(key) for key in keys[:_MAX_SHOWN_KEYS])
+    if len(keys) > _MAX_SHOWN_KEYS:
+        listed += f" ({len(keys) - _MAX_SHOWN_KEYS} more omitted)"
+    return f"{label}: {listed}"
 
 
 # Bound paths included in diagnostics.
@@ -951,9 +969,7 @@ def _check_declared_schema(result: ValidationResult, position: int, shown: str, 
 
     unexpected_entry = sorted(set(player) - SCHEMA_ENTRY_KEYS)
     if unexpected_entry:
-        shown_keys = ", ".join(_shown(key) for key in unexpected_entry[:3])
-        label = "key" if len(unexpected_entry) == 1 else "keys"
-        result.add_warning(f"players[{position}] ({shown}) has unexpected {label}: {shown_keys}")
+        result.add_warning(f"players[{position}] ({shown}) has unexpected {_unexpected_keys(unexpected_entry)}")
 
     if "last_seen" not in player:
         return
@@ -972,9 +988,7 @@ def _check_declared_schema(result: ValidationResult, position: int, shown: str, 
         result.add_warning(f"players[{position}] ({shown}) has a non-string 'last_seen.player_name'")
     unexpected = sorted(set(last_seen) - SCHEMA_LAST_SEEN_KEYS)
     if unexpected:
-        shown_keys = ", ".join(_shown(key) for key in unexpected[:3])
-        label = "key" if len(unexpected) == 1 else "keys"
-        result.add_warning(f"players[{position}] ({shown}) has unexpected 'last_seen' {label}: {shown_keys}")
+        result.add_warning(f"players[{position}] ({shown}) has unexpected 'last_seen' {_unexpected_keys(unexpected)}")
 
 
 def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> None:
@@ -998,9 +1012,7 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
     """
     unexpected_top = sorted(set(database) - SCHEMA_TOP_LEVEL_KEYS)
     if unexpected_top:
-        shown_keys = ", ".join(_shown(key) for key in unexpected_top[:3])
-        label = "key" if len(unexpected_top) == 1 else "keys"
-        result.add_warning(f"the file has unexpected top-level {label}: {shown_keys}")
+        result.add_warning(f"the file has unexpected top-level {_unexpected_keys(unexpected_top)}")
 
     file_info = database.get("file_info")
     if file_info is None:
@@ -1010,9 +1022,7 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
         return
     unexpected_info = sorted(set(file_info) - SCHEMA_FILE_INFO_KEYS)
     if unexpected_info:
-        shown_keys = ", ".join(_shown(key) for key in unexpected_info[:3])
-        label = "key" if len(unexpected_info) == 1 else "keys"
-        result.add_warning(f"'file_info' has unexpected {label}: {shown_keys}")
+        result.add_warning(f"'file_info' has unexpected {_unexpected_keys(unexpected_info)}")
     authors = file_info.get("authors")
     if "authors" in file_info and (not isinstance(authors, list) or not authors):
         result.add_warning("'file_info.authors' must be a non-empty array, which the declared schema requires")

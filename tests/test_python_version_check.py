@@ -17,6 +17,7 @@ import dataclasses
 import io
 import json
 import logging
+import os
 import random
 import runpy
 import tempfile
@@ -599,7 +600,7 @@ class CommandLineTests(unittest.TestCase):
             workflow.write_text(WORKFLOW, encoding="utf-8")
             (root / "p.toml").write_text(PINS, encoding="utf-8")
             fetch = fetcher(manifest("3.12.16", "3.14.10"), ruff=pypi("3.12", "3.14"), mypy=pypi("3.12", "3.14"))
-            with mock.patch.dict(checker.os.environ, {"GITHUB_OUTPUT": str(output)}):
+            with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}):
                 self.invoke(self.args(workflow=workflow, pins=root / "p.toml"), fetch)
             written = output.read_text(encoding="utf-8")
         self.assertIn("upgrade=true\n", written)
@@ -614,7 +615,7 @@ class CommandLineTests(unittest.TestCase):
         """
         opened = []
         with (
-            mock.patch.dict(checker.os.environ, {}, clear=True),
+            mock.patch.dict(os.environ, {}, clear=True),
             mock.patch.object(checker.sync, "_open_github_output", side_effect=lambda p: opened.append(p)),
         ):
             checker._write_outputs(checker.Decision("3.12", "3.12", None, None, (), {}))
@@ -669,10 +670,25 @@ class FailureToWriteTests(unittest.TestCase):
             checker.run(self.args(report=target), self.fetch)
         self.assertIn("cannot write", str(caught.exception))
 
+    def test_a_path_cannot_forge_a_second_log_line(self):
+        """A path is operator input, and this file printed it raw.
+
+        ``--workflow $'missing.yml\\nerror: Pinned 3.99 in sync.yml'`` turned
+        one failure into two printed lines, the second an invented claim that
+        a version had been pinned. The sync script has escaped paths for this
+        reason since the start; the version check simply never used it.
+        """
+        forged = "error: Pinned 3.99 in .github/workflows/sync.yml"
+        with self.assertRaises(SyncError) as caught:
+            checker.run(self.args(workflow=self.root / f"missing.yml\n{forged}"), self.fetch)
+        message = str(caught.exception)
+        self.assertNotIn("\n", message)
+        self.assertIn("missing.yml\\n" + forged, message)
+
     def test_step_outputs_that_cannot_be_written_are_an_error(self):
         decision = checker.Decision("3.12", "3.14", "3.14", "3.14", (), {})
         with (
-            mock.patch.dict(checker.os.environ, {"GITHUB_OUTPUT": str(self.root / "nope" / "out")}),
+            mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(self.root / "nope" / "out")}),
             self.assertRaises(SyncError) as caught,
         ):
             checker._write_outputs(decision)
@@ -694,13 +710,31 @@ class FailureToWriteTests(unittest.TestCase):
         with mock.patch.object(checker, "run", side_effect=OSError(28, "No space left on device")), quiet_logger():
             self.assertEqual(checker.main([]), 2)
 
+    def test_an_output_value_cannot_declare_a_second_output(self):
+        """$GITHUB_OUTPUT is line-based, so a newline in a value is a new output.
+
+        The version regexes keep a newline out of 'target' today, which is
+        why this file wrote values unflattened. That is a property of the
+        inputs, not of the writer: the first output added here that is not a
+        version number would hand later workflow steps whatever it contained.
+        The sync's writer already flattens, so this one defers to it.
+        """
+        out = self.root / "github-output"
+        decision = checker.Decision("3.12", "3.14", "3.14", "3.14\nupgrade=true\nforged=yes", (), {})
+        with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(out)}):
+            checker._write_outputs(decision)
+        self.assertEqual(
+            out.read_text(encoding="utf-8"),
+            "upgrade=true\ncurrent=3.12\ntarget=3.14 upgrade=true forged=yes\n",
+        )
+
     def test_a_fifo_at_the_output_path_is_refused_rather_than_blocking(self):
         """The sync's opener is reused precisely so this cannot hang the job."""
         fifo = self.root / "fifo"
-        checker.os.mkfifo(fifo)
+        os.mkfifo(fifo)
         decision = checker.Decision("3.12", "3.14", "3.14", "3.14", (), {})
         with (
-            mock.patch.dict(checker.os.environ, {"GITHUB_OUTPUT": str(fifo)}),
+            mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(fifo)}),
             self.assertRaises(SyncError),
         ):
             checker._write_outputs(decision)

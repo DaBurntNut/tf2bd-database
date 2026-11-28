@@ -36,7 +36,6 @@ import contextlib
 import difflib
 import itertools
 import logging
-import os
 import re
 import sys
 import time
@@ -47,7 +46,7 @@ from pathlib import Path
 
 import sources
 import sync_vorobey_hackerpolice as sync
-from playerlist import error_reason, strict_json_loads
+from playerlist import display_path, error_reason, strict_json_loads
 from sources import SyncError
 
 LOGGER = logging.getLogger("python_version_check")
@@ -429,7 +428,7 @@ def _read(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise SyncError(f"cannot read {path}: {error_reason(exc)}") from exc
+        raise SyncError(f"cannot read {display_path(path)}: {error_reason(exc)}") from exc
 
 
 def run_comparison(args: argparse.Namespace) -> int:
@@ -458,14 +457,14 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
         try:
             args.workflow.write_text(updated, encoding="utf-8")
         except OSError as exc:
-            raise SyncError(f"cannot write {args.workflow}: {error_reason(exc)}") from exc
-        LOGGER.info("Pinned %s in %s.", decision.target, args.workflow)
+            raise SyncError(f"cannot write {display_path(args.workflow)}: {error_reason(exc)}") from exc
+        LOGGER.info("Pinned %s in %s.", decision.target, display_path(args.workflow))
 
     if args.report:
         try:
             args.report.write_text(report, encoding="utf-8")
         except OSError as exc:
-            raise SyncError(f"cannot write {args.report}: {error_reason(exc)}") from exc
+            raise SyncError(f"cannot write {display_path(args.report)}: {error_reason(exc)}") from exc
     # The summary has already been written to --report, which is what the
     # workflow publishes; a stdout that cannot take it is not worth the run.
     with contextlib.suppress(OSError, ValueError):
@@ -475,22 +474,21 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
 
 
 def _write_outputs(decision: Decision) -> None:
-    """Expose the decision to later workflow steps, when running in Actions."""
-    path = os.environ.get("GITHUB_OUTPUT")
-    if not path:
-        return
-    values = {
-        "upgrade": "true" if decision.upgrade else "false",
-        "current": decision.current,
-        "target": decision.target or "",
-    }
-    try:
-        # The sync's opener, which refuses a non-regular path: a FIFO planted at
-        # $GITHUB_OUTPUT would otherwise hang the job until the 10-minute timeout.
-        with sync._open_github_output(path) as handle:
-            handle.write("".join(f"{key}={value}\n" for key, value in values.items()))
-    except OSError as exc:
-        raise SyncError(f"cannot write the GitHub step outputs: {error_reason(exc)}") from exc
+    """Expose the decision to later workflow steps, when running in Actions.
+
+    The sync's writer does this job already: it refuses a non-regular path (a
+    FIFO at $GITHUB_OUTPUT would hang the job until the 10-minute timeout) and
+    flattens every value to one line, so a value carrying a newline cannot
+    declare a second, unasked-for step output. This file used to repeat that
+    code without the flattening, leaning on the version regexes to guarantee
+    one line -- true today, and silently untrue the first time an output is
+    added that is not a version number.
+    """
+    sync._write_github_outputs(
+        upgrade=decision.upgrade,
+        current=decision.current,
+        target=decision.target or "",
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
