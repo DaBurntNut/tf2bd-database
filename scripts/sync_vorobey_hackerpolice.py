@@ -486,7 +486,12 @@ def _load_index(args: argparse.Namespace) -> tuple[HackerpoliceIndex, str, bytes
     """Fetch the upstream list and index it, refusing an empty result."""
     source_document, source, source_bytes = load_first_available_raw(args.source or DEFAULT_SOURCES)
     index = HackerpoliceIndex.build(source_document)
-    LOGGER.info("Indexed %d Vorobey hackerpolice SteamIDs (%d unusable).", len(index.by_steamid), index.skipped)
+    LOGGER.info(
+        "Indexed %d Vorobey hackerpolice %s (%d unusable).",
+        len(index.by_steamid),
+        plural(len(index.by_steamid), "SteamID", "SteamIDs"),
+        index.skipped,
+    )
     if not index.by_steamid:
         # Reject empty indexes; an unusable fetch must not drive policy or overwrite the snapshot.
         raise SyncError("the Vorobey hackerpolice list contains no usable SteamIDs, nothing was written")
@@ -594,9 +599,11 @@ def _plan_demotion(
         else:
             removed = set(removed_upstream)
             LOGGER.info(
-                "%d SteamIDs removed upstream since the snapshot (%d SteamIDs).",
+                "%d %s removed upstream since the snapshot (%d %s).",
                 len(removed),
+                plural(len(removed), "SteamID", "SteamIDs"),
                 len(previous_index.by_steamid),
+                plural(len(previous_index.by_steamid), "SteamID", "SteamIDs"),
             )
             if removed and source_skipped:
                 demotion_note = (
@@ -658,11 +665,13 @@ def run(args: argparse.Namespace) -> int:
         removed_upstream = removed_steamids(previous_index, index)
         removed_count = len(removed_upstream)
         LOGGER.info(
-            "Snapshot diff vs. previous snapshot: %d SteamIDs added, %d removed (%d -> %d SteamIDs).",
+            "Snapshot diff vs. previous snapshot: %d %s added, %d removed (%d -> %d %s).",
             added_count,
+            plural(added_count, "SteamID", "SteamIDs"),
             removed_count,
             len(previous_index.by_steamid),
             len(index.by_steamid),
+            plural(len(index.by_steamid), "SteamID", "SteamIDs"),
         )
 
     demotion_impact = (0, 0) if previous_index is None else _demotion_impact(database, removed_upstream, previous_index)

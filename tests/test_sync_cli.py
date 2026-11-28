@@ -1753,6 +1753,39 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Indexed 2 Vorobey hackerpolice SteamIDs", stderr)
 
+    def test_a_count_of_one_reads_as_one(self):
+        """Every count in these lines agrees with its noun.
+
+        Each was written with the plural spelled into the format string, so a
+        single removal logged '1 SteamIDs'. They are the lines a maintainer
+        reads in the Actions log to see what the bot just did.
+        """
+        single = self.root / "one.json"
+        single.write_text(
+            dumps({"$schema": "x", "file_info": {}, "players": [hackerpolice_entry("[U:1:100]")]}),
+            encoding="utf-8",
+        )
+        snapshot = self.write_snapshot_fixture(
+            hackerpolice_entry("[U:1:100]"),
+            hackerpolice_entry("[U:1:200]"),
+        )
+        code, _, stderr = self.run_cli(
+            "--source", str(single), "--snapshot", str(snapshot), "--demote", "--dry-run", "-v"
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("Indexed 1 Vorobey hackerpolice SteamID (0 unusable).", stderr)
+        self.assertIn("1 SteamID removed upstream since the snapshot (2 SteamIDs).", stderr)
+        self.assertIn("0 SteamIDs added, 1 removed (2 -> 1 SteamID).", stderr)
+        self.assertNotIn("1 SteamIDs", stderr)
+
+        # The added count needs its own run: it was 0 above, which is plural
+        # either way and so cannot tell a fixed noun from a counted one.
+        one_behind = self.write_snapshot_fixture(hackerpolice_entry("[U:1:100]"))
+        code, _, stderr = self.run_cli("--source", str(self.source), "--snapshot", str(one_behind), "--dry-run", "-v")
+        self.assertEqual(code, 0)
+        self.assertIn("1 SteamID added, 0 removed (1 -> 2 SteamIDs).", stderr)
+        self.assertNotIn("1 SteamIDs", stderr)
+
     def test_snapshot_must_not_be_the_database(self):
         code, _, stderr = self.run_cli("--snapshot", str(self.database))
         self.assertEqual(code, 2)
