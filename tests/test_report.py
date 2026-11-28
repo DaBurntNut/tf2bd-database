@@ -99,6 +99,54 @@ class ReportTests(unittest.TestCase):
         }
         return RunInfo(database_path=Path("playerlist.garou3299.json"), source=source, **values)
 
+    def test_a_pipe_in_upstream_text_cannot_add_a_column_to_a_table(self):
+        """GFM splits a row on every unescaped ``|``, including inside a code span.
+
+        The attribute list and the evidence preview are the two cells built
+        from text this repository does not control, so a ``|`` in either would
+        shift every following cell one column to the left and corrupt the row.
+        """
+        long_piped_proof = "https://ok.invalid/a|b/" + "x" * 600
+        change = Change(
+            "[U:1:100]",
+            "piped",
+            ("sus|picious",),
+            ("chea|ter",),
+            evidence=(long_piped_proof,),
+        )
+
+        report = render_report(self.info([change]))
+
+        row = next(line for line in report.splitlines() if line.startswith("| `[U:1:100]`"))
+        self.assertEqual(row.count("|") - row.count("\\|"), 7)
+        self.assertIn("sus\\|picious", row)
+        self.assertIn("a\\|b", row)
+        # The third cell built from a bare string. A canonical SteamID cannot
+        # hold a pipe, but the cell does not get to assume its input was clean.
+        self.assertEqual(report_module._steamid_cell("a|b"), "`a\\|b`")
+
+    def test_the_body_prepares_whichever_change_list_it_was_not_given(self):
+        """``_render_body`` takes both lists or neither; one alone is a caller bug.
+
+        ``render_report`` passes both because it renders repeatedly, so the
+        ``None`` path is only reached by other callers -- and a guard that
+        checked both at once would hand the table a ``None`` to iterate.
+        """
+        change = Change("[U:1:100]", "solo", ("suspicious",), ("cheater",))
+        info = self.info([change])
+
+        for promotions, demotions in (([change], None), (None, [])):
+            with self.subTest(promotions=promotions is not None):
+                body = report_module._render_body(
+                    info,
+                    report_module.MAX_CHANGE_TABLE_ROWS,
+                    report_module.MAX_REMOVED_TABLE_ROWS,
+                    promotions,
+                    demotions,
+                )
+
+                self.assertIn("[U:1:100]", body)
+
     def test_ansi_escapes_cannot_repaint_the_job_log(self):
         """The workflow `cat`s this report into the job log: ESC must not survive."""
         change = Change("[U:1:100]", "\x1b[31mRED\x1b[0m", ("suspicious",), ("cheater",))

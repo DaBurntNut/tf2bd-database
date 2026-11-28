@@ -341,6 +341,28 @@ class SourceFetchTests(unittest.TestCase):
         # A path that merely CONTAINS a URL keeps its surrounding text.
         self.assertIn("/tmp/", sources._redact_source("/tmp/see https://example.invalid/l.json"))
 
+    def test_a_url_of_exactly_the_parse_limit_is_still_inspected(self):
+        """The limit is the longest URL still handled, not the first one refused.
+
+        Only the exact boundary separates the two readings, and both the
+        redactor and the download allowlist fail closed one character later,
+        so an off-by-one here quietly throws away a legitimate link and
+        quietly refuses a legitimate source.
+        """
+        head = "https://ok.invalid/p?token=BOUNDARY_SECRET&x="
+        at_limit = head + "y" * (sources._MAX_URL_PARSE_CHARS - len(head))
+        self.assertEqual(len(at_limit), sources._MAX_URL_PARSE_CHARS)
+
+        shown = sources.redact_url(at_limit)
+
+        self.assertNotIn("BOUNDARY_SECRET", shown)
+        self.assertIn("token=REDACTED", shown)
+        self.assertTrue(sources._allowed_download_url("https://ok.invalid/list.json", at_limit))
+
+        one_longer = at_limit + "y"
+        self.assertEqual(sources.redact_url(one_longer), "[URL omitted: too long to inspect safely]")
+        self.assertFalse(sources._allowed_download_url("https://ok.invalid/list.json", one_longer))
+
     def test_malformed_http_components_with_ambiguous_encoded_delimiters_fail_closed(self):
         self.assertEqual(sources.redact_url("https:/example.invalid/a%20b"), "https:/example.invalid/a%20b")
         self.assertEqual(sources.redact_url("https://host%20name.invalid/path"), "https://host%20name.invalid/path")
