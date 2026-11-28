@@ -416,6 +416,18 @@ class DocumentHandlingTests(unittest.TestCase):
         result = validate({"players": ["not a dict", player("[U:1:1]", ["cheater"])]})
         self.assertIn("entry 1 is not an object", result.errors)
 
+    def test_an_entry_with_no_usable_steamid_is_located_by_position(self):
+        """Messages normally name the SteamID, because a position stops being a
+        locator once the bot sorts the file. These two cannot: one is not even
+        an object, the other's steamid is the unusable thing. For them the
+        position is the only way to find the row, so it has to stay.
+        """
+        result = validate({"players": [player("[U:1:1]", ["cheater"]), {"steamid": "nonsense"}]})
+        self.assertIn("entry 2 has an unusable steamid: 'nonsense'", result.errors)
+
+        result = validate({"players": [player("[U:1:1]", ["cheater"]), "not a dict"]})
+        self.assertIn("entry 2 is not an object", result.errors)
+
     def test_steam_notation_with_too_many_digits_is_unusable(self):
         self.assertIsNone(normalize_steamid("STEAM_0:1:12345678901"))
 
@@ -895,7 +907,7 @@ class ValidateTests(unittest.TestCase):
     def test_a_usable_steamid_is_still_reported_in_canonical_form(self):
         """Escaping the junk must not make the normal message noisier."""
         result = validate({"players": [{"steamid": "STEAM_0:0:1", "attributes": []}]})
-        self.assertEqual(result.errors, ["entry 1 ([U:1:2]) has no attributes"])
+        self.assertEqual(result.errors, ["[U:1:2] has no attributes"])
 
     def test_valid_database(self):
         result = validate({"players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]})
@@ -979,7 +991,7 @@ class ContradictoryAttributeTests(unittest.TestCase):
         self.assertEqual(
             result.warnings,
             [
-                "entry 1 ([U:1:1]) is marked both 'cheater' and 'suspicious'. "
+                "[U:1:1] is marked both 'cheater' and 'suspicious'. "
                 "A SteamID can have one or the other, never both. Delete whichever is wrong."
             ],
         )
@@ -1048,7 +1060,7 @@ class DeclaredSchemaTests(unittest.TestCase):
         warnings = self._only_warnings({"steamid": "STEAM_0:0:250", "attributes": ["cheater"]})
         self.assertEqual(
             warnings,
-            ["entry 1 ('STEAM_0:0:250') stores a steamid the declared schema rejects, expected [U:1:500]"],
+            ["'STEAM_0:0:250' stores a steamid the declared schema rejects, expected [U:1:500]"],
         )
 
     def test_the_canonical_spellings_are_not_flagged(self):
@@ -1185,8 +1197,8 @@ class DeclaredSchemaTests(unittest.TestCase):
                 [
                     f"the file has unexpected top-level keys: {tail}",
                     f"'file_info' has unexpected keys: {tail}",
-                    f"entry 1 ([U:1:1]) has unexpected keys: {tail}",
-                    f"entry 1 ([U:1:1]) has unexpected 'last_seen' keys: {tail}",
+                    f"[U:1:1] has unexpected keys: {tail}",
+                    f"[U:1:1] has unexpected 'last_seen' keys: {tail}",
                 ]
             ),
         )

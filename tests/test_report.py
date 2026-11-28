@@ -2526,7 +2526,7 @@ class DatabaseWarningTests(unittest.TestCase):
             **kwargs,
         )
 
-    WARNING = "entry 1 ([U:1:2002]) is marked both 'cheater' and 'suspicious'"
+    WARNING = "[U:1:2002] is marked both 'cheater' and 'suspicious'"
 
     def test_a_warning_is_published(self):
         body = render_report(self.info(database_warnings=(self.WARNING,)))
@@ -2544,7 +2544,7 @@ class DatabaseWarningTests(unittest.TestCase):
         lines go through _code() instead.
         """
         body = render_report(self.info(database_warnings=(self.WARNING,)))
-        self.assertIn("([U:1:2002])", body)
+        self.assertIn("[U:1:2002] is marked", body)
 
     def test_a_backtick_cannot_escape_the_code_span(self):
         """A warning quotes the database, so it can contain anything."""
@@ -2610,7 +2610,7 @@ class DatabaseWarningTests(unittest.TestCase):
         the real cap land in the band where URL redaction is quadratic, which
         costs the suite ~20 seconds to assert exactly this.
         """
-        warnings = tuple(f"entry {n} ([U:1:{n}]) is marked both 'cheater' and 'suspicious'" for n in range(10))
+        warnings = tuple(f"[U:1:{n}] is marked both 'cheater' and 'suspicious'" for n in range(10))
         with mock.patch.object(report_module, "MAX_REPORT_BYTES", 400):
             body = render_report(self.info(database_warnings=warnings))
         self.assertLessEqual(len(body.encode("utf-8")), 400)

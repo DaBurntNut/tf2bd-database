@@ -962,33 +962,28 @@ def _check_declared_schema(result: ValidationResult, position: int, shown: str, 
         # canonical id, so reusing it here prints the same value twice --
         # "([U:1:500]) ... expected [U:1:500]" -- which tells the maintainer
         # nothing about what to change.
-        result.add_warning(
-            f"entry {position + 1} ({_shown(steamid)}) stores a steamid the declared schema rejects, "
-            f"expected {canonical}"
-        )
+        result.add_warning(f"{_shown(steamid)} stores a steamid the declared schema rejects, expected {canonical}")
 
     unexpected_entry = sorted(set(player) - SCHEMA_ENTRY_KEYS)
     if unexpected_entry:
-        result.add_warning(f"entry {position + 1} ({shown}) has unexpected {_unexpected_keys(unexpected_entry)}")
+        result.add_warning(f"{shown} has unexpected {_unexpected_keys(unexpected_entry)}")
 
     if "last_seen" not in player:
         return
     last_seen = player.get("last_seen")
     if not isinstance(last_seen, dict):
-        result.add_warning(f"entry {position + 1} ({shown}) has a 'last_seen' that is not an object")
+        result.add_warning(f"{shown} has a 'last_seen' that is not an object")
         return
     moment = last_seen.get("time")
     # bool is an int subclass; "time": true is not a timestamp.
     if isinstance(moment, bool) or not isinstance(moment, int):
-        result.add_warning(
-            f"entry {position + 1} ({shown}) has a 'last_seen' without an integer 'time', which the schema requires"
-        )
+        result.add_warning(f"{shown} has a 'last_seen' without an integer 'time', which the schema requires")
     name = last_seen.get("player_name")
     if "player_name" in last_seen and not isinstance(name, str):
-        result.add_warning(f"entry {position + 1} ({shown}) has a non-string 'last_seen.player_name'")
+        result.add_warning(f"{shown} has a non-string 'last_seen.player_name'")
     unexpected = sorted(set(last_seen) - SCHEMA_LAST_SEEN_KEYS)
     if unexpected:
-        result.add_warning(f"entry {position + 1} ({shown}) has unexpected 'last_seen' {_unexpected_keys(unexpected)}")
+        result.add_warning(f"{shown} has unexpected 'last_seen' {_unexpected_keys(unexpected)}")
 
 
 def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> None:
@@ -1039,6 +1034,11 @@ def validate(database: PlayerList) -> ValidationResult:
         return result
 
     seen: set[str] = set()
+    # Messages name the SteamID rather than the position. A position is only a
+    # locator until the file is sorted, and the bot sorts before it reports, so
+    # the number in a published message need not match the file the reader has
+    # open. The two messages below are the exceptions: neither has a usable
+    # SteamID to name, so the position is all there is to go on.
     for position, player in enumerate(players):
         if not isinstance(player, dict):
             result.add_error(f"entry {position + 1} is not an object")
@@ -1060,17 +1060,17 @@ def validate(database: PlayerList) -> ValidationResult:
 
         attributes = player.get("attributes")
         if not isinstance(attributes, list) or not attributes:
-            result.add_error(f"entry {position + 1} ({shown}) has no attributes")
+            result.add_error(f"{shown} has no attributes")
             continue
         if not all(isinstance(attribute, str) for attribute in attributes):
             # Keep unhashable values out of set().
-            result.add_error(f"entry {position + 1} ({shown}) has a non-string attribute")
+            result.add_error(f"{shown} has a non-string attribute")
             continue
         if len(set(attributes)) != len(attributes):
-            result.add_error(f"entry {position + 1} ({shown}) has duplicate attributes")
+            result.add_error(f"{shown} has duplicate attributes")
         for attribute in attributes:
             if attribute not in KNOWN_ATTRIBUTES:
-                result.add_warning(f"entry {position + 1} ({shown}) uses unknown attribute {_shown(attribute)}")
+                result.add_warning(f"{shown} uses unknown attribute {_shown(attribute)}")
 
         if {*attributes} >= CONTRADICTORY_ATTRIBUTES:
             # An account is either a confirmed cheater or a suspected one, never
@@ -1081,14 +1081,14 @@ def validate(database: PlayerList) -> ValidationResult:
             # entry is still usable and refusing to run would stop the daily
             # sync over a tag that needs a human to pick a side.
             result.add_warning(
-                f"entry {position + 1} ({shown}) is marked both 'cheater' and 'suspicious'. "
+                f"{shown} is marked both 'cheater' and 'suspicious'. "
                 f"A SteamID can have one or the other, never both. Delete whichever is wrong."
             )
 
         # Demotion filters proof values, so present entries must be lists of strings.
         proof = player.get("proof")
         if "proof" in player and (not isinstance(proof, list) or not all(isinstance(item, str) for item in proof)):
-            result.add_error(f"entry {position + 1} ({shown}) has a malformed 'proof' (must be an array of strings)")
+            result.add_error(f"{shown} has a malformed 'proof' (must be an array of strings)")
 
         _check_declared_schema(result, position, shown, player)
 
