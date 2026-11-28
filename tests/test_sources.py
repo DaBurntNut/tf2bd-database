@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import base64
+import dataclasses
 import http.client
 import io
 import json
@@ -68,6 +69,17 @@ class HackerpoliceIndexTests(unittest.TestCase):
     def test_duplicates_keep_the_first_entry(self):
         index = index_of(hackerpolice_entry("[U:1:100]", ["first"]), hackerpolice_entry("[U:1:100]", ["second"]))
         self.assertEqual(index.by_steamid["[U:1:100]"]["proof"], ["first"])
+
+    def test_the_index_cannot_be_rewritten_after_it_is_built(self):
+        """The index is the one record of what upstream said.
+
+        Promotion, demotion and the snapshot diff all read it; letting any of
+        them reassign a field would make the run's decisions depend on order.
+        """
+        index = index_of(hackerpolice_entry("[U:1:100]"))
+
+        with self.assertRaises(dataclasses.FrozenInstanceError):
+            index.total = 99
 
     def test_missing_players_array_is_an_error(self):
         with self.assertRaises(SyncError):
@@ -818,6 +830,56 @@ class SourceFetchTests(unittest.TestCase):
         shown = sources._redact_urls_in_text(text, 0, decode_entities=False, inspect_encoded_urls=False)
 
         self.assertEqual(shown, text)
+
+    def test_a_semicolon_separated_query_cannot_smuggle_a_credential(self):
+        """Some servers split a query on ``;`` even though ``parse_qsl`` does not.
+
+        Left unsplit, ``ref=main;access_token=...`` is one parameter named
+        ``ref``, so the credential-name check never sees the token's name.
+        """
+        shown = sources.redact_url("https://ok.invalid/p?ref=main;access_token=SEMICOLON_SECRET")
+
+        self.assertNotIn("SEMICOLON_SECRET", shown)
+        self.assertEqual(shown, "https://ok.invalid/p?ref=main&access_token=REDACTED")
+
+    def test_a_fragment_without_an_equals_sign_is_not_read_as_a_query(self):
+        """A bare ``#anchor`` is not an OAuth response; do not invent a parameter.
+
+        The anchors here are deliberately credential-shaped words. Without the
+        ``=`` test they are parsed as a query and rewritten to ``token=REDACTED``,
+        which corrupts a working link to hide a secret that was never there.
+        """
+        for fragment in ("token", "Bearer", "SECRETVALUE123"):
+            with self.subTest(fragment=fragment):
+                url = "https://ok.invalid/p#" + fragment
+
+                shown = sources.redact_url(url)
+
+                self.assertEqual(shown, url)
+                self.assertNotIn("=REDACTED", shown)
+
+    def test_a_blank_credential_parameter_is_still_named_and_redacted(self):
+        """``access_token=`` carries no secret today, but the name is the signal.
+
+        Dropping blank parameters would also drop the evidence that a
+        credential-shaped field was present at all.
+        """
+        shown = sources.redact_url("https://ok.invalid/p?access_token=&ref=main")
+
+        self.assertEqual(shown, "https://ok.invalid/p?access_token=REDACTED&ref=main")
+
+    def test_userinfo_hidden_in_a_scheme_only_path_is_omitted_whole(self):
+        """``https:user%40host/p`` has no authority, so the ``@`` hides in the path.
+
+        It cannot be shown to be safe, so the whole URL goes rather than a
+        tidied-up version that implies it was understood.
+        """
+        for url in ("https:user%3AP4SSWORD%40host/path", "http:tok3n%40host/p"):
+            with self.subTest(url=url):
+                shown = sources.redact_url(url)
+
+                self.assertEqual(shown, "[malformed URL omitted]")
+                self.assertNotIn("P4SSWORD", shown)
 
     def test_redact_url_credentials_inside_prose_without_rewriting_the_prose(self):
         text = "Context: https://user:PROSE_PASSWORD@example.invalid/watch?token=PROSE_TOKEN."

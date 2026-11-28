@@ -887,14 +887,15 @@ def _pause_before_retry(attempt: int, exc: Exception) -> None:
     """
     if attempt >= FETCH_ATTEMPTS:
         return
+    wait = RETRY_BACKOFF_SECONDS * attempt
     LOGGER.debug(
         "  attempt %d of %d failed (%s); retrying in %d s.",
         attempt,
         FETCH_ATTEMPTS,
         _safe_fetch_error(exc),
-        RETRY_BACKOFF_SECONDS * attempt,
+        wait,
     )
-    time.sleep(RETRY_BACKOFF_SECONDS * attempt)
+    time.sleep(wait)
 
 
 def _fetch_bytes(url: str) -> bytes:
