@@ -414,7 +414,7 @@ class DocumentHandlingTests(unittest.TestCase):
         self.assertEqual(player_name({"last_seen": {"player_name": 12345}}), "12345")
         self.assertEqual(player_name({"last_seen": {"player_name": 10**5000}}), "<integer too large to display>")
         result = validate({"players": ["not a dict", player("[U:1:1]", ["cheater"])]})
-        self.assertIn("players[0] is not an object", result.errors)
+        self.assertIn("entry 1 is not an object", result.errors)
 
     def test_steam_notation_with_too_many_digits_is_unusable(self):
         self.assertIsNone(normalize_steamid("STEAM_0:1:12345678901"))
@@ -895,7 +895,7 @@ class ValidateTests(unittest.TestCase):
     def test_a_usable_steamid_is_still_reported_in_canonical_form(self):
         """Escaping the junk must not make the normal message noisier."""
         result = validate({"players": [{"steamid": "STEAM_0:0:1", "attributes": []}]})
-        self.assertEqual(result.errors, ["players[0] ([U:1:2]) has no attributes"])
+        self.assertEqual(result.errors, ["entry 1 ([U:1:2]) has no attributes"])
 
     def test_valid_database(self):
         result = validate({"players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]})
@@ -979,8 +979,8 @@ class ContradictoryAttributeTests(unittest.TestCase):
         self.assertEqual(
             result.warnings,
             [
-                "players[0] ([U:1:1]) has both 'cheater' and 'suspicious'; "
-                "an account is one or the other, so remove whichever is wrong"
+                "entry 1 ([U:1:1]) is marked both 'cheater' and 'suspicious'. "
+                "A SteamID can have one or the other, never both. Delete whichever is wrong."
             ],
         )
 
@@ -1048,7 +1048,7 @@ class DeclaredSchemaTests(unittest.TestCase):
         warnings = self._only_warnings({"steamid": "STEAM_0:0:250", "attributes": ["cheater"]})
         self.assertEqual(
             warnings,
-            ["players[0] ('STEAM_0:0:250') stores a steamid the declared schema rejects, expected [U:1:500]"],
+            ["entry 1 ('STEAM_0:0:250') stores a steamid the declared schema rejects, expected [U:1:500]"],
         )
 
     def test_the_canonical_spellings_are_not_flagged(self):
@@ -1185,8 +1185,8 @@ class DeclaredSchemaTests(unittest.TestCase):
                 [
                     f"the file has unexpected top-level keys: {tail}",
                     f"'file_info' has unexpected keys: {tail}",
-                    f"players[0] ([U:1:1]) has unexpected keys: {tail}",
-                    f"players[0] ([U:1:1]) has unexpected 'last_seen' keys: {tail}",
+                    f"entry 1 ([U:1:1]) has unexpected keys: {tail}",
+                    f"entry 1 ([U:1:1]) has unexpected 'last_seen' keys: {tail}",
                 ]
             ),
         )

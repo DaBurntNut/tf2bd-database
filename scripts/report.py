@@ -884,11 +884,12 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
     lines = [
         "> [!WARNING]",
         f"> **{_count(total)} {plural(total, 'problem', 'problems')} found in "
-        f"{_code(info.database_label)}.** The sync ran anyway; these need a human.",
+        f"{_code(info.database_label)}.** The sync still ran and nothing was blocked. "
+        f"Please fix {plural(total, 'it', 'them')} when you can.",
         ">",
     ]
     # A code span, not escaped running text: a warning names the entry as
-    # "players[0] ([U:1:2002])", and _text() reads "U:1:2002" as a URI scheme
+    # "entry 1 ([U:1:2002])", and _text() reads "U:1:2002" as a URI scheme
     # and fences part of it, which mangles the SteamID -- the one thing a
     # reader needs to find the row. _code() keeps it intact and is just as
     # safe; it widens its own fence around any backticks in the value.

@@ -1775,7 +1775,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("[!WARNING]", report)
         self.assertIn("1 problem found in", report)
-        self.assertIn("has both 'cheater' and 'suspicious'", report)
+        self.assertIn("is marked both 'cheater' and 'suspicious'", report)
 
     def test_a_clean_database_adds_no_warning_section(self):
         code, report, _ = self.run_cli("--source", str(self.source), "--dry-run")

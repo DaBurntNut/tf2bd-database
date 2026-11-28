@@ -2526,7 +2526,7 @@ class DatabaseWarningTests(unittest.TestCase):
             **kwargs,
         )
 
-    WARNING = "players[0] ([U:1:2002]) has both 'cheater' and 'suspicious'"
+    WARNING = "entry 1 ([U:1:2002]) is marked both 'cheater' and 'suspicious'"
 
     def test_a_warning_is_published(self):
         body = render_report(self.info(database_warnings=(self.WARNING,)))
@@ -2566,9 +2566,28 @@ class DatabaseWarningTests(unittest.TestCase):
         self.assertIn("...and 99 more", body)
 
     def test_one_problem_reads_as_one_problem(self):
+        """Both halves of the sentence agree with the count, not just the noun.
+
+        The count had a plural() and the sentence after it did not, so a
+        single problem announced itself as "1 problem ... these need a human".
+        """
         body = render_report(self.info(database_warnings=("just the one",)))
         self.assertIn("**1 problem found in", body)
         self.assertNotIn("1 problems", body)
+        self.assertIn("Please fix it when you can.", body)
+        self.assertNotIn("fix them", body)
+
+    def test_several_problems_read_as_several(self):
+        body = render_report(self.info(database_warnings=("one", "two")))
+        self.assertIn("**2 problems found in", body)
+        self.assertIn("Please fix them when you can.", body)
+        self.assertNotIn("fix it when", body)
+
+    def test_one_hidden_problem_reads_as_one(self):
+        """The overflow line counts too: '...and 1 more', never '1 mores'."""
+        body = render_report(self.info(database_warnings=("kept",), database_warnings_omitted=1))
+        self.assertIn("...and 1 more", body)
+        self.assertIn("**2 problems found in", body)
 
     def test_it_shows_up_even_when_there_is_nothing_else_to_report(self):
         """The no-changes path returns early; the warning must survive it."""
@@ -2591,7 +2610,7 @@ class DatabaseWarningTests(unittest.TestCase):
         the real cap land in the band where URL redaction is quadratic, which
         costs the suite ~20 seconds to assert exactly this.
         """
-        warnings = tuple(f"players[{n}] ([U:1:{n}]) has both 'cheater' and 'suspicious'" for n in range(10))
+        warnings = tuple(f"entry {n} ([U:1:{n}]) is marked both 'cheater' and 'suspicious'" for n in range(10))
         with mock.patch.object(report_module, "MAX_REPORT_BYTES", 400):
             body = render_report(self.info(database_warnings=warnings))
         self.assertLessEqual(len(body.encode("utf-8")), 400)
