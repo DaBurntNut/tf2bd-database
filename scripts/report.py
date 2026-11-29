@@ -919,8 +919,11 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
         total = len(info.database_warnings) + info.database_warnings_omitted
     lines = [
         "> [!WARNING]",
+        # "in the Garou3299 database", the same way the change headlines and
+        # the closing sentence name it -- escaped running text, because a file
+        # name is data: a database called "<b>x.json" must not open a tag.
         f"> **{_count(total)} {plural(total, 'problem', 'problems')} found in "
-        f"{_code(info.database_label)}.** {plural(total, 'This', 'These')} did not stop the sync. "
+        f"the {_text(info.database_label)} database.** {plural(total, 'This', 'These')} did not stop the sync. "
         f"Please fix {plural(total, 'it', 'them')} when you can.",
         ">",
     ]

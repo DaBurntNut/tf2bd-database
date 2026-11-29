@@ -2607,6 +2607,25 @@ class DatabaseWarningTests(unittest.TestCase):
         self.assertIn("1 problem found in", body)
         self.assertIn(self.WARNING, body)
 
+    def test_the_heading_names_the_database_the_same_way_the_rest_does(self):
+        """Every other block says "the Garou3299 database"; so does this one."""
+        body = render_report(self.info(database_warnings=(self.WARNING,)))
+        self.assertIn("**1 problem found in the Garou3299 database.**", body)
+
+    def test_the_named_database_cannot_inject_markup(self):
+        """The name comes from a file name, which is data like any other."""
+        info = RunInfo(
+            database_path=Path("playerlist.<b>x.json"),
+            source="https://example.invalid/list.json",
+            source_total=10,
+            source_skipped=0,
+            dry_run=False,
+            database_warnings=(self.WARNING,),
+        )
+        heading = next(line for line in render_report(info).splitlines() if "problem found in" in line)
+        self.assertIn("&lt;b&gt;x database", heading)
+        self.assertNotIn("<b>", heading)
+
     def test_no_warnings_adds_nothing(self):
         self.assertNotIn("[!WARNING]", render_report(self.info()))
 
@@ -2696,7 +2715,7 @@ class DatabaseWarningTests(unittest.TestCase):
         body = render_report(self.info(database_warnings=("one", "two"), demotion_note=skipped))
         self.assertIn(f"Demotion: **{skipped}**", body)
         self.assertIn(
-            "**2 problems found in `Garou3299`.** These did not stop the sync. Please fix them when you can.",
+            "**2 problems found in the Garou3299 database.** These did not stop the sync. Please fix them when you can.",
             body,
         )
         self.assertNotIn("nothing was blocked", body)
