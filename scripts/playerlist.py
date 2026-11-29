@@ -111,6 +111,12 @@ SCHEMA_ENTRY_KEYS = frozenset({"attributes", "last_seen", "proof", "steamid"})
 SCHEMA_TOP_LEVEL_KEYS = frozenset({"$schema", "file_info", "players"})
 SCHEMA_FILE_INFO_KEYS = frozenset({"authors", "description", "title", "update_url"})
 
+# What replaces a secret once one is found. Every redactor in this repository
+# writes this exact word -- the reader learns one marker, and a search for it
+# finds every place a value was withheld -- so it is named once here rather
+# than re-typed at each of the ten substitution sites that produce it.
+REDACTED = "REDACTED"
+
 # Substrings that make a field or query-parameter name look like a credential.
 #
 # This is the single vocabulary both redactors share: ``sources`` applies it to
@@ -334,7 +340,7 @@ def _redact_diagnostic_secret_pairs(value: str) -> str:
             if unpunctuated:
                 trailing = raw_value[len(unpunctuated) :]
 
-        parts.extend((value[copied_through:value_start], "REDACTED", trailing))
+        parts.extend((value[copied_through:value_start], REDACTED, trailing))
         copied_through = value_end
         separator = value_end
 
@@ -359,7 +365,7 @@ def _redact_encoded_query_pairs(value: str) -> str:
             continue  # Plain names were already redacted by the scanner above.
         if not _is_secret_field_name(name):
             continue
-        parts.extend((value[copied_through : match.start("value")], "REDACTED"))
+        parts.extend((value[copied_through : match.start("value")], REDACTED))
         copied_through = match.end("value")
     if not parts:
         return value
@@ -399,16 +405,16 @@ def _redact_bearer_match(match: re.Match[str]) -> str:
     token = match.group("credential")
     if not _looks_like_credential(token, match.group("separator")):
         return match.group(0)
-    return f"{match.group('scheme')} REDACTED"
+    return f"{match.group('scheme')} {REDACTED}"
 
 
 def _redact_literal_diagnostic_text(value: str) -> str:
     """Redact the text exactly as written, without decoding any spelling of it."""
-    value = _AUTHORIZATION_HEADER.sub(r"\g<header>REDACTED", value)
+    value = _AUTHORIZATION_HEADER.sub(rf"\g<header>{REDACTED}", value)
     value = _BEARER_CREDENTIAL.sub(_redact_bearer_match, value)
     # Drop a blank-split userinfo span whole before the single-token pattern runs.
-    value = _SPLIT_USERINFO_IN_DIAGNOSTIC.sub(r"\g<prefix>REDACTED@", value)
-    value = _URL_USERINFO_IN_TEXT.sub(r"\g<prefix>REDACTED@", value)
+    value = _SPLIT_USERINFO_IN_DIAGNOSTIC.sub(rf"\g<prefix>{REDACTED}@", value)
+    value = _URL_USERINFO_IN_TEXT.sub(rf"\g<prefix>{REDACTED}@", value)
     return _redact_encoded_query_pairs(_redact_diagnostic_secret_pairs(value))
 
 

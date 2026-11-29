@@ -13,6 +13,7 @@ import itertools
 import os
 import sys
 import tempfile
+import time as _time
 from pathlib import Path
 from unittest import mock
 
@@ -42,8 +43,6 @@ def frozen_clock():
     Tests about size, shrinking or stability should freeze the clock; tests
     about the timestamp itself should not.
     """
-    import time as _time
-
     fixed = _time.gmtime(1_700_000_000)
     with mock.patch.object(_time, "gmtime", return_value=fixed):
         yield
@@ -67,8 +66,6 @@ def _tick_the_clock_on_every_read() -> None:
     explicit timestamp is converting a known moment, not reading the clock,
     and is answered truthfully.
     """
-    import time as _time
-
     real_gmtime = _time.gmtime
     elapsed = itertools.count(60, 60)
 

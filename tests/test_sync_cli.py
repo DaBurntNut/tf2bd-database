@@ -1056,6 +1056,11 @@ class FailureSummaryTests(unittest.TestCase):
             unwritable.mkdir()
             with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(unwritable)}):
                 sync_module._write_failure_summary("the original problem", ("detail",))
+            # Returning quietly is the whole contract, so say so: the directory
+            # is untouched and no stray file was written beside it.
+            self.assertTrue(unwritable.is_dir())
+            self.assertEqual(list(unwritable.iterdir()), [])
+            self.assertEqual(list(Path(tmp).iterdir()), [unwritable])
 
     def test_a_failure_with_no_detail_lines_still_says_why(self):
         """Not every stop comes from validation: an unreadable file, a bad
@@ -1091,8 +1096,13 @@ class FailureSummaryTests(unittest.TestCase):
         self.assertIn("permission denied", body)
 
     def test_no_github_environment_means_no_file(self):
-        with mock.patch.dict(os.environ, {}, clear=True):
+        """Off a runner there is nowhere to publish, so nothing is opened."""
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(sync_module, "_open_github_output") as opener,
+        ):
             sync_module._write_failure_summary("nothing should happen here")
+        opener.assert_not_called()
 
 
 class GithubOutputTests(unittest.TestCase):

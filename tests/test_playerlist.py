@@ -21,6 +21,7 @@ from playerlist import (
     MAX_CONTRADICTION_IDS,
     MAX_SHOWN_PATH_CHARS,
     MAX_VALIDATION_MESSAGES,
+    STEAMID64_BASE,
     PlayerListError,
     account_id,
     display_path,
@@ -40,8 +41,6 @@ from playerlist import (
 
 class NormalizeSteamIdTests(unittest.TestCase):
     def test_account_id_zero_is_never_a_valid_steamid(self):
-        from playerlist import STEAMID64_BASE
-
         for probe in (
             0,
             "0",
@@ -59,8 +58,6 @@ class NormalizeSteamIdTests(unittest.TestCase):
         check to ``1 < account`` passes the entire suite while quietly dropping
         a real player from the list.
         """
-        from playerlist import STEAMID64_BASE
-
         for probe in (
             1,
             "1",

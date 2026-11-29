@@ -36,6 +36,7 @@ from playerlist import (
     MAX_FILE_BYTES,
     NESTED_URL_TOO_DEEP,
     PERCENT_ESCAPE_PATTERN,
+    REDACTED,
     SURROGATE_RE,
     _shown,
     display_path,
@@ -81,7 +82,6 @@ MAX_SOURCE_BYTES = MAX_FILE_BYTES
 __all__ = [
     "DEFAULT_SOURCES",
     "MAX_URL_DISPLAY_CHARS",
-    "REDACTED",
     "SOURCE_REPO_URL",
     "HackerpoliceIndex",
     "SyncError",
@@ -405,9 +405,6 @@ def _has_sensitive_query_name(name: str) -> bool:
     return normalized is None or _SECRET_QUERY_PARAM.search(normalized) is not None
 
 
-REDACTED = "REDACTED"
-
-
 def _no_surrogates(value: str) -> str:
     """Replace lone UTF-16 surrogates so the value can always be encoded."""
     return SURROGATE_RE.sub("\ufffd", value)
@@ -560,7 +557,7 @@ def _sanitized_pairs(items: list[tuple[str, str]], depth: int) -> tuple[list[tup
     for name, value in items:
         sensitive = _has_sensitive_query_name(name)
         # Redact the whole parameter name when it contains an encoded delimiter or value.
-        safe_name = name if not sensitive or _SAFE_QUERY_NAME.fullmatch(name) else "REDACTED"
+        safe_name = name if not sensitive or _SAFE_QUERY_NAME.fullmatch(name) else REDACTED
         safe_name = _no_surrogates(safe_name)
         safe_value = REDACTED if sensitive else redact_diagnostic_text(_no_surrogates(_redact_nested_url(value, depth)))
         changed |= safe_name != name or safe_value != value
@@ -749,7 +746,7 @@ def _redact_userinfo_span(match: re.Match[str]) -> str:
     Serves both the line-break and the quote/bracket cases: either way the
     span between ``//`` and ``@`` is dropped whole rather than parsed.
     """
-    return f"{match.group('prefix')}REDACTED@"
+    return f"{match.group('prefix')}{REDACTED}@"
 
 
 def _redact_text_query_parameter(match: re.Match[str], depth: int) -> str:
@@ -762,12 +759,12 @@ def _redact_text_query_parameter(match: re.Match[str], depth: int) -> str:
         return match.group() if safe_value == value else f"{match.group('separator')}{raw_name}={safe_value}"
 
     # Redact parameter names that contain an encoded delimiter or secret.
-    safe_name = raw_name if _SAFE_QUERY_NAME.fullmatch(raw_name) else "REDACTED"
+    safe_name = raw_name if _SAFE_QUERY_NAME.fullmatch(raw_name) else REDACTED
     # A semicolon separates parameters here, so it stays with the value. No test
     # can show the difference -- _QUERY_PARAM_IN_TEXT's value excludes ';', so one
     # never reaches this trim -- but the lists are kept apart to match the regex.
     end = _prose_tail_start(value, ".,:!?")
-    return f"{match.group('separator')}{safe_name}=REDACTED{value[end:]}"
+    return f"{match.group('separator')}{safe_name}={REDACTED}{value[end:]}"
 
 
 def _redacted_entity_view(text: str, depth: int) -> str | None:

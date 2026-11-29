@@ -231,7 +231,7 @@ class BadInputTests(unittest.TestCase):
         """
         original = checker.strict_json_loads
 
-        def refuse(raw: str | bytes) -> object:
+        def refuse(_raw: str | bytes) -> object:
             raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
 
         checker.strict_json_loads = refuse

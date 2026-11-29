@@ -618,6 +618,9 @@ class RepositoryDataTests(unittest.TestCase):
         ("_MALFORMED_URL", "[malformed URL omitted]"),
         ("_URL_TOO_DEEPLY_ENCODED", "[URL omitted: too deeply encoded to inspect safely]"),
         ("NOT_A_REGULAR_FILE", "not a regular file"),
+        # Counted in its quoted form: the bare name is an identifier every
+        # substitution site reads, and only a re-typed literal is the bug.
+        ("REDACTED", '"REDACTED"'),
     )
 
     def test_a_shared_literal_is_written_down_only_once(self):
@@ -773,15 +776,34 @@ class RepositoryDataTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, f"{result.stdout}\n{result.stderr}")
 
+        def set_identity(directory: Path) -> None:
+            git(directory, "config", "user.name", "test")
+            git(directory, "config", "user.email", "test@example.invalid")
+
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             remote = root / "remote.git"
             source = root / "source"
             checkout = root / "checkout"
+
+            def clone_from_remote(directory: Path) -> None:
+                """A checkout wired to the remote the way the workflow's is.
+
+                Only ``main`` is in the fetch refspec, so the bot branch has no
+                remote-tracking ref until the workflow fetches one -- which is
+                the thing under test.
+                """
+                git(root, "init", str(directory))
+                git(directory, "remote", "add", "origin", str(remote))
+                git(directory, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+                git(directory, "fetch", "origin", "main")
+                set_identity(directory)
+                git(directory, "checkout", "-B", "main", "origin/main")
+                git(directory, "checkout", "-B", branch)
+
             git(root, "init", "--bare", str(remote))
             git(root, "init", str(source))
-            git(source, "config", "user.name", "test")
-            git(source, "config", "user.email", "test@example.invalid")
+            set_identity(source)
             (source / "file.txt").write_text("base\n", encoding="utf-8")
             git(source, "add", "file.txt")
             git(source, "commit", "-m", "base")
@@ -789,19 +811,8 @@ class RepositoryDataTests(unittest.TestCase):
             git(source, "push", "origin", f"HEAD:refs/heads/{branch}")
             git(source, "push", "origin", "HEAD:refs/heads/main")
 
-            git(root, "init", str(checkout))
-            git(checkout, "remote", "add", "origin", str(remote))
-            git(
-                checkout,
-                "config",
-                "remote.origin.fetch",
-                "+refs/heads/main:refs/remotes/origin/main",
-            )
-            git(checkout, "fetch", "origin", "main")
-            git(checkout, "config", "user.name", "test")
-            git(checkout, "config", "user.email", "test@example.invalid")
-            git(checkout, "checkout", "-B", "main", "origin/main")
-            git(checkout, "checkout", "-B", branch)  # The local fallback branch has no configured upstream.
+            # The local fallback branch has no configured upstream.
+            clone_from_remote(checkout)
             upstream = subprocess.run(
                 ["git", "rev-parse", "--verify", "--abbrev-ref", "@{upstream}"],
                 cwd=checkout,
@@ -825,14 +836,7 @@ class RepositoryDataTests(unittest.TestCase):
             # authorizes overwriting an existing remote ref.
             git(source, "push", "origin", "--delete", branch)
             fresh = root / "fresh-checkout"
-            git(root, "init", str(fresh))
-            git(fresh, "remote", "add", "origin", str(remote))
-            git(fresh, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
-            git(fresh, "fetch", "origin", "main")
-            git(fresh, "config", "user.name", "test")
-            git(fresh, "config", "user.email", "test@example.invalid")
-            git(fresh, "checkout", "-B", "main", "origin/main")
-            git(fresh, "checkout", "-B", branch)
+            clone_from_remote(fresh)
             (fresh / "file.txt").write_text("first bot run\n", encoding="utf-8")
             git(fresh, "add", "file.txt")
             git(fresh, "commit", "-m", "first bot run")
