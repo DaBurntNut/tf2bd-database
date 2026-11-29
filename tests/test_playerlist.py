@@ -348,6 +348,20 @@ class StrictJsonTests(unittest.TestCase):
             with self.subTest(sign=digits[:1]), self.assertRaisesRegex(ValueError, "out of range for a JSON integer"):
                 strict_json_loads('{"value": ' + digits + "}")
 
+    def test_the_json_integer_digit_limit_is_exact(self):
+        """The cap is the longest integer still parsed, not the first refused.
+
+        It exists to keep the answer the same on every supported Python
+        rather than to depend on the interpreter's own conversion limit, so
+        the edge has to be the stated number and not one either side of it.
+        """
+        cap = playerlist_module.MAX_JSON_INT_DIGITS
+        at_limit = "9" * cap
+        self.assertEqual(strict_json_loads('{"value": ' + at_limit + "}")["value"], int(at_limit))
+
+        with self.assertRaisesRegex(ValueError, "out of range for a JSON integer"):
+            strict_json_loads('{"value": ' + "9" * (cap + 1) + "}")
+
     def test_a_number_that_overflows_into_infinity_is_refused(self):
         """``1e999`` is valid JSON syntax but becomes ``inf``.
 
@@ -603,6 +617,25 @@ class DisplayPathTests(unittest.TestCase):
         shown = playerlist_module._shown(value)
         self.assertNotIn("ghp_NESTEDSECRET", shown)
         self.assertIn("too long to inspect safely", shown)
+
+    def test_a_credential_whose_at_sign_lands_just_past_the_window_is_omitted(self):
+        """The preview holds the whole password but not the ``@`` ending it.
+
+        One character shorter and the terminator is inside the window, so the
+        ordinary redactor recognises a URL and strips it. Exactly at the edge
+        there is no ``@`` to find, nothing in the preview looks like a URL,
+        and this check is the only thing between the password and the report.
+        """
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        head = "https://user:"
+        secret = "E" * (limit + 1 - len(head))
+        value = head + secret + "@host.invalid/path"
+        self.assertEqual(value.index("@"), limit + 1)  # The first character cut off.
+
+        shown = playerlist_module._redact_diagnostic_preview(value, limit)
+
+        self.assertNotIn(secret, shown)
+        self.assertEqual(shown, "[credential-bearing URL omitted: too long to inspect safely]")
 
     def test_a_percent_encoded_field_name_cannot_hide_its_value(self):
         # A key can encode its own separator, so the raw spelling never looks

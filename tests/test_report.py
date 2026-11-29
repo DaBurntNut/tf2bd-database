@@ -2115,6 +2115,18 @@ class CapBoundaryTests(unittest.TestCase):
         self.assertEqual(playerlist_module._shown([]), "<array with 0 items>")
         self.assertEqual(playerlist_module._shown([secret, secret]), "<array with 2 items>")
 
+    def test_the_displayable_integer_size_is_exact_at_the_limit(self):
+        """An integer of exactly the allowed width is printed, not summarized.
+
+        The cap stops a hostile number costing more to render than it is
+        worth reading; the number that exactly fits is still worth reading.
+        """
+        bits = playerlist_module._MAX_SHOWN_INT_BITS
+        at_limit = 1 << (bits - 1)
+        self.assertEqual(at_limit.bit_length(), bits)
+        self.assertNotEqual(playerlist_module._shown(at_limit), "<integer too large to display>")
+        self.assertEqual(playerlist_module._shown(at_limit << 1), "<integer too large to display>")
+
     def test_paths_are_exact_at_the_limit(self):
         at_limit = "/tmp/" + "d" * (MAX_SHOWN_PATH_CHARS - 5)
         self.assertEqual(display_path(at_limit), at_limit)

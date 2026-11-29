@@ -1011,6 +1011,18 @@ class FailureSummaryTests(unittest.TestCase):
         self.assertEqual(summary.count("\n> - "), sync_module.MAX_SUMMARY_DETAILS + 1)
         self.assertIn("...and 3 more", summary)
 
+    def test_exactly_the_detail_limit_adds_no_count_of_the_rest(self):
+        """Every detail shown means there is no remainder to announce.
+
+        The count is a subtraction, so reading the boundary one place out
+        prints "...and 0 more" under a list that is already complete.
+        """
+        exact = sync_module.MAX_SUMMARY_DETAILS
+        code, summary = self.summary_for(*({"steamid": f"[U:1:{n + 1}]", "attributes": []} for n in range(exact)))
+        self.assertEqual(code, 2)
+        self.assertEqual(summary.count("\n> - "), exact)
+        self.assertNotIn("...and", summary)
+
     def test_a_newline_cannot_break_out_of_the_quote_block(self):
         """Every line must start with '>' or it stops being part of the block.
 

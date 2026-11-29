@@ -2083,6 +2083,113 @@ class SourceFetchTests(unittest.TestCase):
                 _, _, raw = load_first_available_raw([str(path)])
         self.assertEqual(raw, self.BODY)
 
+    def test_the_content_length_digit_cap_is_exact(self):
+        """Ten digits is the longest header still believed, not the first refused.
+
+        The cap exists so a header of thousands of digits cannot turn into an
+        int-conversion error. One digit past it the response is treated as
+        oversized, which is a refusal -- so reading the boundary one place out
+        would either refuse a legitimate length or attempt the conversion the
+        cap exists to prevent.
+        """
+        for header, expected in (
+            ("9" * 10, 9_999_999_999),
+            ("9" * 11, sources.MAX_SOURCE_BYTES + 1),
+            # Leading zeros are not significant and do not spend the budget.
+            ("0" * 50 + "7", 7),
+        ):
+            with self.subTest(header=f"{len(header)} chars"):
+                response = _FakeResponse(b"", {"Content-Length": header})
+                self.assertEqual(sources._declared_length(response), expected)
+
+    def test_an_unusable_value_is_quoted_verbatim_up_to_the_example_limit(self):
+        """At the limit the reader still gets the exact text to search for."""
+        cap = sources.MAX_SKIPPED_EXAMPLES_CHARS
+        at_limit = "[U:1:" + "9" * (cap - 6) + "]"
+        self.assertEqual(len(at_limit), cap)
+        self.assertEqual(sources._unusable_preview(at_limit), at_limit)
+
+        one_longer = at_limit + "9"
+        self.assertNotEqual(sources._unusable_preview(one_longer), one_longer)
+
+    def test_classifying_a_scheme_parses_up_to_the_limit_and_guesses_after_it(self):
+        """At the limit the value is parsed; past it only the prefix is read.
+
+        The prefix shortcut exists so an oversized, untrusted value is never
+        scanned, and it necessarily answers more loosely than a real parse: a
+        malformed URL is still "https" to it. The boundary is what keeps the
+        loose answer for the inputs it was meant for.
+        """
+        head = "https://["  # An unclosed IPv6 bracket: not a parsable URL.
+        at_limit = head + "y" * (sources._MAX_URL_PARSE_CHARS - len(head))
+        self.assertEqual(len(at_limit), sources._MAX_URL_PARSE_CHARS)
+
+        self.assertEqual(sources.http_scheme(at_limit), "")
+        self.assertEqual(sources.http_scheme(at_limit + "y"), "https")
+
+        # A well-formed URL answers the same on either side of the boundary.
+        good_head = "https://ok.invalid/"
+        good = good_head + "y" * (sources._MAX_URL_PARSE_CHARS - len(good_head))
+        self.assertEqual(sources.http_scheme(good), "https")
+        self.assertEqual(sources.http_scheme(good + "y"), "https")
+
+    def test_a_source_url_of_exactly_the_parse_limit_is_still_fetched(self):
+        """The redactor stops at this length; the fetch gate must agree.
+
+        ``redact_url`` is already pinned at the boundary, but the download
+        itself is a separate check against the same constant: one character
+        out and the sync refuses a source it is supposed to accept.
+        """
+        head = "https://ok.invalid/p?x="
+        at_limit = head + "y" * (sources._MAX_URL_PARSE_CHARS - len(head))
+        self.assertEqual(len(at_limit), sources._MAX_URL_PARSE_CHARS)
+
+        with mock.patch("sources._OPENER.open", return_value=_FakeResponse(self.BODY)):
+            _, _, raw = load_first_available_raw([at_limit])
+        self.assertEqual(raw, self.BODY)
+
+        with (
+            mock.patch("sources._OPENER.open", return_value=_FakeResponse(self.BODY)),
+            self.assertRaises(SyncError) as caught,
+        ):
+            load_first_available_raw([at_limit + "y"])
+        self.assertIn("longer than 4,096 characters", str(caught.exception))
+
+    def test_a_redirect_of_exactly_the_url_limit_is_followed(self):
+        """Same constant, third gate: the redirect handler's own length check."""
+        head = "https://raw.githubusercontent.com/o/r/main/"
+        at_limit = head + "y" * (sources._MAX_URL_PARSE_CHARS - len(head))
+        self.assertEqual(len(at_limit), sources._MAX_URL_PARSE_CHARS)
+        handler = sources._HttpsOnlyRedirectHandler()
+        request = urllib.request.Request("https://raw.githubusercontent.com/o/r/main/l.json")
+
+        moved = handler.redirect_request(request, None, 302, "Found", Message(), at_limit)
+
+        self.assertEqual(moved.full_url, at_limit)
+        with self.assertRaises(SyncError) as caught:
+            handler.redirect_request(request, None, 302, "Found", Message(), at_limit + "y")
+        self.assertIn("longer than 4,096 characters", str(caught.exception))
+
+    def test_the_in_prose_nested_walk_refuses_at_exactly_the_depth_limit(self):
+        """The second place the depth limit is enforced, reached from prose.
+
+        ``_redacted_encoded_urls`` is pinned at the same boundary. This is the
+        other guard against the same constant, and one step out it inspects a
+        layer deeper than the limit allows.
+        """
+        nested = "https://user:PROSE_AT_LIMIT_SECRET@client.invalid/callback"
+        for _ in range(6):
+            nested = sources.urllib.parse.quote(nested, safe="")
+
+        self.assertEqual(
+            sources._redact_nested_url(nested, sources._MAX_NESTED_URL_DEPTH),
+            "[nested URL omitted: too deep to inspect safely]",
+        )
+        # One step inside the limit it still does the inspection it exists for.
+        inspected = sources._redact_nested_url(nested, sources._MAX_NESTED_URL_DEPTH - 1)
+        self.assertNotIn("PROSE_AT_LIMIT_SECRET", inspected)
+        self.assertEqual(inspected, "https://client.invalid/callback")
+
     def test_declared_length_boundary_is_exact(self):
         for declared, accepted in ((len(self.BODY), True), (len(self.BODY) + 1, False)):
             response = _FakeResponse(self.BODY, {"Content-Length": str(declared)})
