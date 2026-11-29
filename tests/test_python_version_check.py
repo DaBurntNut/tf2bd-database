@@ -435,6 +435,20 @@ class ComparisonTests(unittest.TestCase):
         diff = checker.compare_reports(self.REPORT, big)
         self.assertLessEqual(len(diff), checker.MAX_DIFF_LINES)
 
+    def test_the_two_caps_are_the_documented_numbers(self):
+        """Pin the sizes themselves, not just that the cap is obeyed.
+
+        Both tests above build their input from the constant -- ``MAX_TOOLS``
+        pins and 5,000 diff lines -- so they prove the comparison is exact and
+        cannot see the number move. Both survived being replaced by a
+        neighboring value while the whole suite stayed green.
+        """
+        # Dependency pins read out of pyproject before the checker gives up on
+        # a file that is clearly not a pin list, and lines of a report diff
+        # printed before the rest is cut off.
+        self.assertEqual(checker.MAX_TOOLS, 50)
+        self.assertEqual(checker.MAX_DIFF_LINES, 200)
+
     def test_a_difference_a_line_diff_cannot_show_is_still_reported(self):
         """Regression. This check reported "identical" for differing files.
 

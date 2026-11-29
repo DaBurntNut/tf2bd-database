@@ -2603,6 +2603,30 @@ class DocumentedLimitsTests(unittest.TestCase):
         # the redactor fails closed. Raising it costs time on hostile input.
         self.assertEqual(sources._MAX_NESTED_URL_DEPTH, 8)
 
+    def test_the_list_lengths_that_decide_how_much_a_reader_sees(self):
+        """How long each truncated list is before it says "...and N more".
+
+        These five are the same blind spot as the caps above, found the same
+        way: every test that exercises them builds its input as ``LIMIT + 3``
+        or ``LIMIT`` itself, so the list length and the assertion move together
+        and neither can notice the number drifting. Each of the five survived
+        being replaced by a neighboring value with the whole suite green.
+
+        They are all reader-facing budgets rather than safety limits, so a
+        drift breaks nothing -- it quietly shows less than the documentation
+        promises, which is exactly the kind of change no failure announces.
+        """
+        # SteamIDs named in one contradiction warning, and problems listed in
+        # the report's warning callout, before the rest become a count.
+        self.assertEqual(playerlist_module.MAX_CONTRADICTION_IDS, 20)
+        self.assertEqual(report_module.MAX_DATABASE_WARNINGS, 20)
+        # Unusable upstream values quoted as examples, and how much of each.
+        self.assertEqual(sources.MAX_SKIPPED_EXAMPLES, 5)
+        self.assertEqual(sources.MAX_SKIPPED_EXAMPLES_CHARS, 60)
+        # Bullet points inside the job-summary callout written when a run
+        # stops. Exactly this many add no "...and N more" line.
+        self.assertEqual(sync_module.MAX_SUMMARY_DETAILS, 20)
+
     def test_the_records_passed_between_stages_cannot_be_edited_in_place(self):
         """Each stage hands the next a fact, not a mutable buffer.
 
