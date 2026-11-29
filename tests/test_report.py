@@ -2660,6 +2660,24 @@ class DatabaseWarningTests(unittest.TestCase):
         self.assertIn("Please fix them when you can.", body)
         self.assertNotIn("fix it when", body)
 
+    def test_the_heading_counts_entries_when_one_warning_names_several(self):
+        """One message can speak for several SteamIDs; the count follows them.
+
+        The 'cheater' + 'suspicious' warning lists every offender in one
+        sentence rather than repeating itself per entry, so counting lines
+        would announce three broken entries as one problem.
+        """
+        body = render_report(
+            self.info(
+                database_warnings=("[U:1:1], [U:1:2] & [U:1:3] are marked both 'cheater' and 'suspicious'.",),
+                database_warning_count=3,
+            )
+        )
+        self.assertIn("**3 problems found in", body)
+        self.assertIn("These did not stop the sync.", body)
+        # Nothing was held back from the list: the one message is printed.
+        self.assertNotIn("...and", body)
+
     def test_one_hidden_problem_reads_as_one(self):
         """The overflow line counts too: '...and 1 more', never '1 mores'."""
         body = render_report(self.info(database_warnings=("kept",), database_warnings_omitted=1))

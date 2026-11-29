@@ -16,7 +16,7 @@ import re
 import stat
 import unicodedata
 import urllib.parse
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypedDict, cast
@@ -82,6 +82,10 @@ MAX_VALIDATION_MESSAGES = 100
 # Bound how many unexpected key names one warning spells out. Anything past
 # this is counted rather than listed -- see _unexpected_keys.
 _MAX_SHOWN_KEYS = 3
+# Bound how many SteamIDs the 'cheater' + 'suspicious' warning spells out.
+# That warning names every offender in one sentence instead of repeating
+# itself once per entry, and a hand-broken file could hold hundreds.
+MAX_CONTRADICTION_IDS = 20
 
 # CPython refuses to build an int from more than 4,300 digits by default; cap
 # the text before ``int()`` so the limit is ours and not a version-dependent
@@ -492,6 +496,13 @@ def _unexpected_keys(keys: list[str]) -> str:
     if len(keys) > _MAX_SHOWN_KEYS:
         listed += f" ({len(keys) - _MAX_SHOWN_KEYS} more omitted)"
     return f"{label}: {listed}"
+
+
+def join_with_and(parts: Sequence[str]) -> str:
+    """``a``, ``a & b``, ``a, b & c`` -- a list a person reads, not a dump."""
+    if len(parts) <= 1:
+        return "".join(parts)
+    return f"{', '.join(parts[:-1])} & {parts[-1]}"
 
 
 # Bound paths included in diagnostics.
@@ -919,6 +930,11 @@ class ValidationResult:
     warnings: list[str] = field(default_factory=list)
     errors_omitted: int = 0
     warnings_omitted: int = 0
+    # Problems named inside a message that were not given a message of their
+    # own. One warning can speak for several entries -- the 'cheater' +
+    # 'suspicious' one lists every offender -- and the published count says
+    # how many entries need fixing, not how many lines say so.
+    warnings_folded: int = 0
 
     def add_error(self, message: str) -> None:
         """Record an error, counting rather than keeping it past the cap."""
@@ -927,17 +943,27 @@ class ValidationResult:
         else:
             self.errors_omitted += 1
 
-    def add_warning(self, message: str) -> None:
-        """Record a warning, counting rather than keeping it past the cap."""
+    def add_warning(self, message: str, *, problems: int = 1) -> None:
+        """Record a warning, counting rather than keeping it past the cap.
+
+        ``problems`` is how many entries the message speaks for, so a message
+        that names several of them still counts as several.
+        """
         if len(self.warnings) < MAX_VALIDATION_MESSAGES:
             self.warnings.append(message)
+            self.warnings_folded += problems - 1
         else:
-            self.warnings_omitted += 1
+            self.warnings_omitted += problems
 
     @property
     def error_count(self) -> int:
         """Every error seen, including those dropped at the cap."""
         return len(self.errors) + self.errors_omitted
+
+    @property
+    def warning_count(self) -> int:
+        """Every warned-about entry, including those no message names."""
+        return len(self.warnings) + self.warnings_folded + self.warnings_omitted
 
     def __bool__(self) -> bool:
         """True when nothing blocked the file from being used."""
@@ -1023,6 +1049,29 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
         result.add_warning("'file_info.authors' must be a non-empty array, which the declared schema requires")
 
 
+def _warn_contradictory(result: ValidationResult, steamids: list[str]) -> None:
+    """Report every ``cheater`` + ``suspicious`` entry in a single sentence.
+
+    One warning per entry repeated the same two sentences of explanation down
+    the page -- in the log, and again as a bullet each in the pull request --
+    while the only part that differed was the SteamID. The IDs are what the
+    reader acts on, so they are listed together and the explanation is said
+    once.
+    """
+    if not steamids:
+        return
+    shown = steamids[:MAX_CONTRADICTION_IDS]
+    hidden = len(steamids) - len(shown)
+    # Past the cap the list stops reading as a sentence, so it drops the
+    # "&" and counts the rest rather than pretending it named them all.
+    listed = f"{', '.join(shown)}, ...and {hidden:,} more" if hidden else join_with_and(shown)
+    result.add_warning(
+        f"{listed} {'is' if len(steamids) == 1 else 'are'} marked both 'cheater' and 'suspicious'. "
+        f"A SteamID can have one or the other, never both. Delete whichever is wrong.",
+        problems=len(steamids),
+    )
+
+
 def validate(database: PlayerList) -> ValidationResult:
     """Check the invariants this tool relies on (unique, usable SteamIDs)."""
     result = ValidationResult()
@@ -1034,6 +1083,7 @@ def validate(database: PlayerList) -> ValidationResult:
         return result
 
     seen: set[str] = set()
+    contradictory: list[str] = []
     # Messages name the SteamID rather than the position. A position is only a
     # locator until the file is sorted, and the bot sorts before it reports, so
     # the number in a published message need not match the file the reader has
@@ -1083,11 +1133,9 @@ def validate(database: PlayerList) -> ValidationResult:
             # nothing downstream would ever clear it: promotion skips an entry
             # that already has 'cheater'. A warning, not an error, because the
             # entry is still usable and refusing to run would stop the daily
-            # sync over a tag that needs a human to pick a side.
-            result.add_warning(
-                f"{shown} is marked both 'cheater' and 'suspicious'. "
-                f"A SteamID can have one or the other, never both. Delete whichever is wrong."
-            )
+            # sync over a tag that needs a human to pick a side. Collected
+            # here and reported once below, naming every offender.
+            contradictory.append(shown)
 
         # Demotion filters proof values, so present entries must be lists of strings.
         proof = player.get("proof")
@@ -1096,4 +1144,5 @@ def validate(database: PlayerList) -> ValidationResult:
 
         _check_declared_schema(result, position, shown, player)
 
+    _warn_contradictory(result, contradictory)
     return result

@@ -743,6 +743,7 @@ def run(args: argparse.Namespace) -> int:
             # as it is being written rather than as it was found.
             database_warnings=tuple(result.warnings),
             database_warnings_omitted=result.warnings_omitted,
+            database_warning_count=result.warning_count,
         )
     )
     # Use exactly one trailing newline for both the report file and stdout.

@@ -18,6 +18,7 @@ import playerlist as playerlist_module
 from playerlist import (
     ATTRIBUTE_ORDER,
     KNOWN_ATTRIBUTES,
+    MAX_CONTRADICTION_IDS,
     MAX_SHOWN_PATH_CHARS,
     MAX_VALIDATION_MESSAGES,
     PlayerListError,
@@ -1028,6 +1029,78 @@ class ContradictoryAttributeTests(unittest.TestCase):
         self.assertEqual(result.errors, [])
         self.assertEqual(len(result.warnings), 1)
         self.assertIn("both 'cheater' and 'suspicious'", result.warnings[0])
+
+    def test_every_offender_is_named_in_one_sentence(self):
+        """One warning, not one per entry: the explanation is said once."""
+        result = validate(
+            {
+                "players": [
+                    {"steamid": "[U:1:1]", "attributes": ["cheater", "suspicious"]},
+                    {"steamid": "[U:1:2]", "attributes": ["cheater", "suspicious", "racist"]},
+                    {"steamid": "[U:1:3]", "attributes": ["suspicious", "cheater"]},
+                ]
+            }
+        )
+        self.assertEqual(result.errors, [])
+        self.assertEqual(
+            result.warnings,
+            [
+                "[U:1:1], [U:1:2] & [U:1:3] are marked both 'cheater' and 'suspicious'. "
+                "A SteamID can have one or the other, never both. Delete whichever is wrong."
+            ],
+        )
+
+    def test_two_offenders_read_as_a_pair(self):
+        """No comma before the '&' when there are only two."""
+        result = validate(
+            {
+                "players": [
+                    {"steamid": "[U:1:1]", "attributes": ["cheater", "suspicious"]},
+                    {"steamid": "[U:1:2]", "attributes": ["cheater", "suspicious"]},
+                ]
+            }
+        )
+        self.assertEqual(len(result.warnings), 1)
+        self.assertTrue(result.warnings[0].startswith("[U:1:1] & [U:1:2] are marked both"), result.warnings[0])
+
+    def test_a_long_list_is_capped_and_counts_the_rest(self):
+        """A hand-broken file must not turn one warning into a page of IDs."""
+        total = MAX_CONTRADICTION_IDS + 3
+        result = validate(
+            {
+                "players": [
+                    {"steamid": f"[U:1:{n}]", "attributes": ["cheater", "suspicious"]} for n in range(1, total + 1)
+                ]
+            }
+        )
+        self.assertEqual(len(result.warnings), 1)
+        warning = result.warnings[0]
+        self.assertEqual(warning.count("[U:1:"), MAX_CONTRADICTION_IDS)
+        self.assertIn(f"[U:1:{MAX_CONTRADICTION_IDS}], ...and 3 more are marked both", warning)
+        self.assertNotIn("&", warning)
+
+    def test_the_count_follows_the_entries_not_the_messages(self):
+        """Three broken entries are three problems, even in one sentence."""
+        result = validate(
+            {"players": [{"steamid": f"[U:1:{n}]", "attributes": ["cheater", "suspicious"]} for n in range(1, 4)]}
+        )
+        self.assertEqual(len(result.warnings), 1)
+        self.assertEqual(result.warnings_folded, 2)
+        self.assertEqual(result.warning_count, 3)
+
+    def test_entries_are_counted_even_when_the_cap_drops_their_message(self):
+        """The grouped message is one message, so the cap can swallow it whole."""
+        players = [
+            {
+                "steamid": "[U:1:9]",
+                "attributes": [f"unknown-{index}" for index in range(MAX_VALIDATION_MESSAGES)],
+            }
+        ]
+        players += [{"steamid": f"[U:1:{n}]", "attributes": ["cheater", "suspicious"]} for n in range(1, 4)]
+        result = validate({"players": players})
+        self.assertEqual(len(result.warnings), MAX_VALIDATION_MESSAGES)
+        self.assertEqual(result.warnings_omitted, 3)
+        self.assertEqual(result.warning_count, MAX_VALIDATION_MESSAGES + 3)
 
     def test_a_legal_pairing_is_silent(self):
         for attributes in (

@@ -34,7 +34,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from playerlist import SURROGATE_RE, account_id, display_path, steam_history_url, steam_profile_url
+from playerlist import (
+    SURROGATE_RE,
+    account_id,
+    display_path,
+    join_with_and,
+    steam_history_url,
+    steam_profile_url,
+)
 from policy import MAX_EVIDENCE_LINK_CHARS, MAX_EVIDENCE_LINKS, Change
 from sources import SOURCE_REPO_URL, redact_urls_in_text
 
@@ -766,6 +773,10 @@ class RunInfo:
     database_warnings: tuple[str, ...] = ()
     # Warnings validate() counted but did not keep, so the report can say so.
     database_warnings_omitted: int = 0
+    # Entries the warnings speak for, when that is more than the number of
+    # warnings: one message can name several SteamIDs. Left at None, the
+    # count falls back to one problem per message.
+    database_warning_count: int | None = None
 
     @property
     def database_label(self) -> str:
@@ -798,13 +809,6 @@ def _net_change_text(added: int, removed: int) -> str:
     return f"net {delta:+,d} distinct {plural(abs(delta), 'SteamID', 'SteamIDs')}"
 
 
-def _join_with_and(parts: list[str]) -> str:
-    """``a``, ``a & b``, ``a, b & c`` -- a list a person reads, not a dump."""
-    if len(parts) <= 1:
-        return "".join(parts)
-    return f"{', '.join(parts[:-1])} & {parts[-1]}"
-
-
 def _header_lines(info: RunInfo) -> list[str]:
     """The ``- Key: value`` bullet block at the top of the report."""
     source_note = f"{_count(info.source_total)} {plural(info.source_total, 'entry', 'entries')}"
@@ -817,7 +821,7 @@ def _header_lines(info: RunInfo) -> list[str]:
         shown = [_code(value) for value in info.source_skipped_examples]
         hidden = info.source_skipped - len(shown)
         label = plural(info.source_skipped, "Unusable ID", "Unusable IDs")
-        listed = f"{', '.join(shown)}, ...and {hidden:,} more" if hidden > 0 else _join_with_and(shown)
+        listed = f"{', '.join(shown)}, ...and {hidden:,} more" if hidden > 0 else join_with_and(shown)
         skipped_note = f"- {label} in Vorobey hackerpolice: {listed}"
     source = redact_urls_in_text(info.source)
     source_display = _text(source, allow_autolinks=True) if _is_url(source) else _code(source)
@@ -906,8 +910,13 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
     # under "Demotion: skipped ..." contradicting it. Whether anything was
     # refused is reported once, in the header, by the code that decided it.
     shown = info.database_warnings[:MAX_DATABASE_WARNINGS]
+    # "...and N more" counts lines this block does not print. The heading
+    # counts entries to fix, which is a larger number whenever one message
+    # names several of them, so the two are not the same subtraction.
     hidden = info.database_warnings_omitted + max(0, len(info.database_warnings) - len(shown))
-    total = len(info.database_warnings) + info.database_warnings_omitted
+    total = info.database_warning_count
+    if total is None:
+        total = len(info.database_warnings) + info.database_warnings_omitted
     lines = [
         "> [!WARNING]",
         f"> **{_count(total)} {plural(total, 'problem', 'problems')} found in "
