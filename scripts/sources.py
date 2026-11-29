@@ -50,6 +50,8 @@ SOURCE_REPO_URL = "https://github.com/Nocrex/Tom/blob/main/playerlist.vorobey-ha
 # Enough unreadable values to recognise a pattern, not a second copy of a
 # broken file. The count beside them is always the true total.
 MAX_SKIPPED_EXAMPLES = 5
+# Longer than any real SteamID; past it the escaped preview is the honest form.
+MAX_SKIPPED_EXAMPLES_CHARS = 60
 
 
 # Try sources in order; the first URL serves the original file's raw bytes.
@@ -221,6 +223,20 @@ def _declared_length(response: object) -> int | None:
     return None
 
 
+def _unusable_preview(value: Any) -> str:
+    """How an unusable steamid is shown to a reader.
+
+    A plain printable string is shown as written -- ``[U:1:-836357311]`` is
+    what the reader will search the file for, and quoting it as a Python
+    repr only gets in the way. Anything else (a number, an object, a value
+    carrying control or direction-changing characters) goes through the
+    bounded, escaped preview, which is also what keeps this safe.
+    """
+    if isinstance(value, str) and value.isprintable() and len(value) <= MAX_SKIPPED_EXAMPLES_CHARS:
+        return value
+    return _shown(value)
+
+
 @dataclass(frozen=True)
 class HackerpoliceIndex:
     """Vorobey entries keyed by canonical SteamID.
@@ -264,9 +280,7 @@ class HackerpoliceIndex:
             if canonical is None:
                 skipped += 1
                 if len(examples) < MAX_SKIPPED_EXAMPLES:
-                    # _shown bounds and quotes it: an entry is untrusted text
-                    # that can be as long as the file allows.
-                    examples.append(_shown(entry.get("steamid") if isinstance(entry, dict) else entry))
+                    examples.append(_unusable_preview(entry.get("steamid") if isinstance(entry, dict) else entry))
                 continue
             index.setdefault(canonical, entry)
         return cls(by_steamid=index, total=len(entries), skipped=skipped, skipped_examples=tuple(examples))

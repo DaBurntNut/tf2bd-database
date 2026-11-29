@@ -798,6 +798,13 @@ def _net_change_text(added: int, removed: int) -> str:
     return f"net {delta:+,d} distinct {plural(abs(delta), 'SteamID', 'SteamIDs')}"
 
 
+def _join_with_and(parts: list[str]) -> str:
+    """``a``, ``a & b``, ``a, b & c`` -- a list a person reads, not a dump."""
+    if len(parts) <= 1:
+        return "".join(parts)
+    return f"{', '.join(parts[:-1])} & {parts[-1]}"
+
+
 def _header_lines(info: RunInfo) -> list[str]:
     """The ``- Key: value`` bullet block at the top of the report."""
     source_note = f"{_count(info.source_total)} {plural(info.source_total, 'entry', 'entries')}"
@@ -806,11 +813,12 @@ def _header_lines(info: RunInfo) -> list[str]:
     skipped_note = ""
     if info.source_skipped_examples:
         # _code, not _text: a SteamID in running text is read as a URI scheme
-        # and comes out mangled, and this value is the thing to compare.
-        shown = ", ".join(_code(value) for value in info.source_skipped_examples)
-        hidden = info.source_skipped - len(info.source_skipped_examples)
-        more = f", ...and {hidden:,} more" if hidden > 0 else ""
-        skipped_note = f"- Could not be read in today's list: {shown}{more}"
+        # and comes out mangled, and this value is the thing to go looking for.
+        shown = [_code(value) for value in info.source_skipped_examples]
+        hidden = info.source_skipped - len(shown)
+        label = plural(info.source_skipped, "Unusable ID", "Unusable IDs")
+        listed = f"{', '.join(shown)}, ...and {hidden:,} more" if hidden > 0 else _join_with_and(shown)
+        skipped_note = f"- {label} in Vorobey hackerpolice: {listed}"
     source = redact_urls_in_text(info.source)
     source_display = _text(source, allow_autolinks=True) if _is_url(source) else _code(source)
 

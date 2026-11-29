@@ -74,8 +74,20 @@ class HackerpoliceIndexTests(unittest.TestCase):
         upstream withdrew or one of ours with a typo in the SteamID, and that
         cannot be answered from a count alone.
         """
-        index = index_of(hackerpolice_entry("[U:1:1OO1]"), "not a dict", hackerpolice_entry("[U:1:100]"))
-        self.assertEqual(index.skipped_examples, ("'[U:1:1OO1]'", "'not a dict'"))
+        index = index_of(hackerpolice_entry("[U:1:-836357311]"), "not a dict", hackerpolice_entry("[U:1:100]"))
+        self.assertEqual(index.skipped_examples, ("[U:1:-836357311]", "not a dict"))
+
+    def test_a_value_that_is_not_plain_text_keeps_its_escaped_preview(self):
+        """A readable SteamID is shown as written; anything else is not text
+        a reader can search for, and the escaped form is the honest one."""
+        index = index_of(
+            {"steamid": -5, "attributes": ["cheater"]},
+            {"steamid": "[U:1:1]\u202e[U:1:2]", "attributes": ["cheater"]},
+            {"steamid": "x" * 200, "attributes": ["cheater"]},
+        )
+        self.assertEqual(index.skipped_examples[0], "-5", "a number is not quoted like a string")
+        self.assertIn("\\u202e", index.skipped_examples[1], "a direction override must stay escaped")
+        self.assertLess(len(index.skipped_examples[2]), 200, "an over-long value is bounded")
 
     def test_the_examples_are_capped_but_the_count_is_not(self):
         """A wholly broken file must not reprint itself into the report."""

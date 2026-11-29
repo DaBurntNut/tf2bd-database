@@ -1578,7 +1578,7 @@ class CliTests(unittest.TestCase):
         code, stdout, _ = self.run_cli("--source", str(self.source), "--demote")
         self.assertEqual(code, 0)
         self.assertIn("1 unusable", stdout)
-        self.assertIn("Could not be read in today's list", stdout)
+        self.assertIn("Unusable ID in Vorobey hackerpolice: `not-a-steamid`", stdout)
         self.assertNotIn("Demotion: **skipped", stdout)
         self.assertNotEqual(self.database.read_bytes(), database_before, "the withdrawn entry must go")
         self.assertNotIn("[U:1:400]", self.database.read_text(encoding="utf-8"))

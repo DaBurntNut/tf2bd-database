@@ -2526,35 +2526,59 @@ class UnreadableRowTests(unittest.TestCase):
         )
 
     def test_the_unreadable_value_is_published(self):
-        body = render_report(self.info(source_skipped=1, source_skipped_examples=("'[U:1:1OO1]'",)))
-        self.assertIn("- Could not be read in today's list: `'[U:1:1OO1]'`", body)
+        body = render_report(self.info(source_skipped=1, source_skipped_examples=("[U:1:-836357311]",)))
+        self.assertIn("- Unusable ID in Vorobey hackerpolice: `[U:1:-836357311]`", body)
+
+    def test_several_values_read_as_a_sentence(self):
+        """A reader scans this line; "a, b & c" is how a person writes one."""
+        body = render_report(
+            self.info(
+                source_skipped=3,
+                source_skipped_examples=("[U:1:-836357311]", "[U:1:-536357311]", "[U:1:76857x849]"),
+            )
+        )
+        self.assertIn(
+            "- Unusable IDs in Vorobey hackerpolice: `[U:1:-836357311]`, `[U:1:-536357311]` & `[U:1:76857x849]`",
+            body,
+        )
+
+    def test_two_values_need_no_comma(self):
+        body = render_report(self.info(source_skipped=2, source_skipped_examples=("[U:1:-1]", "[U:1:-2]")))
+        self.assertIn("- Unusable IDs in Vorobey hackerpolice: `[U:1:-1]` & `[U:1:-2]`", body)
+        self.assertNotIn("`[U:1:-1]`, ", body)
+
+    def test_one_value_of_many_still_reads_as_plural(self):
+        """The label counts what the list has, not what fits on the line."""
+        body = render_report(self.info(source_skipped=9, source_skipped_examples=("[U:1:-1]",)))
+        self.assertIn("- Unusable IDs in Vorobey hackerpolice: `[U:1:-1]`, ...and 8 more", body)
+        self.assertNotIn("&", body)
 
     def test_a_steamid_survives_the_rendering(self):
         """_text() reads 'U:1:1001' as a URI scheme and fences part of it, and
         a half-rendered SteamID is useless for the comparison this line exists
         to support.
         """
-        body = render_report(self.info(source_skipped=1, source_skipped_examples=("'[U:1:1001]'",)))
-        self.assertIn("[U:1:1001]", body)
+        body = render_report(self.info(source_skipped=1, source_skipped_examples=("[U:1:1001]",)))
+        self.assertIn("`[U:1:1001]`", body)
 
     def test_nothing_unreadable_adds_no_line(self):
-        self.assertNotIn("Could not be read", render_report(self.info(source_skipped=0)))
+        self.assertNotIn("Unusable ID", render_report(self.info(source_skipped=0)))
 
     def test_a_count_with_no_examples_adds_no_line(self):
         """Older callers pass only the count; the line must not appear empty."""
-        self.assertNotIn("Could not be read", render_report(self.info(source_skipped=3)))
+        self.assertNotIn("Unusable ID", render_report(self.info(source_skipped=3)))
 
     def test_the_overflow_is_counted_not_printed(self):
-        shown = tuple(f"'bad{n}'" for n in range(5))
+        shown = tuple(f"bad{n}" for n in range(5))
         body = render_report(self.info(source_skipped=9, source_skipped_examples=shown))
         self.assertIn("...and 4 more", body)
-        self.assertIn("`'bad4'`", body)
+        self.assertIn("`bad4`", body)
 
     def test_markdown_in_an_unreadable_value_cannot_escape(self):
         """The value is attacker-controlled text from a downloaded file."""
-        body = render_report(self.info(source_skipped=1, source_skipped_examples=("'`x` [a](b)'",)))
+        body = render_report(self.info(source_skipped=1, source_skipped_examples=("`x` [a](b)",)))
         self.assertNotIn("[a](b)\n", body)
-        self.assertIn("Could not be read", body)
+        self.assertIn("Unusable ID in Vorobey hackerpolice", body)
 
 
 class DatabaseWarningTests(unittest.TestCase):
