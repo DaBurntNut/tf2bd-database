@@ -172,11 +172,6 @@ def _safe(text: str) -> str:
     return SURROGATE_RE.sub("\ufffd", text)
 
 
-def _safe_display_path(path: Path) -> str:
-    """A path for the report: redaction and clipping live in one shared helper."""
-    return display_path(path)
-
-
 def _shorten(value: str, limit: int) -> str:
     """Cut ``value`` to ``limit`` characters, marking the cut with an ellipsis.
 
@@ -829,7 +824,7 @@ def _header_lines(info: RunInfo) -> list[str]:
     lines = [
         "## Vorobey hackerpolice sync",
         "",
-        f"- Database: {_code(_safe_display_path(info.database_path))}",
+        f"- Database: {_code(display_path(info.database_path))}",
         f"- Vorobey hackerpolice list ({source_note}): {SOURCE_REPO_URL}",
         f"- Fetched from: {source_display}",
         f"- Run at: {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}",
@@ -882,9 +877,7 @@ def _header_lines(info: RunInfo) -> list[str]:
         lines.append(f"- Snapshot: {info.snapshot_note}")
     elif info.snapshot_changed:
         verb = "would be updated" if info.dry_run else "updated"
-        snapshot_label = (
-            _safe_display_path(info.snapshot_path) if info.snapshot_path is not None else DEFAULT_SNAPSHOT_LABEL
-        )
+        snapshot_label = display_path(info.snapshot_path) if info.snapshot_path is not None else DEFAULT_SNAPSHOT_LABEL
         label = _code(snapshot_label)
         lines.append(f"- Snapshot: {label} {verb} to an exact copy of the current upstream file")
     lines.append("")

@@ -98,7 +98,41 @@ class ReportTests(unittest.TestCase):
             "changes": tuple(changes),
             **kwargs,
         }
-        return RunInfo(database_path=Path("playerlist.garou3299.json"), source=source, **values)
+        values.setdefault("database_path", Path("playerlist.garou3299.json"))
+        return RunInfo(source=source, **values)
+
+    def test_the_header_keeps_a_hostile_path_readable_and_on_one_line(self):
+        """``--database`` and ``--snapshot`` arrive from the command line.
+
+        Credentials in them are already handled: the code span redacts what it
+        wraps. What only ``display_path`` does here is BOUND and FLATTEN. Drop
+        it and a 5,000-character path is replaced wholesale by "[text omitted:
+        too long to inspect safely]" -- the line loses the one fact it exists
+        to carry -- while a newline inside the path becomes a blank instead of
+        a visible ``\n``. Planted changes proved nothing else noticed.
+        """
+        huge = self.info(
+            database_path=Path("l" * 5000 + ".json"),
+            snapshot_path=Path("s" * 5000 + ".json"),
+            snapshot_changed=True,
+        )
+        for line in self.header_paths(render_report(huge)):
+            self.assertNotIn("too long to inspect safely", line)
+            self.assertLess(len(line), 280, line[:80])
+            self.assertIn("…`", line)
+
+        broken = self.info(
+            database_path=Path("lists/a\nb.json"),
+            snapshot_path=Path("snaps/c\nd.json"),
+            snapshot_changed=True,
+        )
+        rendered = render_report(broken)
+        self.assertIn("`lists/a\\nb.json`", rendered)
+        self.assertIn("`snaps/c\\nd.json`", rendered)
+
+    @staticmethod
+    def header_paths(report):
+        return [line for line in report.splitlines() if line.startswith(("- Database:", "- Snapshot:"))]
 
     def test_a_pipe_in_upstream_text_cannot_add_a_column_to_a_table(self):
         """GFM splits a row on every unescaped ``|``, including inside a code span.

@@ -34,6 +34,7 @@ from playerlist import (
     CREDENTIAL_NAME_MARKERS,
     ENCODED_HTTP_SCHEME_PATTERN,
     MAX_FILE_BYTES,
+    NESTED_URL_TOO_DEEP,
     PERCENT_ESCAPE_PATTERN,
     SURROGATE_RE,
     _shown,
@@ -327,11 +328,6 @@ def _parse_document(raw: bytes, source: str) -> dict[str, Any]:
     return document
 
 
-def _display_path(path: Path) -> str:
-    """Redact a path before clipping it for diagnostics."""
-    return display_path(path)
-
-
 def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
     """Load the previous hackerpolice snapshot, or ``None`` if there is none.
 
@@ -353,17 +349,17 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
     except UnicodeError:
         return None
     except RuntimeError as exc:
-        raise SyncError(f"cannot read {_display_path(path)}: symbolic link loop") from exc
+        raise SyncError(f"cannot read {display_path(path)}: symbolic link loop") from exc
     except (OSError, ValueError) as exc:
-        raise SyncError(f"cannot read {_display_path(path)}: {error_reason(exc)}") from exc
+        raise SyncError(f"cannot read {display_path(path)}: {error_reason(exc)}") from exc
     try:
         raw = read_bounded_regular_file(path, MAX_FILE_BYTES)
     except (OSError, ValueError) as exc:
-        raise SyncError(f"cannot read {_display_path(path)}: {error_reason(exc)}") from exc
+        raise SyncError(f"cannot read {display_path(path)}: {error_reason(exc)}") from exc
     if len(raw) > MAX_FILE_BYTES:
-        raise SyncError(size_limit_message(_display_path(path), MAX_FILE_BYTES))
+        raise SyncError(size_limit_message(display_path(path), MAX_FILE_BYTES))
     document = _parse_document(raw, str(path))
-    return HackerpoliceIndex.build(document, what=f"the previous snapshot {_display_path(path)}"), raw
+    return HackerpoliceIndex.build(document, what=f"the previous snapshot {display_path(path)}"), raw
 
 
 # Match credential-like parameter names broadly; false positives are safer than
@@ -373,6 +369,11 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
 _SECRET_QUERY_PARAM = re.compile(CREDENTIAL_NAME_MARKERS, re.IGNORECASE)
 _PERCENT_ESCAPE = re.compile(PERCENT_ESCAPE_PATTERN, re.IGNORECASE | re.ASCII)
 _SAFE_QUERY_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
+
+# Two more published verdicts, each reached from several places in this file
+# and written out once for the same reason as NESTED_URL_TOO_DEEP above.
+_MALFORMED_URL = "[malformed URL omitted]"
+_URL_TOO_DEEPLY_ENCODED = "[URL omitted: too deeply encoded to inspect safely]"
 
 
 def _normalized_query_name(name: str) -> str | None:
@@ -525,7 +526,7 @@ def _redact_nested_url(value: str, depth: int) -> str:
         for _ in range(_MAX_NESTED_URL_DEPTH):
             decoded = _html_unescape_bounded(urllib.parse.unquote(candidate))
             if decoded is None:
-                return "[nested URL omitted: too deep to inspect safely]"
+                return NESTED_URL_TOO_DEEP
             if decoded == candidate:
                 break
             candidate = decoded
@@ -535,11 +536,11 @@ def _redact_nested_url(value: str, depth: int) -> str:
     if not has_url_markers(candidate):
         if _PERCENT_ESCAPE.search(candidate):
             # Omit nested values that remain encoded after the bounded inspection.
-            return "[nested URL omitted: too deep to inspect safely]"
+            return NESTED_URL_TOO_DEEP
         return value
     if depth >= _MAX_NESTED_URL_DEPTH:
         # Fail closed when nested URL depth exceeds the inspection limit.
-        return "[nested URL omitted: too deep to inspect safely]"
+        return NESTED_URL_TOO_DEEP
     safe = _redact_urls_in_text(candidate, depth + 1)
     # Preserve the caller's encoding unless inspecting the nested URL changed it.
     return value if safe == candidate else safe
@@ -681,21 +682,21 @@ def _redact_url(url: str, depth: int) -> str:
     # Inspect a bounded HTML-decoded view, but preserve the original spelling if unchanged.
     decoded_url = _html_unescape_bounded(url)
     if decoded_url is None:
-        return "[URL omitted: too deeply encoded to inspect safely]"
+        return _URL_TOO_DEEPLY_ENCODED
     try:
         parts = urllib.parse.urlsplit(decoded_url)
     except ValueError:
         # Omit unparseable URLs rather than risk echoing credentials.
-        return "[malformed URL omitted]"
+        return _MALFORMED_URL
 
     if _path_hides_userinfo(parts):
-        return "[malformed URL omitted]"
+        return _MALFORMED_URL
 
     netloc = parts.netloc
     if parts.username is None and _PERCENT_ESCAPE.search(netloc):
         resolved = _netloc_without_encoded_userinfo(netloc)
         if resolved is None:
-            return "[malformed URL omitted]"
+            return _MALFORMED_URL
         netloc = resolved
     elif parts.username is not None:
         netloc = _authority_without_userinfo(parts)
@@ -778,7 +779,7 @@ def _redacted_entity_view(text: str, depth: int) -> str | None:
     """
     decoded = _html_unescape_bounded(text)
     if decoded is None:
-        return "[URL omitted: too deeply encoded to inspect safely]"
+        return _URL_TOO_DEEPLY_ENCODED
     if decoded == text:
         return None
     safe_decoded = _redact_urls_in_text(decoded, depth, decode_entities=False)
@@ -798,7 +799,7 @@ def _is_one_bare_url(text: str) -> bool:
 def _redacted_encoded_urls(text: str, depth: int) -> str | None:
     """Redact URLs whose scheme is percent-encoded, or ``None`` if none survive decoding."""
     if depth >= _MAX_NESTED_URL_DEPTH:
-        return "[nested URL omitted: too deep to inspect safely]"
+        return NESTED_URL_TOO_DEEP
     candidate = text
     safe_candidate: str | None = None
     inspected_url = False
@@ -814,7 +815,7 @@ def _redacted_encoded_urls(text: str, depth: int) -> str | None:
                 # Keep decoding the original view: another layer may reveal userinfo hidden beside a redacted query.
                 safe_candidate = safe
     if _ENCODED_HTTP_URL_MARKER.search(candidate) or (inspected_url and _PERCENT_ESCAPE.search(candidate)):
-        return "[nested URL omitted: too deep to inspect safely]"
+        return NESTED_URL_TOO_DEEP
     return safe_candidate
 
 

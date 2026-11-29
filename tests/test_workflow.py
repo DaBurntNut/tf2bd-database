@@ -604,37 +604,46 @@ class RepositoryDataTests(unittest.TestCase):
     # so that edit would silently take the bot offline. The same reasoning keeps
     # README.md, pyproject.toml and the Dependabot config out of this suite.
 
-    # Pattern sources that more than one module needs. Each must be written
-    # out exactly ONCE in scripts/, in the shared constant every user imports.
-    SHARED_PATTERN_SOURCES = (
+    # Text more than one place needs: redaction patterns, and the sentences the
+    # bot publishes when it refuses to show a value. Each must appear exactly
+    # ONCE in scripts/ -- in the named constant every user reads it from.
+    SHARED_SOURCE_LITERALS = (
         (
             "CREDENTIAL_NAME_MARKERS",
             r"token|secret|pass|pwd|auth|credential|session|sid|cookie|csrf|xsrf|code|sig|key|",
         ),
         ("PERCENT_ESCAPE_PATTERN", r"%[0-9a-f]{2}"),
         ("ENCODED_HTTP_SCHEME_PATTERN", r"https?(?:%(?:25)*3a|:(?:%(?:25)*2f))"),
+        ("NESTED_URL_TOO_DEEP", "[nested URL omitted: too deep to inspect safely]"),
+        ("_MALFORMED_URL", "[malformed URL omitted]"),
+        ("_URL_TOO_DEEPLY_ENCODED", "[URL omitted: too deeply encoded to inspect safely]"),
+        ("NOT_A_REGULAR_FILE", "not a regular file"),
     )
 
-    def test_a_shared_pattern_is_written_down_only_once(self):
-        """A hand-copied regex is the bug, and nothing at runtime can see it.
+    def test_a_shared_literal_is_written_down_only_once(self):
+        """A hand-copied regex or sentence is the bug, and runtime cannot see it.
 
         ``playerlist`` and ``sources`` redact the same hostile text from
-        opposite ends, so these patterns have to stay in lockstep. They cannot
+        opposite ends, so these have to stay in lockstep. The patterns cannot
         be pinned by comparing the compiled objects: ``re.compile`` caches on
         (pattern, flags), so a second module spelling out the identical literal
         gets handed back the FIRST module's compiled object and every identity
         check passes while two copies sit in the source. Planted copies proved
         exactly that. Counting the literal in the text is what actually bites.
+
+        The sentences are here for a plainer reason: they are published to a
+        public Actions log and into the pull request body, and two copies can
+        be reworded apart until the bot describes one refusal two ways.
         """
         sources_text = "\n".join(
             path.read_text(encoding="utf-8") for path in sorted((self.ROOT / "scripts").glob("*.py"))
         )
-        for name, literal in self.SHARED_PATTERN_SOURCES:
+        for name, literal in self.SHARED_SOURCE_LITERALS:
             with self.subTest(constant=name):
                 self.assertEqual(
                     sources_text.count(literal),
                     1,
-                    f"{literal!r} is written more than once; import {name} instead of re-typing it",
+                    f"{literal!r} is written more than once; use {name} instead of re-typing it",
                 )
 
     def test_atomic_write_temporaries_are_ignored_by_git(self):

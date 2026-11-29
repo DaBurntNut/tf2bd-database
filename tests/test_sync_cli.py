@@ -609,6 +609,22 @@ class ValidationLoggingTests(unittest.TestCase):
         self.assertIn("example.invalid", output)
         self.assertIn("REDACTED", output)
 
+    def test_the_context_a_validation_error_is_logged_under_is_redacted_too(self):
+        """The context is a file path, and a path can carry a credential.
+
+        Every other test here passes a clean context, so nothing noticed when
+        a planted change logged it raw.
+        """
+        secret = "LOG_CONTEXT_SECRET"
+        result = playerlist_module.ValidationResult(errors=["entry 1 is unusable"])
+
+        with self.assertLogs(sync_module.LOGGER, level="ERROR") as captured:
+            sync_module._log_validation(result, f"lists?access_token={secret}/db.json is not a usable playerlist")
+
+        output = "\n".join(captured.output)
+        self.assertNotIn(secret, output)
+        self.assertIn("REDACTED", output)
+
     def test_omitted_validation_messages_are_summarized(self):
         result = playerlist_module.ValidationResult(
             errors=["invalid entry"],

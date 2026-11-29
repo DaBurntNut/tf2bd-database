@@ -137,6 +137,18 @@ CREDENTIAL_NAME_MARKERS = (
 PERCENT_ESCAPE_PATTERN = r"%[0-9a-f]{2}"
 ENCODED_HTTP_SCHEME_PATTERN = r"https?(?:%(?:25)*3a|:(?:%(?:25)*2f))"
 
+# What the bot prints when a value stayed encoded after the inspection limit.
+# Both redactors reach this verdict, and the sentence is published -- it goes
+# into a public Actions log and the pull request body -- so it is written out
+# once. Two copies could be reworded apart and the bot would then describe the
+# same refusal two different ways.
+NESTED_URL_TOO_DEEP = "[nested URL omitted: too deep to inspect safely]"
+
+# The strerror behind the EINVAL both writers raise when a path turns out
+# not to be a regular file. It reaches the operator through error_reason(),
+# so it is one sentence for the same reason as the verdicts above.
+NOT_A_REGULAR_FILE = "not a regular file"
+
 # Diagnostics can contain free-form values, not just URLs. Redact common
 # credential fields and authorization headers even when they appear in prose.
 _DIAGNOSTIC_SECRET_MARKER = re.compile(CREDENTIAL_NAME_MARKERS, re.IGNORECASE | re.ASCII)
@@ -456,7 +468,7 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
             shown = redact_diagnostic_text(candidate)
             redacted = redacted or shown != candidate
         if _PERCENT_ESCAPE_IN_TEXT.search(candidate):
-            return "[nested URL omitted: too deep to inspect safely]"
+            return NESTED_URL_TOO_DEEP
         if redacted:
             # Only prefer the decoded spelling when it is what hid the credential;
             # a benign encoded path is shown exactly as the operator wrote it.
@@ -587,13 +599,13 @@ def read_bounded_regular_file(path: Path, max_bytes: int) -> bytes:
         pass
     else:
         if not stat.S_ISREG(path_status.st_mode):
-            raise OSError(errno.EINVAL, "not a regular file", os.fspath(path))
+            raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(path))
 
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(path, flags)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(errno.EINVAL, "not a regular file", os.fspath(path))
+            raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(path))
         with os.fdopen(fd, "rb") as handle:
             fd = -1
             return handle.read(max_bytes + 1)

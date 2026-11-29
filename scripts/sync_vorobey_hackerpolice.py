@@ -51,9 +51,11 @@ from typing import TextIO
 
 import playerlist
 from playerlist import (
+    NOT_A_REGULAR_FILE,
     PlayerList,
     PlayerListError,
     ValidationResult,
+    display_path,
     dumps,
     error_reason,
     load,
@@ -95,11 +97,6 @@ MASS_DEMOTION_MAX_FRACTION = 0.2
 # figures are quoted here: both files grow every run, so any would go stale.
 MASS_DEMOTION_MAX_DATABASE_FRACTION = 0.25
 MASS_DEMOTION_MIN_DATABASE_IDS = 5
-
-
-def display_path(path: Path | str) -> str:
-    """A path for a log line: redacted, one line, bounded (one shared helper)."""
-    return playerlist.display_path(path)
 
 
 def _one_line_message(value: str) -> str:
@@ -172,7 +169,7 @@ def _open_github_output(path: str) -> TextIO:
         pass
     else:
         if not stat.S_ISREG(existing.st_mode):
-            raise OSError(errno.EINVAL, "not a regular file", os.fspath(target))
+            raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(target))
 
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
     flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -180,7 +177,7 @@ def _open_github_output(path: str) -> TextIO:
     try:
         # Recheck after open to avoid races and non-blocking FIFO hangs.
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(errno.EINVAL, "not a regular file", os.fspath(target))
+            raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(target))
         handle = os.fdopen(fd, "a", encoding="utf-8")
         fd = -1  # The text handle now owns the descriptor.
         return handle
@@ -349,7 +346,7 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             existing_mode = None
         else:
             if not stat.S_ISREG(existing.st_mode):
-                raise OSError(errno.EINVAL, "not a regular file", os.fspath(path))
+                raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(path))
             existing_mode = stat.S_IMODE(existing.st_mode)
         if existing_mode is None:
             mask = os.umask(0)

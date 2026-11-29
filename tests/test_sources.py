@@ -1337,8 +1337,10 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("larger than the", str(raised.exception))
 
     def test_an_oversized_snapshot_is_refused_not_read_into_memory(self):
+        """And the refusal names the path redacted: it goes into a public log."""
+        secret = "OVERSIZE_PATH_SECRET"
         with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / "big-snapshot.json"
+            path = Path(root) / f"big-snapshot?access_token={secret}.json"
             path.write_bytes(b"{}" + b" " * 32)
             with (
                 mock.patch.object(sources, "MAX_FILE_BYTES", 16),
@@ -1346,6 +1348,8 @@ class SourceFetchTests(unittest.TestCase):
             ):
                 sources.load_snapshot(path)
         self.assertIn("larger than the", str(raised.exception))
+        self.assertNotIn(secret, str(raised.exception))
+        self.assertIn("REDACTED", str(raised.exception))
 
     def test_an_unrepresentable_path_is_refused_cleanly(self):
         """A path the OS cannot even encode must not escape as ValueError.
