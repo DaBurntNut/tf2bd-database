@@ -3725,6 +3725,20 @@
 		},
 		{
 			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "Jack In The Cox",
+				"time": 1795971656
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"no it wasnt nigga\"",
+				"[auto] automatically marked: Racist | reason: \"nigga nio\""
+			],
+			"steamid": "[U:1:1060334738]"
+		},
+		{
+			"attributes": [
 				"cheater"
 			],
 			"last_seen": {
@@ -4705,6 +4719,9 @@
 				"player_name": "Pink Flower",
 				"time": 1795625189
 			},
+			"proof": [
+				"ESP"
+			],
 			"steamid": "[U:1:1280349693]"
 		},
 		{
@@ -5157,12 +5174,13 @@
 				"racist"
 			],
 			"last_seen": {
-				"player_name": "Saint Aim",
-				"time": 1792936344
+				"player_name": "Behead",
+				"time": 1795974662
 			},
 			"proof": [
 				"[auto] automatically marked: Racist | reason: \"nigga you kicked me without evidence either\"",
-				"ESP & also claims he got a game ban on Rust for cheating"
+				"ESP & also claims he got a game ban on Rust for cheating",
+				"[auto] automatically marked: Racist | reason: \"niggas just toggled on me and left\""
 			],
 			"steamid": "[U:1:1514859898]"
 		},
