@@ -1416,7 +1416,8 @@ class ShippedDataMatchesItsDeclaredSchemaTests(unittest.TestCase):
 
         ``validate()`` cannot own this rule: nearly every fixture in this suite
         is a bare ``{"players": [...]}``, and warning there would be noise in
-        636 tests to catch one edit to one real file. Guard the real file.
+        every test in this suite to catch one edit to one real file. Guard the
+        real file.
         """
         self.assertEqual(self._load().get("$schema"), self.SCHEMA_URL)
 

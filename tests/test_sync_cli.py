@@ -2578,8 +2578,8 @@ class DocumentedLimitsTests(unittest.TestCase):
     def test_the_remaining_limits_that_no_other_test_pins(self):
         """The last caps a full mutation run could still move unnoticed.
 
-        Each of these survived being replaced by a neighboring value while all
-        658 tests stayed green, for the reason this class exists: the tests
+        Each of these survived being replaced by a neighboring value while the
+        whole suite stayed green, for the reason this class exists: the tests
         around them derive their sizes FROM the constant, so they prove the
         comparison is exact and cannot see the number itself drift.
         """

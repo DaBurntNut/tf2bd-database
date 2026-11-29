@@ -37,9 +37,13 @@ target-version = "py314"
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RET", "PIE", "RUF"]
 ignore = [
-    "RUF001", # ambiguous unicode in strings (the report uses arrows on purpose)
-    "RUF002",
-    "RUF003",
+    # Lookalike characters inside STRINGS. Every current hit is a deliberate
+    # hostile fixture -- a long s for f, a Kelvin sign for K, Arabic letters
+    # for l and o -- feeding tests that prove the bot does not confuse them.
+    # The docstring and comment variants (RUF002/RUF003) were ignored here
+    # too and matched nothing in any file, so they are gone: a suppression
+    # that suppresses nothing only hides the first real hit.
+    "RUF001",
 ]
 
 [tool.ruff.lint.per-file-ignores]
@@ -68,9 +72,11 @@ source = ["scripts"]
 # checked". Two gaps it cannot see:
 #   * a conditional expression (``a if cond else b``) is one line with no
 #     branch arcs, so coverage reports it fully covered with one side never
-#     executed. There are 65 of them in scripts/. One -- the line that adds a
-#     missing trailing newline to the report -- had never run in any test
-#     while this file reported 100%.
+#     executed. scripts/ is full of them -- dozens -- and one, the line that
+#     adds a missing trailing newline to the report, had never run in any
+#     test while this file reported 100%. (A count was written here and went
+#     stale within a few commits; a number no test checks is a number that
+#     lies, so the point is made without one.)
 #   * running a line is not the same as asserting on what it did. A test can
 #     execute a limit check and never notice the limit itself changing.
 # Mutation testing is what finds both; coverage is a floor, not a verdict.
