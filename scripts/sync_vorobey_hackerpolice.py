@@ -61,6 +61,7 @@ from playerlist import (
     load,
     normalize_steamid,
     validate,
+    write_error_message,
 )
 from policy import Change, sync
 from report import RunInfo, plural, render_report
@@ -228,7 +229,9 @@ def _write_github_outputs(**outputs: str | int | bool) -> None:
             handle.write("\n".join(lines) + "\n")
     except (OSError, ValueError) as exc:
         # Report the output path without exposing an oversized raw path.
-        raise SyncError(f"cannot write the GitHub step outputs at {display_path(path)}: {error_reason(exc)}") from exc
+        raise SyncError(
+            write_error_message(f"the GitHub step outputs at {display_path(path)}", error_reason(exc))
+        ) from exc
 
 
 def _check_github_output() -> None:
@@ -247,7 +250,9 @@ def _check_github_output() -> None:
         with _open_github_output(path):
             pass
     except (OSError, ValueError) as exc:
-        raise SyncError(f"cannot write the GitHub step outputs at {display_path(path)}: {error_reason(exc)}") from exc
+        raise SyncError(
+            write_error_message(f"the GitHub step outputs at {display_path(path)}", error_reason(exc))
+        ) from exc
 
 
 def _log_validation(result: ValidationResult, context: str) -> None:
@@ -375,7 +380,7 @@ def write_database(path: Path, rendered: str, original: str, *, dry_run: bool) -
             _atomic_write_bytes(path, rendered.encode("utf-8"))
         except (OSError, ValueError) as exc:
             # Name the requested output path, not the temp file; ValueError also covers unencodable paths.
-            raise SyncError(f"cannot write {display_path(path)}: {error_reason(exc)}") from exc
+            raise SyncError(write_error_message(display_path(path), error_reason(exc))) from exc
     return modified
 
 
@@ -391,7 +396,7 @@ def write_snapshot(path: Path, raw: bytes, original: bytes | None, *, dry_run: b
         try:
             _atomic_write_bytes(path, raw)
         except (OSError, ValueError) as exc:
-            raise SyncError(f"cannot write {display_path(path)}: {error_reason(exc)}") from exc
+            raise SyncError(write_error_message(display_path(path), error_reason(exc))) from exc
     return changed
 
 
@@ -774,7 +779,7 @@ def run(args: argparse.Namespace) -> int:
         try:
             _atomic_write_bytes(Path(args.report), body.encode("utf-8"))
         except (OSError, ValueError) as exc:
-            raise SyncError(f"cannot write report {display_path(args.report)}: {error_reason(exc)}") from exc
+            raise SyncError(write_error_message(f"report {display_path(args.report)}", error_reason(exc))) from exc
 
     # Write the database before advancing the snapshot; skipped demotions remain candidates.
     # Safe snapshot-only changes still refresh the baseline.

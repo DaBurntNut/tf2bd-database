@@ -41,6 +41,27 @@ def size_limit_message(subject: str, limit_bytes: int) -> str:
     return f"{subject} is larger than the {limit_bytes // _BYTES_PER_MIB} MiB safety limit"
 
 
+def read_error_message(subject: str, reason: str) -> str:
+    """The one phrasing for "this input could not be read".
+
+    Six call sites in four modules spelled out this sentence, each one
+    free to drift into "Cannot read", "could not read" or a different
+    separator -- and the bot would then describe the same failure three
+    ways depending on which file hit it first. One sentence, tested once.
+    """
+    return f"cannot read {subject}: {reason}"
+
+
+def write_error_message(subject: str, reason: str) -> str:
+    """The same, for output. ``subject`` carries any extra words.
+
+    Callers that name what they were writing pass it in the subject --
+    "report <path>", "the GitHub step outputs at <path>" -- so the
+    sentence around them stays in one place.
+    """
+    return f"cannot write {subject}: {reason}"
+
+
 CANONICAL_PREFIX = "[U:1:"
 CANONICAL_SUFFIX = "]"
 
@@ -188,8 +209,8 @@ _SPLIT_USERINFO_IN_DIAGNOSTIC = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 # Identify nested percent-encoded URL schemes before they are clipped out of view.
-_ENCODED_HTTP_SCHEME = re.compile(ENCODED_HTTP_SCHEME_PATTERN, re.IGNORECASE | re.ASCII)
-_PERCENT_ESCAPE_IN_TEXT = re.compile(PERCENT_ESCAPE_PATTERN, re.IGNORECASE | re.ASCII)
+ENCODED_HTTP_SCHEME_RE = re.compile(ENCODED_HTTP_SCHEME_PATTERN, re.IGNORECASE | re.ASCII)
+PERCENT_ESCAPE_RE = re.compile(PERCENT_ESCAPE_PATTERN, re.IGNORECASE | re.ASCII)
 # Field names keep plain characters plus percent escapes and HTML references.
 _FIELD_NAME_CHARS = re.compile(r"[A-Za-z0-9_.%-]+", re.ASCII)
 # A query-style pair anywhere in free text: find the name, then its value.
@@ -453,8 +474,8 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
         if url_prefix is not None and value.find("@", url_prefix.start()) >= len(preview):
             return "[credential-bearing URL omitted: too long to inspect safely]"
 
-    encoded_scheme = _ENCODED_HTTP_SCHEME.search(preview)
-    encoded_component = _PERCENT_ESCAPE_IN_TEXT.search(preview)
+    encoded_scheme = ENCODED_HTTP_SCHEME_RE.search(preview)
+    encoded_component = PERCENT_ESCAPE_RE.search(preview)
     has_url_prefix = _URL_USERINFO_PREFIX.search(preview) is not None
     inspect_encoded_url = encoded_scheme is not None or (encoded_component is not None and has_url_prefix)
     if inspect_encoded_url:
@@ -468,12 +489,12 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
         shown = redact_diagnostic_text(candidate)
         redacted = shown != candidate
         for _ in range(_MAX_DIAGNOSTIC_DECODE_DEPTH):
-            if _PERCENT_ESCAPE_IN_TEXT.search(candidate) is None:
+            if PERCENT_ESCAPE_RE.search(candidate) is None:
                 break
             candidate = urllib.parse.unquote(shown)
             shown = redact_diagnostic_text(candidate)
             redacted = redacted or shown != candidate
-        if _PERCENT_ESCAPE_IN_TEXT.search(candidate):
+        if PERCENT_ESCAPE_RE.search(candidate):
             return NESTED_URL_TOO_DEEP
         if redacted:
             # Only prefer the decoded spelling when it is what hid the credential;
@@ -927,14 +948,14 @@ def load(path: Path) -> tuple[PlayerList, str]:
         raw = read_bounded_regular_file(path, MAX_FILE_BYTES)
     except (OSError, ValueError) as exc:
         # ValueError also covers paths the OS cannot encode (for example, NUL).
-        raise PlayerListError(f"cannot read {display_path(path)}: {error_reason(exc)}") from exc
+        raise PlayerListError(read_error_message(display_path(path), error_reason(exc))) from exc
     if len(raw) > MAX_FILE_BYTES:
         raise PlayerListError(size_limit_message(display_path(path), MAX_FILE_BYTES))
     try:
         # utf-8-sig accepts UTF-8 files with or without a BOM.
         original = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise PlayerListError(f"cannot read {display_path(path)}: {error_reason(exc)}") from exc
+        raise PlayerListError(read_error_message(display_path(path), error_reason(exc))) from exc
     try:
         database = strict_json_loads(original)
     except (json.JSONDecodeError, RecursionError, ValueError) as exc:

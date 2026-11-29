@@ -649,6 +649,55 @@ class RepositoryDataTests(unittest.TestCase):
                     f"{literal!r} is written more than once; use {name} instead of re-typing it",
                 )
 
+    def test_a_read_or_write_failure_is_phrased_in_exactly_one_place(self):
+        """The sentence, not the literal: a re-typed f-string is the bug here.
+
+        ``cannot read X: Y`` was spelled out at six call sites across four
+        modules and ``cannot write X: Y`` at four more, every one of them free
+        to drift into "Cannot read" or "could not write" on its own. They are
+        published to a public Actions log and into the pull request body, so
+        the drift is visible to anyone reading a failed run.
+
+        The shared-literal table above cannot catch this: ``cannot read`` also
+        appears in prose and in one genuinely different sentence about pin
+        syntax, so a raw substring count would never equal one. This walks the
+        syntax tree instead and counts only real string literals, skipping
+        docstrings, which is what makes "exactly one builder each" checkable.
+        """
+        builders = {"cannot read ": 0, "cannot write ": 0}
+        for path in sorted((self.ROOT / "scripts").glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            docstrings = {
+                node.body[0].value
+                for node in ast.walk(tree)
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.body
+                and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)
+            }
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                    continue
+                if node in docstrings:
+                    continue
+                for phrase in builders:
+                    if node.value.startswith(phrase):
+                        builders[phrase] += 1
+
+        # "cannot read " has a second, legitimate owner: the pin parser refuses
+        # an entry that is not ``name==version``, which is a different failure
+        # with a different ending and must keep its own words.
+        self.assertEqual(
+            builders["cannot read "],
+            2,
+            "a read failure is phrased somewhere new; call read_error_message instead",
+        )
+        self.assertEqual(
+            builders["cannot write "],
+            1,
+            "a write failure is phrased somewhere new; call write_error_message instead",
+        )
+
     def test_atomic_write_temporaries_are_ignored_by_git(self):
         """A SIGTERM/SIGKILL can leave a temp file that must not be staged."""
         command = ["git", "check-ignore", "-q", "--no-index", "--"]

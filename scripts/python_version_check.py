@@ -46,7 +46,13 @@ from pathlib import Path
 
 import sources
 import sync_vorobey_hackerpolice as sync
-from playerlist import display_path, error_reason, strict_json_loads
+from playerlist import (
+    display_path,
+    error_reason,
+    read_error_message,
+    strict_json_loads,
+    write_error_message,
+)
 from sources import SyncError
 
 LOGGER = logging.getLogger("python_version_check")
@@ -428,7 +434,7 @@ def _read(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise SyncError(f"cannot read {display_path(path)}: {error_reason(exc)}") from exc
+        raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
 
 
 def run_comparison(args: argparse.Namespace) -> int:
@@ -457,14 +463,14 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
         try:
             args.workflow.write_text(updated, encoding="utf-8")
         except OSError as exc:
-            raise SyncError(f"cannot write {display_path(args.workflow)}: {error_reason(exc)}") from exc
+            raise SyncError(write_error_message(display_path(args.workflow), error_reason(exc))) from exc
         LOGGER.info("Pinned %s in %s.", decision.target, display_path(args.workflow))
 
     if args.report:
         try:
             args.report.write_text(report, encoding="utf-8")
         except OSError as exc:
-            raise SyncError(f"cannot write {display_path(args.report)}: {error_reason(exc)}") from exc
+            raise SyncError(write_error_message(display_path(args.report), error_reason(exc))) from exc
     # The summary has already been written to --report, which is what the
     # workflow publishes; a stdout that cannot take it is not worth the run.
     with contextlib.suppress(OSError, ValueError):

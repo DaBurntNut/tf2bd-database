@@ -32,10 +32,10 @@ from typing import IO, Any
 
 from playerlist import (
     CREDENTIAL_NAME_MARKERS,
-    ENCODED_HTTP_SCHEME_PATTERN,
+    ENCODED_HTTP_SCHEME_RE,
     MAX_FILE_BYTES,
     NESTED_URL_TOO_DEEP,
-    PERCENT_ESCAPE_PATTERN,
+    PERCENT_ESCAPE_RE,
     REDACTED,
     SURROGATE_RE,
     _shown,
@@ -44,6 +44,7 @@ from playerlist import (
     fold_name_for_matching,
     normalize_steamid,
     read_bounded_regular_file,
+    read_error_message,
     redact_diagnostic_text,
     size_limit_message,
     strict_json_loads,
@@ -349,13 +350,13 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
     except UnicodeError:
         return None
     except RuntimeError as exc:
-        raise SyncError(f"cannot read {display_path(path)}: symbolic link loop") from exc
+        raise SyncError(read_error_message(display_path(path), "symbolic link loop")) from exc
     except (OSError, ValueError) as exc:
-        raise SyncError(f"cannot read {display_path(path)}: {error_reason(exc)}") from exc
+        raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
     try:
         raw = read_bounded_regular_file(path, MAX_FILE_BYTES)
     except (OSError, ValueError) as exc:
-        raise SyncError(f"cannot read {display_path(path)}: {error_reason(exc)}") from exc
+        raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
     if len(raw) > MAX_FILE_BYTES:
         raise SyncError(size_limit_message(display_path(path), MAX_FILE_BYTES))
     document = _parse_document(raw, str(path))
@@ -367,7 +368,6 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
 # drift apart: no case-folding limit here, because a query name reaches us
 # straight off the wire and ``KEY`` spelled with a Kelvin sign must still match.
 _SECRET_QUERY_PARAM = re.compile(CREDENTIAL_NAME_MARKERS, re.IGNORECASE)
-_PERCENT_ESCAPE = re.compile(PERCENT_ESCAPE_PATTERN, re.IGNORECASE | re.ASCII)
 _SAFE_QUERY_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 
 # Two more published verdicts, each reached from several places in this file
@@ -393,7 +393,7 @@ def _normalized_query_name(name: str) -> str | None:
         if next_decoded == decoded:
             break
         decoded = next_decoded
-    if _PERCENT_ESCAPE.search(decoded):
+    if PERCENT_ESCAPE_RE.search(decoded):
         # Fail closed on unresolved escapes; another decoder could expose a credential key.
         return None
     return fold_name_for_matching(decoded)
@@ -426,7 +426,6 @@ _URL_IN_TEXT = re.compile(r"(?:(?:[a-z][a-z0-9+.-]*:)?//)[^\s<>\"'`]+", re.IGNOR
 # A malformed HTTP URL can leave userinfo in its path instead of its authority.
 _HTTP_URL_WITH_AT_IN_TEXT = re.compile(r"https?:[^\s<>\"'`]*@[^\s<>\"'`]+", re.IGNORECASE | re.ASCII)
 # Find URL schemes whose colon (or colon and slashes) are percent-encoded, including repeated encoding layers.
-_ENCODED_HTTP_URL_MARKER = re.compile(ENCODED_HTTP_SCHEME_PATTERN, re.IGNORECASE | re.ASCII)
 # Scan query parameters separately when malformed URLs split at whitespace or controls.
 _QUERY_PARAM_IN_TEXT = re.compile(
     r"(?P<separator>[?&#;])"
@@ -531,7 +530,7 @@ def _redact_nested_url(value: str, depth: int) -> str:
                 break
 
     if not has_url_markers(candidate):
-        if _PERCENT_ESCAPE.search(candidate):
+        if PERCENT_ESCAPE_RE.search(candidate):
             # Omit nested values that remain encoded after the bounded inspection.
             return NESTED_URL_TOO_DEEP
         return value
@@ -579,7 +578,7 @@ def _path_hides_userinfo(parts: urllib.parse.SplitResult) -> bool:
         return False
     if "@" in parts.path:
         return True
-    if not _PERCENT_ESCAPE.search(parts.path) or _ENCODED_HTTP_URL_MARKER.search(parts.path) is not None:
+    if not PERCENT_ESCAPE_RE.search(parts.path) or ENCODED_HTTP_SCHEME_RE.search(parts.path) is not None:
         return False
     candidate = parts.path
     for _ in range(_MAX_NESTED_URL_DEPTH):
@@ -590,7 +589,7 @@ def _path_hides_userinfo(parts: urllib.parse.SplitResult) -> bool:
         if "@" in candidate:
             return True
     # Still encoded after the inspection limit: it cannot be shown to be safe.
-    return _PERCENT_ESCAPE.search(candidate) is not None
+    return PERCENT_ESCAPE_RE.search(candidate) is not None
 
 
 def _netloc_without_encoded_userinfo(netloc: str) -> str | None:
@@ -610,7 +609,7 @@ def _netloc_without_encoded_userinfo(netloc: str) -> str | None:
             # A delimiter before the ``@`` means this is no longer one authority.
             return None if any(char in candidate[:at] for char in "/?#") else candidate[at + 1 :]
     # Omit a netloc that is still encoded after the inspection limit.
-    return None if _PERCENT_ESCAPE.search(candidate) else netloc
+    return None if PERCENT_ESCAPE_RE.search(candidate) else netloc
 
 
 def _authority_without_userinfo(parts: urllib.parse.SplitResult) -> str:
@@ -690,7 +689,7 @@ def _redact_url(url: str, depth: int) -> str:
         return _MALFORMED_URL
 
     netloc = parts.netloc
-    if parts.username is None and _PERCENT_ESCAPE.search(netloc):
+    if parts.username is None and PERCENT_ESCAPE_RE.search(netloc):
         resolved = _netloc_without_encoded_userinfo(netloc)
         if resolved is None:
             return _MALFORMED_URL
@@ -811,7 +810,7 @@ def _redacted_encoded_urls(text: str, depth: int) -> str | None:
             if safe != candidate:
                 # Keep decoding the original view: another layer may reveal userinfo hidden beside a redacted query.
                 safe_candidate = safe
-    if _ENCODED_HTTP_URL_MARKER.search(candidate) or (inspected_url and _PERCENT_ESCAPE.search(candidate)):
+    if ENCODED_HTTP_SCHEME_RE.search(candidate) or (inspected_url and PERCENT_ESCAPE_RE.search(candidate)):
         return NESTED_URL_TOO_DEEP
     return safe_candidate
 
@@ -842,7 +841,7 @@ def _redact_urls_in_text(
     text = _QUERY_PARAM_IN_TEXT.sub(lambda match: _redact_text_query_parameter(match, depth), text)
 
     # Inspect percent-encoded URL schemes anywhere in prose or path text, not only in parsed query values.
-    if inspect_encoded_urls and _ENCODED_HTTP_URL_MARKER.search(text):
+    if inspect_encoded_urls and ENCODED_HTTP_SCHEME_RE.search(text):
         from_encoded = _redacted_encoded_urls(text, depth)
         if from_encoded is not None:
             return from_encoded
@@ -1046,7 +1045,7 @@ def _read_bytes(source: str) -> bytes:
         raw = read_bounded_regular_file(Path(source), MAX_SOURCE_BYTES)
     except (OSError, ValueError) as exc:
         # ValueError also covers paths the OS cannot encode (for example, NUL).
-        raise SyncError(f"cannot read {_redact_source(source)}: {error_reason(exc)}") from exc
+        raise SyncError(read_error_message(_redact_source(source), error_reason(exc))) from exc
     if len(raw) > MAX_SOURCE_BYTES:
         raise _too_large(source)
     return raw

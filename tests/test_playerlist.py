@@ -582,6 +582,23 @@ class DisplayPathTests(unittest.TestCase):
             playerlist_module.size_limit_message("db.json", playerlist_module.MAX_FILE_BYTES),
         )
 
+    def test_the_read_and_write_failure_sentences_are_pinned(self):
+        """Same blind spot as the size limit, found the same way.
+
+        Every test that touches these two only ever looked for the words
+        "cannot write", so the separator could become " - " and the whole
+        suite stayed green while the bot changed how it talks in a public
+        Actions log. The words AND the punctuation are the contract here.
+        """
+        self.assertEqual(
+            playerlist_module.read_error_message("db.json", "No such file or directory"),
+            "cannot read db.json: No such file or directory",
+        )
+        self.assertEqual(
+            playerlist_module.write_error_message("report out.md", "Permission denied"),
+            "cannot write report out.md: Permission denied",
+        )
+
     def test_an_ordinary_long_url_is_still_shown_not_omitted(self):
         """The omission must stay narrow, or every message turns into it.
 
