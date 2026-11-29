@@ -45,11 +45,15 @@ from report import (
     render_report,
 )
 from sources import (
+    MAX_PROOF_LINKS_PER_ROW,
+    MAX_PROOF_MATCH_CHARS,
     MAX_SKIPPED_EXAMPLES,
+    MAX_SKIPPED_TRACKED,
     HackerpoliceIndex,
     SyncError,
     load_first_available_raw,
     load_snapshot,
+    row_proof_links,
 )
 
 
@@ -87,6 +91,36 @@ class HackerpoliceIndexTests(unittest.TestCase):
         """The value is untrusted text that may be as long as the file allows."""
         index = index_of(hackerpolice_entry("x" * 100_000))
         self.assertLess(len(index.skipped_examples[0]), 200)
+
+    def test_a_single_proof_string_counts_as_a_link(self):
+        """TF2BD writes a list, but a hand-edited row can hold a bare string
+        and that row is still identifiable."""
+        self.assertEqual(row_proof_links({"proof": "https://e.invalid/x"}), ("https://e.invalid/x",))
+
+    def test_a_row_with_no_usable_proof_has_no_links(self):
+        for proof in (None, 42, [], ["", "   "], [42], {"a": 1}):
+            self.assertEqual(row_proof_links({"proof": proof}), (), proof)
+        self.assertEqual(row_proof_links("not a row"), ())
+
+    def test_proof_links_are_bounded_per_row(self):
+        """One row must not be able to carry an unbounded match set."""
+        row = {"proof": [f"https://e.invalid/{n}" for n in range(MAX_PROOF_LINKS_PER_ROW + 10)]}
+        self.assertEqual(len(row_proof_links(row)), MAX_PROOF_LINKS_PER_ROW)
+        self.assertEqual(len(row_proof_links({"proof": ["x" * 5_000]})[0]), MAX_PROOF_MATCH_CHARS)
+
+    def test_an_unreadable_row_without_proof_is_counted_as_untraceable(self):
+        index = index_of(hackerpolice_entry("bad1"), hackerpolice_entry("bad2", proof=["https://e.invalid/a"]))
+        self.assertEqual(index.skipped, 2)
+        self.assertEqual(index.skipped_untraceable, 1)
+        self.assertEqual(index.skipped_proofs, (("https://e.invalid/a",),))
+
+    def test_more_broken_rows_than_are_tracked_become_untraceable(self):
+        """Past the cap the row is unidentifiable by definition, and treating
+        it as harmless would be the unsafe half of the guess."""
+        rows = [hackerpolice_entry(f"bad{n}", proof=[f"https://e.invalid/{n}"]) for n in range(MAX_SKIPPED_TRACKED + 3)]
+        index = index_of(*rows)
+        self.assertEqual(len(index.skipped_proofs), MAX_SKIPPED_TRACKED)
+        self.assertEqual(index.skipped_untraceable, 3)
 
     def test_a_clean_list_keeps_no_examples(self):
         self.assertEqual(index_of(hackerpolice_entry("[U:1:100]")).skipped_examples, ())

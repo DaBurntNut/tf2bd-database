@@ -1550,8 +1550,11 @@ class CliTests(unittest.TestCase):
             {f"[U:1:{n}]" for n in range(400, 461)},
         )
 
-    def test_unusable_upstream_entries_hold_back_demotion_and_snapshot_refresh(self):
-        """A malformed row makes any missing ID ambiguous, even below the mass guard."""
+    def test_an_unidentifiable_upstream_row_holds_back_demotion_end_to_end(self):
+        """A malformed row with nothing to identify it makes every missing ID
+        ambiguous, even below the mass guard. A row that CAN be identified
+        only holds back the removal it could be -- see the policy tests.
+        """
         self.database.write_text(
             dumps({"$schema": "x", "file_info": {}, "players": [player("[U:1:400]", ["cheater"])]}),
             encoding="utf-8",
@@ -1573,7 +1576,8 @@ class CliTests(unittest.TestCase):
         code, stdout, _ = self.run_cli("--source", str(self.source), "--demote")
         self.assertEqual(code, 0)
         self.assertIn("1 unusable", stdout)
-        self.assertIn("cannot be confirmed safely", stdout)
+        self.assertIn("every removal could be that entry rather than a real withdrawal", stdout)
+        self.assertIn("none can be confirmed safely", stdout)
         self.assertIn("demotion candidates", stdout)
         self.assertEqual(self.database.read_bytes(), database_before)
         self.assertEqual(snapshot_fixture.read_bytes(), snapshot_before)

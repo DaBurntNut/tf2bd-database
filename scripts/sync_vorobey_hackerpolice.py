@@ -72,6 +72,7 @@ from sources import (
     load_snapshot,
     redact_urls_in_text,
     removed_steamids,
+    row_proof_links,
 )
 
 __all__ = ["DEFAULT_SNAPSHOT", "build_parser", "load_database", "main", "run", "write_database", "write_snapshot"]
@@ -597,20 +598,53 @@ def _demotion_scale(to_demote: int, at_risk: int) -> str:
     return f"{share:.0%} of the {at_risk:,} {plural(at_risk, 'cheater', 'cheaters')} this database could lose"
 
 
+def _unconfirmable_removals(
+    removed: set[str],
+    previous_index: HackerpoliceIndex,
+    current_index: HackerpoliceIndex,
+) -> tuple[str, ...]:
+    """Removals a typo in today's list could explain, rather than a withdrawal.
+
+    A row keeps its proof links even when its SteamID cannot be read, and
+    every row in the list carries at least one, so a removal whose previous
+    row shares a link with an unreadable row may well BE that row. A broken
+    row with nothing to identify it could be any of them.
+    """
+    if current_index.skipped_untraceable:
+        return tuple(sorted(removed))
+    # Every tracked row has at least one link -- a row without one is counted
+    # untraceable above -- so an empty set here just matches nothing.
+    wanted = {link for links in current_index.skipped_proofs for link in links}
+    return tuple(
+        sorted(
+            steamid
+            for steamid in removed
+            if wanted.intersection(row_proof_links(previous_index.by_steamid.get(steamid)))
+        )
+    )
+
+
 def _plan_demotion(
     args: argparse.Namespace,
     previous_index: HackerpoliceIndex | None,
     removed_upstream: set[str],
     snapshot_path: Path,
     *,
-    source_skipped: int = 0,
+    current_index: HackerpoliceIndex | None = None,
     demotion_impact: tuple[int, int] = (0, 0),
-) -> tuple[set[str], bool, str | None, str | None]:
+) -> tuple[set[str], bool, str | None, str | None, tuple[str, ...]]:
     """Decide what may be demoted, and whether the baseline may advance.
 
-    Returns ``(removed, update_snapshot, demotion_note, snapshot_note)``. The
-    snapshot is held back whenever removals could not be applied, so a
-    skipped removal is never silently forgotten.
+    Returns ``(removed, update_snapshot, demotion_note, snapshot_note,
+    held_back)``. The snapshot is held back whenever removals could not be
+    applied, so a skipped removal is never silently forgotten.
+
+    An unreadable row upstream only casts doubt on the removals it could
+    BE. A row keeps its proof links even when its SteamID cannot be read,
+    so a removal whose previous row shares none of those links is a real
+    withdrawal and is demoted; only the ones a typo could explain wait for
+    a clean list. A broken row carrying nothing to identify it could be any
+    of them, and then none can be confirmed.
 
     ``demotion_impact`` is ``(to_demote, at_risk)`` for this database (see
     :func:`_demotion_impact`). It is a separate guard from the snapshot-relative
@@ -623,6 +657,8 @@ def _plan_demotion(
     update_snapshot = not args.no_update_snapshot
     snapshot_note: str | None = "**not refreshed** (`--no-update-snapshot`)" if args.no_update_snapshot else None
     removed: set[str] = set()
+    held_back: tuple[str, ...] = ()
+    source_skipped = current_index.skipped if current_index is not None else 0
 
     if args.demote:
         if previous_index is None:
@@ -637,24 +673,44 @@ def _plan_demotion(
                 len(previous_index.by_steamid),
                 plural(len(previous_index.by_steamid), "SteamID", "SteamIDs"),
             )
-            if removed and source_skipped:
-                # Name the file. "the current list" left a reader guessing
-                # between three files -- this one, the snapshot, and the
-                # database -- and only one of them is at fault.
-                demotion_note = (
-                    f"skipped - today's Vorobey hackerpolice list has {source_skipped:,} "
-                    f"{plural(source_skipped, 'entry', 'entries')} with an unusable SteamID, "
-                    "so removals from it cannot be confirmed safely"
-                )
-                LOGGER.warning("Demotion %s.", demotion_note)
-                removed = set()
-                update_snapshot = False
-                snapshot_note = (
-                    "**not refreshed** - today's Vorobey hackerpolice list is incomplete, so these "
-                    "removals stay demotion candidates until a complete list can confirm them"
-                )
-            elif not args.allow_mass_demotion and _looks_like_mass_removal(
-                len(removed), len(previous_index.by_steamid), *demotion_impact
+            if removed and source_skipped and current_index is not None:
+                # An unreadable row only casts doubt on the removals it could
+                # be. Hold those; the rest are real withdrawals.
+                held_back = _unconfirmable_removals(removed, previous_index, current_index)
+                if held_back:
+                    removed -= set(held_back)
+                    # Name the file. "the current list" left a reader guessing
+                    # between three files -- this one, the snapshot, and the
+                    # database -- and only one of them is at fault.
+                    where = (
+                        f"today's Vorobey hackerpolice list has {source_skipped:,} "
+                        f"{plural(source_skipped, 'entry', 'entries')} with an unusable SteamID"
+                    )
+                    those = plural(source_skipped, "that entry", "those entries")
+                    held_count = len(held_back)
+                    if removed:
+                        applied = f"{len(removed):,} other {plural(len(removed), 'removal was', 'removals were')}"
+                        demotion_note = (
+                            f"partly skipped - {where}; {held_count:,} "
+                            f"{plural(held_count, 'removal', 'removals')} could be {those} rather than a real "
+                            f"withdrawal and {plural(held_count, 'stays a candidate', 'stay candidates')}, "
+                            f"{applied} applied"
+                        )
+                    else:
+                        demotion_note = (
+                            f"skipped - {where}, and every removal could be {those} rather than a real "
+                            "withdrawal, so none can be confirmed safely"
+                        )
+                    LOGGER.warning("Demotion %s.", demotion_note)
+                    update_snapshot = False
+                    snapshot_note = (
+                        "**not refreshed** - today's Vorobey hackerpolice list is incomplete, so the "
+                        "held-back removals stay demotion candidates until a complete list can confirm them"
+                    )
+            if (
+                removed
+                and not args.allow_mass_demotion
+                and _looks_like_mass_removal(len(removed), len(previous_index.by_steamid), *demotion_impact)
             ):
                 demotion_note = (
                     f"skipped - {len(removed):,} of {len(previous_index.by_steamid):,} snapshot SteamIDs "
@@ -679,7 +735,7 @@ def _plan_demotion(
             "Snapshot left alone: demotion is disabled and %d upstream removals are pending.", len(removed_upstream)
         )
 
-    return removed, update_snapshot, demotion_note, snapshot_note
+    return removed, update_snapshot, demotion_note, snapshot_note, held_back
 
 
 def run(args: argparse.Namespace) -> int:
@@ -710,12 +766,12 @@ def run(args: argparse.Namespace) -> int:
         )
 
     demotion_impact = (0, 0) if previous_index is None else _demotion_impact(database, removed_upstream, previous_index)
-    removed, update_snapshot, demotion_note, snapshot_note = _plan_demotion(
+    removed, update_snapshot, demotion_note, snapshot_note, held_back = _plan_demotion(
         args,
         previous_index,
         removed_upstream,
         snapshot_path,
-        source_skipped=index.skipped,
+        current_index=index,
         demotion_impact=demotion_impact,
     )
     changes = sync(database, index, enable_demote=args.demote, removed_ids=removed)
@@ -737,6 +793,7 @@ def run(args: argparse.Namespace) -> int:
             source_total=index.total,
             source_skipped=index.skipped,
             source_skipped_examples=index.skipped_examples,
+            held_back_ids=held_back,
             dry_run=args.dry_run,
             changes=tuple(changes),
             previous_source_total=previous_index.total if previous_index is not None else None,

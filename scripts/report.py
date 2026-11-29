@@ -66,6 +66,10 @@ MAX_CLOSING_STEAMIDS = 150
 # validate() already stops collecting at MAX_VALIDATION_MESSAGES; this is the
 # narrower cap for the published report.
 MAX_DATABASE_WARNINGS = 20
+
+# Held-back removals are named so they can be checked against the unreadable
+# values above; the count in the note is always the true total.
+MAX_HELD_BACK_SHOWN = 10
 # Measure the shared report budget in UTF-8 bytes.
 MAX_REPORT_BYTES = 60_000
 # Cap row counts and cell lengths so large values cannot crowd out closing details.
@@ -740,6 +744,9 @@ class RunInfo:
     # mistyped SteamID against the removed list instead of taking a count
     # on trust.
     source_skipped_examples: tuple[str, ...] = ()
+    # Removals withheld because an unreadable row upstream could be that very
+    # player: named, because "some were held back" is not reviewable.
+    held_back_ids: tuple[str, ...] = ()
     # Snapshot provenance and reasons a requested demotion was skipped.
     previous_source_total: int | None = None  # Raw entries in the previous snapshot.
     # Distinct usable IDs either side of the diff. The snapshot-diff arrow counts
@@ -824,6 +831,11 @@ def _header_lines(info: RunInfo) -> list[str]:
     ]
     if skipped_note:
         lines.append(skipped_note)
+    if info.held_back_ids:
+        shown = ", ".join(_code(steamid) for steamid in info.held_back_ids[:MAX_HELD_BACK_SHOWN])
+        hidden = len(info.held_back_ids) - MAX_HELD_BACK_SHOWN
+        more = f", ...and {hidden:,} more" if hidden > 0 else ""
+        lines.append(f"- Removals held back (an unreadable row could be them): {shown}{more}")
     if info.dry_run:
         lines.append("- Mode: **dry run** (no database or snapshot written)")
     if info.previous_source_total is not None:
