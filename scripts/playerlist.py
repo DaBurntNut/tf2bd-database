@@ -545,15 +545,19 @@ def display_raw(value: Any) -> str:
     parts: list[str] = []
     length = 0
     for char in preview:
-        if char.isprintable() and char not in "\u2028\u2029":
-            piece = char
-        else:
-            piece = char.encode("unicode_escape").decode("ascii")
+        # ``isprintable()`` is false for every category this needs escaped,
+        # including the line and paragraph separators U+2028/U+2029 (Zl/Zp),
+        # which a renderer would otherwise break a line on. They do not need
+        # naming separately here.
+        piece = char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
         if length + len(piece) > MAX_SHOWN_PATH_CHARS:
             return "".join(parts) + "…"
         parts.append(piece)
         length += len(piece)
-    return "".join(parts) + ("…" if len(raw) > MAX_SHOWN_PATH_CHARS else "")
+    # Reaching here means nothing was clipped: ``preview`` holds one character
+    # more than the cap, and every character costs at least one, so anything
+    # longer than the cap has already returned above with its "…".
+    return "".join(parts)
 
 
 def display_path(path: Any) -> str:

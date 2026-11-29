@@ -1041,6 +1041,9 @@ class ReportTests(unittest.TestCase):
             "https://example.invalid/a" + chr(10) + "b",
             "https://example.invalid/\u00a0b",
             "https://bad%host.invalid/path",
+            # A well-formed escape in the host: it survives the malformed-escape
+            # check above, so the hostname itself has to be rejected.
+            "https://ex%41mple.invalid/path",
             "https://example.invalid/%GG",
             "https://example.invalid/?ref&#x3d;main",
             "https://[::1/path",
@@ -2106,6 +2109,11 @@ class CapBoundaryTests(unittest.TestCase):
         self.assertEqual(playerlist_module._shown({"secret": secret}), "<object with 1 key>")
         self.assertEqual(playerlist_module._shown([secret]), "<array with 1 item>")
         self.assertEqual(playerlist_module._shown(None), "None")
+        # The counted noun agrees with its number on both sides of one.
+        self.assertEqual(playerlist_module._shown({}), "<object with 0 keys>")
+        self.assertEqual(playerlist_module._shown({"a": secret, "b": secret}), "<object with 2 keys>")
+        self.assertEqual(playerlist_module._shown([]), "<array with 0 items>")
+        self.assertEqual(playerlist_module._shown([secret, secret]), "<array with 2 items>")
 
     def test_paths_are_exact_at_the_limit(self):
         at_limit = "/tmp/" + "d" * (MAX_SHOWN_PATH_CHARS - 5)

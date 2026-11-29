@@ -1149,6 +1149,18 @@ class SourceFetchTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIs(sources._is_one_bare_url(text), expected)
 
+    def test_entity_decoding_accepts_the_depth_limit_and_refuses_one_past_it(self):
+        """The last layer the inspector can reach still yields a usable value.
+
+        Past the limit the value is reported as uninspectable instead, so the
+        two outcomes meet exactly at ``_MAX_NESTED_URL_DEPTH``.
+        """
+        at_limit = "a&b"
+        for _ in range(sources._MAX_NESTED_URL_DEPTH):
+            at_limit = at_limit.replace("&", "&amp;")
+        self.assertEqual(sources._html_unescape_bounded(at_limit), "a&b")
+        self.assertIsNone(sources._html_unescape_bounded(at_limit.replace("&", "&amp;")))
+
     def test_an_encoded_scheme_inside_entity_brackets_is_not_left_in_prose(self):
         """Decoding reveals a URL that the raw text hides behind ``%3A%2F%2F``
         and HTML brackets. It must be reported as omitted rather than passed
@@ -1950,6 +1962,25 @@ class SourceFetchTests(unittest.TestCase):
             request, None, 302, "Found", Message(), "https://raw.githubusercontent.com:8443/o/r/main/x.json"
         )
         self.assertIsNone(other_port.get_header("Authorization"))
+        # The same comparison, read the other way round: a request that is
+        # already on a non-default port may not hand its token to the default
+        # one either. Only checking the Location side would miss this.
+        from_other_port = urllib.request.Request(
+            "https://raw.githubusercontent.com:8443/o/r/main/l.json",
+            headers={"Authorization": "Bearer REDIRECT_TOKEN"},
+        )
+        for location in (
+            "https://raw.githubusercontent.com/o/r/main/x.json",
+            "https://raw.githubusercontent.com:443/o/r/main/x.json",
+            "https://raw.githubusercontent.com:9443/o/r/main/x.json",
+        ):
+            with self.subTest(from_port=8443, location=location):
+                moved = handler.redirect_request(from_other_port, None, 302, "Found", Message(), location)
+                self.assertIsNone(moved.get_header("Authorization"))
+        stays = handler.redirect_request(
+            from_other_port, None, 302, "Found", Message(), "https://raw.githubusercontent.com:8443/o/r/main/x.json"
+        )
+        self.assertEqual(stays.get_header("Authorization"), "Bearer REDIRECT_TOKEN")
 
     def test_a_redirect_urllib_declines_to_follow_stays_declined(self):
         """``urllib`` returning no request means "do not redirect".
@@ -2112,6 +2143,10 @@ class SourceFetchTests(unittest.TestCase):
             (599, sources.FETCH_ATTEMPTS),
             (600, 1),
             (404, 1),
+            # Rate limiting is the one 4xx worth waiting out: GitHub answers
+            # 429 under load, and the next attempt can legitimately succeed.
+            (sources.TOO_MANY_REQUESTS, sources.FETCH_ATTEMPTS),
+            (428, 1),
         ):
             error = urllib.error.HTTPError(self.URL, code, "boom", Message(), None)
             with (

@@ -495,7 +495,14 @@ class DisplayPathTests(unittest.TestCase):
         self.assertEqual(display_path("/tmp/plain.json"), "/tmp/plain.json")
 
     def test_line_separators_are_escaped(self):
-        """U+2028/U+2029 break a line in a renderer even though they print."""
+        """U+2028/U+2029 would break a line in a renderer, so they are escaped.
+
+        Python already classes both as non-printable (categories Zl and Zp),
+        which is what ``display_raw`` tests, so neither needs naming on its
+        own. This pins the behaviour, not the mechanism.
+        """
+        self.assertFalse("\u2028".isprintable())
+        self.assertFalse("\u2029".isprintable())
         self.assertEqual(display_path("a\u2028b"), "a\\u2028b")
         self.assertEqual(display_path("a\u2029b"), "a\\u2029b")
 
@@ -712,6 +719,10 @@ class DisplayPathTests(unittest.TestCase):
             "Basic Instinct",
             "The Bearer",
             "a Bearer",
+            # Long enough to pass the opaque-blob length test, but single
+            # case, so it is still a word rather than a token.
+            "Bearer attentiveness",
+            "Basic ATTENTIVENESS",
         ):
             with self.subTest(name=name):
                 self.assertEqual(redact_diagnostic_text(name), name)
