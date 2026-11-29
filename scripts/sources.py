@@ -34,6 +34,7 @@ from playerlist import (
     CREDENTIAL_NAME_MARKERS,
     MAX_FILE_BYTES,
     SURROGATE_RE,
+    _shown,
     display_path,
     error_reason,
     fold_name_for_matching,
@@ -45,6 +46,10 @@ from playerlist import (
 )
 
 SOURCE_REPO_URL = "https://github.com/Nocrex/Tom/blob/main/playerlist.vorobey-hackerpolice.json"
+
+# Enough unreadable values to recognise a pattern, not a second copy of a
+# broken file. The count beside them is always the true total.
+MAX_SKIPPED_EXAMPLES = 5
 
 # Try sources in order; the first URL serves the original file's raw bytes.
 DEFAULT_SOURCES: tuple[str, ...] = (
@@ -231,6 +236,11 @@ class HackerpoliceIndex:
     by_steamid: dict[str, dict[str, Any]]
     total: int
     skipped: int
+    # Previews of the values that could not be read. A reader comparing one
+    # of these against the removed list can see at a glance that a row was
+    # mistyped rather than withdrawn -- which is the whole question when
+    # demotion is held back.
+    skipped_examples: tuple[str, ...] = ()
 
     @classmethod
     def build(cls, document: dict[str, Any], *, what: str = "the Vorobey hackerpolice list") -> HackerpoliceIndex:
@@ -247,13 +257,18 @@ class HackerpoliceIndex:
 
         index: dict[str, dict[str, Any]] = {}
         skipped = 0
+        examples: list[str] = []
         for entry in entries:
             canonical = normalize_steamid(entry.get("steamid")) if isinstance(entry, dict) else None
             if canonical is None:
                 skipped += 1
+                if len(examples) < MAX_SKIPPED_EXAMPLES:
+                    # _shown bounds and quotes it: an entry is untrusted text
+                    # that can be as long as the file allows.
+                    examples.append(_shown(entry.get("steamid") if isinstance(entry, dict) else entry))
                 continue
             index.setdefault(canonical, entry)
-        return cls(by_steamid=index, total=len(entries), skipped=skipped)
+        return cls(by_steamid=index, total=len(entries), skipped=skipped, skipped_examples=tuple(examples))
 
 
 def added_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) -> set[str]:

@@ -45,6 +45,7 @@ from report import (
     render_report,
 )
 from sources import (
+    MAX_SKIPPED_EXAMPLES,
     HackerpoliceIndex,
     SyncError,
     load_first_available_raw,
@@ -65,6 +66,30 @@ class HackerpoliceIndexTests(unittest.TestCase):
         index = index_of(hackerpolice_entry("nope"), "not a dict", hackerpolice_entry("[U:1:100]"))
         self.assertEqual(len(index.by_steamid), 1)
         self.assertEqual(index.skipped, 2)
+
+    def test_what_could_not_be_read_is_kept_for_the_reader(self):
+        """A single unreadable row holds back every demotion that day.
+
+        The only question that matters then is whether the row is a player
+        upstream withdrew or one of ours with a typo in the SteamID, and that
+        cannot be answered from a count alone.
+        """
+        index = index_of(hackerpolice_entry("[U:1:1OO1]"), "not a dict", hackerpolice_entry("[U:1:100]"))
+        self.assertEqual(index.skipped_examples, ("'[U:1:1OO1]'", "'not a dict'"))
+
+    def test_the_examples_are_capped_but_the_count_is_not(self):
+        """A wholly broken file must not reprint itself into the report."""
+        index = index_of(*[hackerpolice_entry(f"bad{n}") for n in range(MAX_SKIPPED_EXAMPLES + 7)])
+        self.assertEqual(index.skipped, MAX_SKIPPED_EXAMPLES + 7)
+        self.assertEqual(len(index.skipped_examples), MAX_SKIPPED_EXAMPLES)
+
+    def test_a_huge_unreadable_value_is_bounded_before_it_is_kept(self):
+        """The value is untrusted text that may be as long as the file allows."""
+        index = index_of(hackerpolice_entry("x" * 100_000))
+        self.assertLess(len(index.skipped_examples[0]), 200)
+
+    def test_a_clean_list_keeps_no_examples(self):
+        self.assertEqual(index_of(hackerpolice_entry("[U:1:100]")).skipped_examples, ())
 
     def test_duplicates_keep_the_first_entry(self):
         index = index_of(hackerpolice_entry("[U:1:100]", ["first"]), hackerpolice_entry("[U:1:100]", ["second"]))

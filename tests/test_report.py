@@ -2508,6 +2508,55 @@ class RenderMemoTests(unittest.TestCase):
         self.assertEqual(report_module._EVIDENCE_STATUS_CACHE, {})
 
 
+class UnreadableRowTests(unittest.TestCase):
+    """An unreadable row upstream holds back every demotion that day.
+
+    The report said how many there were and never what they said, so the one
+    question a reader has -- "was that player withdrawn, or is this my own
+    [U:1:1001] with a typo in it?" -- could not be answered from the PR.
+    """
+
+    def info(self, **kwargs):
+        return RunInfo(
+            database_path=Path("playerlist.garou3299.json"),
+            source="https://example.invalid/list.json",
+            source_total=10,
+            dry_run=False,
+            **kwargs,
+        )
+
+    def test_the_unreadable_value_is_published(self):
+        body = render_report(self.info(source_skipped=1, source_skipped_examples=("'[U:1:1OO1]'",)))
+        self.assertIn("- Could not be read in today's list: `'[U:1:1OO1]'`", body)
+
+    def test_a_steamid_survives_the_rendering(self):
+        """_text() reads 'U:1:1001' as a URI scheme and fences part of it, and
+        a half-rendered SteamID is useless for the comparison this line exists
+        to support.
+        """
+        body = render_report(self.info(source_skipped=1, source_skipped_examples=("'[U:1:1001]'",)))
+        self.assertIn("[U:1:1001]", body)
+
+    def test_nothing_unreadable_adds_no_line(self):
+        self.assertNotIn("Could not be read", render_report(self.info(source_skipped=0)))
+
+    def test_a_count_with_no_examples_adds_no_line(self):
+        """Older callers pass only the count; the line must not appear empty."""
+        self.assertNotIn("Could not be read", render_report(self.info(source_skipped=3)))
+
+    def test_the_overflow_is_counted_not_printed(self):
+        shown = tuple(f"'bad{n}'" for n in range(5))
+        body = render_report(self.info(source_skipped=9, source_skipped_examples=shown))
+        self.assertIn("...and 4 more", body)
+        self.assertIn("`'bad4'`", body)
+
+    def test_markdown_in_an_unreadable_value_cannot_escape(self):
+        """The value is attacker-controlled text from a downloaded file."""
+        body = render_report(self.info(source_skipped=1, source_skipped_examples=("'`x` [a](b)'",)))
+        self.assertNotIn("[a](b)\n", body)
+        self.assertIn("Could not be read", body)
+
+
 class DatabaseWarningTests(unittest.TestCase):
     """validate() warnings have to reach the reader.
 

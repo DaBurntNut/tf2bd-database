@@ -736,6 +736,7 @@ def run(args: argparse.Namespace) -> int:
             source=source,
             source_total=index.total,
             source_skipped=index.skipped,
+            source_skipped_examples=index.skipped_examples,
             dry_run=args.dry_run,
             changes=tuple(changes),
             previous_source_total=previous_index.total if previous_index is not None else None,

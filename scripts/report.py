@@ -736,6 +736,10 @@ class RunInfo:
     source_skipped: int  # Rows without usable SteamIDs.
     dry_run: bool
     changes: tuple[Change, ...] = ()
+    # Bounded previews of the unreadable rows, so a reader can compare a
+    # mistyped SteamID against the removed list instead of taking a count
+    # on trust.
+    source_skipped_examples: tuple[str, ...] = ()
     # Snapshot provenance and reasons a requested demotion was skipped.
     previous_source_total: int | None = None  # Raw entries in the previous snapshot.
     # Distinct usable IDs either side of the diff. The snapshot-diff arrow counts
@@ -799,6 +803,14 @@ def _header_lines(info: RunInfo) -> list[str]:
     source_note = f"{_count(info.source_total)} {plural(info.source_total, 'entry', 'entries')}"
     if info.source_skipped:
         source_note += f", {_count(info.source_skipped)} unusable"
+    skipped_note = ""
+    if info.source_skipped_examples:
+        # _code, not _text: a SteamID in running text is read as a URI scheme
+        # and comes out mangled, and this value is the thing to compare.
+        shown = ", ".join(_code(value) for value in info.source_skipped_examples)
+        hidden = info.source_skipped - len(info.source_skipped_examples)
+        more = f", ...and {hidden:,} more" if hidden > 0 else ""
+        skipped_note = f"- Could not be read in today's list: {shown}{more}"
     source = redact_urls_in_text(info.source)
     source_display = _text(source, allow_autolinks=True) if _is_url(source) else _code(source)
 
@@ -810,6 +822,8 @@ def _header_lines(info: RunInfo) -> list[str]:
         f"- Fetched from: {source_display}",
         f"- Run at: {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}",
     ]
+    if skipped_note:
+        lines.append(skipped_note)
     if info.dry_run:
         lines.append("- Mode: **dry run** (no database or snapshot written)")
     if info.previous_source_total is not None:
