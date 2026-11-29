@@ -58,8 +58,7 @@ class MassDemotionGuardTests(unittest.TestCase):
         previous = index_of(*[hackerpolice_entry(f"[U:1:{1000 + n}]") for n in range(snapshot_entries)])
         removed = {f"[U:1:{1000 + n}]" for n in range(removed_count)}
         with self.quiet():
-            plan = sync_module._plan_demotion(args, previous, removed, Path("snapshot.json"), demotion_impact=impact)
-        return plan[:4]
+            return sync_module._plan_demotion(args, previous, removed, Path("snapshot.json"), demotion_impact=impact)
 
     def test_a_purge_of_the_databases_own_cheaters_is_vetoed(self):
         # A representative baseline: 108 demotable cheaters against 5,574 snapshot
@@ -247,90 +246,31 @@ class MassDemotionGuardTests(unittest.TestCase):
     def test_demotion_without_a_snapshot_cannot_prove_anything(self):
         args = SimpleNamespace(demote=True, allow_mass_demotion=False, no_update_snapshot=False)
         with self.quiet():
-            removed, update_snapshot, note, _, _held = sync_module._plan_demotion(
+            removed, update_snapshot, note, _ = sync_module._plan_demotion(
                 args, None, {"[U:1:1]"}, Path("snapshot.json")
             )
         self.assertEqual(removed, set())
         self.assertTrue(update_snapshot)
         self.assertIn("no snapshot at snapshot.json", note)
 
-    ARGS = SimpleNamespace(demote=True, allow_mass_demotion=False, no_update_snapshot=False)
+    def test_an_unreadable_row_upstream_does_not_veto_a_removal(self):
+        """The owner's rule is by SteamID: gone from the list means demoted.
 
-    def snapshot_of(self, count, *, proof_prefix="https://example.invalid/p"):
-        """A previous list where every row carries its own proof link."""
-        return index_of(*[hackerpolice_entry(f"[U:1:{1000 + n}]", proof=[f"{proof_prefix}{n}"]) for n in range(count)])
-
-    def plan_with(self, previous, removed, current):
-        with self.quiet():
-            return sync_module._plan_demotion(
-                self.ARGS, previous, removed, Path("snapshot.json"), current_index=current
-            )
-
-    def test_an_unreadable_row_only_holds_back_the_removal_it_could_be(self):
-        """A removal is not in doubt because some other row is broken.
-
-        The whole list used to be frozen by one bad row, so a SteamID that
-        really had been withdrawn kept its cheater tag indefinitely. A row
-        keeps its proof links even when its SteamID cannot be read, so the
-        one it could be is the only one that waits.
+        A row upstream that cannot be read used to freeze every demotion
+        that day, so a SteamID that really had been withdrawn kept its
+        cheater tag until the list came back clean. The unreadable value is
+        reported instead -- the pull request still has to be merged.
         """
-        previous = self.snapshot_of(10)
-        # Today: [U:1:1000]'s row is mistyped, and [U:1:1001] really is gone.
-        current = index_of(
-            hackerpolice_entry("[U:1:1OOO]", proof=["https://example.invalid/p0"]),
-            *[hackerpolice_entry(f"[U:1:{1000 + n}]", proof=[f"https://example.invalid/p{n}"]) for n in range(2, 10)],
-        )
-        removed, update_snapshot, note, snapshot_note, held = self.plan_with(
-            previous, {"[U:1:1000]", "[U:1:1001]"}, current
-        )
-        self.assertEqual(removed, {"[U:1:1001]"}, "a real withdrawal must still be demoted")
-        self.assertEqual(held, ("[U:1:1000]",))
-        self.assertFalse(update_snapshot, "the held removal stays a candidate")
-        self.assertIn("partly skipped", note)
-        self.assertIn("1 removal could be that entry rather than a real withdrawal", note)
-        self.assertIn("stays a candidate", note)
-        self.assertIn("1 other removal was applied", note)
-        self.assertIn("demotion candidates", snapshot_note)
-
-    def test_an_unreadable_row_matching_nothing_blocks_nothing(self):
-        """Junk upstream that is not one of our removals is not our problem."""
-        previous = self.snapshot_of(10)
-        current = index_of(
-            hackerpolice_entry("not-a-steamid", proof=["https://example.invalid/unrelated"]),
-            *[hackerpolice_entry(f"[U:1:{1000 + n}]", proof=[f"https://example.invalid/p{n}"]) for n in range(1, 10)],
-        )
-        removed, update_snapshot, note, snapshot_note, held = self.plan_with(previous, {"[U:1:1000]"}, current)
+        args = SimpleNamespace(demote=True, allow_mass_demotion=False, no_update_snapshot=False)
+        previous = index_of(*[hackerpolice_entry(f"[U:1:{1000 + n}]") for n in range(10)])
+        with self.quiet():
+            removed, update_snapshot, note, snapshot_note = sync_module._plan_demotion(
+                args, previous, {"[U:1:1000]"}, Path("snapshot.json")
+            )
         self.assertEqual(removed, {"[U:1:1000]"})
-        self.assertEqual(held, ())
-        self.assertTrue(update_snapshot)
+        self.assertTrue(update_snapshot, "rule 5: the snapshot is kept a 1-to-1 copy")
         self.assertIsNone(note)
         self.assertIsNone(snapshot_note)
-
-    def test_a_broken_row_with_nothing_to_identify_it_holds_everything(self):
-        """With no proof link there is no handle: the row could be any of them."""
-        previous = self.snapshot_of(10)
-        current = index_of(
-            {"attributes": ["cheater"], "steamid": "???", "last_seen": {"time": 1}},
-            *[hackerpolice_entry(f"[U:1:{1000 + n}]", proof=[f"https://example.invalid/p{n}"]) for n in range(2, 10)],
-        )
-        removed, update_snapshot, note, snapshot_note, held = self.plan_with(
-            previous, {"[U:1:1000]", "[U:1:1001]"}, current
-        )
-        self.assertEqual(removed, set())
-        self.assertEqual(held, ("[U:1:1000]", "[U:1:1001]"))
-        self.assertFalse(update_snapshot)
-        self.assertIn("today's Vorobey hackerpolice list has 1 entry with an unusable SteamID", note)
-        self.assertIn("every removal could be that entry rather than a real withdrawal", note)
-        self.assertIn("none can be confirmed safely", note)
-        self.assertIn("Vorobey hackerpolice list", snapshot_note)
-
-    def test_unusable_rows_matter_only_when_removals_need_confirming(self):
-        previous = self.snapshot_of(10)
-        current = index_of(hackerpolice_entry("nope"))
-        _, update_snapshot, note, _, held = self.plan_with(previous, set(), current)
-        self.assertTrue(update_snapshot)
-        self.assertIsNone(note)
-        self.assertEqual(held, ())
 
     def test_demotion_disabled_keeps_the_baseline(self):
         removed, update_snapshot, note, snapshot_note = self.plan(3, 10, demote=False)

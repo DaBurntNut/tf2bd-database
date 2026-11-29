@@ -51,32 +51,6 @@ SOURCE_REPO_URL = "https://github.com/Nocrex/Tom/blob/main/playerlist.vorobey-ha
 # broken file. The count beside them is always the true total.
 MAX_SKIPPED_EXAMPLES = 5
 
-# A row whose SteamID cannot be read still carries its proof links, and every
-# row in the list has at least one. They are the only handle left on which
-# player the row is -- which decides whether a disappearance is a withdrawal
-# or a typo. Bounded: a broken file must not be copied into memory whole.
-MAX_SKIPPED_TRACKED = 1_000
-MAX_PROOF_LINKS_PER_ROW = 20
-MAX_PROOF_MATCH_CHARS = 500
-
-
-def row_proof_links(entry: Any) -> tuple[str, ...]:
-    """Bounded proof links on an upstream row, used to identify the row."""
-    if not isinstance(entry, dict):
-        return ()
-    proof = entry.get("proof")
-    if isinstance(proof, str):
-        proof = [proof]
-    if not isinstance(proof, list):
-        return ()
-    links: list[str] = []
-    for item in proof:
-        if isinstance(item, str) and item.strip():
-            links.append(item.strip()[:MAX_PROOF_MATCH_CHARS])
-            if len(links) >= MAX_PROOF_LINKS_PER_ROW:
-                break
-    return tuple(links)
-
 
 # Try sources in order; the first URL serves the original file's raw bytes.
 DEFAULT_SOURCES: tuple[str, ...] = (
@@ -111,7 +85,6 @@ __all__ = [
     "load_first_available_raw",
     "load_snapshot",
     "removed_steamids",
-    "row_proof_links",
 ]
 
 
@@ -269,11 +242,6 @@ class HackerpoliceIndex:
     # mistyped rather than withdrawn -- which is the whole question when
     # demotion is held back.
     skipped_examples: tuple[str, ...] = ()
-    # Proof links of each unreadable row, and the number of unreadable rows
-    # carrying nothing to identify them by. Without an identity, any removal
-    # that day could be the broken row, and none can be confirmed.
-    skipped_proofs: tuple[tuple[str, ...], ...] = ()
-    skipped_untraceable: int = 0
 
     @classmethod
     def build(cls, document: dict[str, Any], *, what: str = "the Vorobey hackerpolice list") -> HackerpoliceIndex:
@@ -291,8 +259,6 @@ class HackerpoliceIndex:
         index: dict[str, dict[str, Any]] = {}
         skipped = 0
         examples: list[str] = []
-        proofs: list[tuple[str, ...]] = []
-        untraceable = 0
         for entry in entries:
             canonical = normalize_steamid(entry.get("steamid")) if isinstance(entry, dict) else None
             if canonical is None:
@@ -301,23 +267,9 @@ class HackerpoliceIndex:
                     # _shown bounds and quotes it: an entry is untrusted text
                     # that can be as long as the file allows.
                     examples.append(_shown(entry.get("steamid") if isinstance(entry, dict) else entry))
-                links = row_proof_links(entry)
-                if links and len(proofs) < MAX_SKIPPED_TRACKED:
-                    proofs.append(links)
-                else:
-                    # No proof, or more broken rows than are worth tracking:
-                    # either way this row cannot be told apart from a removal.
-                    untraceable += 1
                 continue
             index.setdefault(canonical, entry)
-        return cls(
-            by_steamid=index,
-            total=len(entries),
-            skipped=skipped,
-            skipped_examples=tuple(examples),
-            skipped_proofs=tuple(proofs),
-            skipped_untraceable=untraceable,
-        )
+        return cls(by_steamid=index, total=len(entries), skipped=skipped, skipped_examples=tuple(examples))
 
 
 def added_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) -> set[str]:

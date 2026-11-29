@@ -1550,10 +1550,12 @@ class CliTests(unittest.TestCase):
             {f"[U:1:{n}]" for n in range(400, 461)},
         )
 
-    def test_an_unidentifiable_upstream_row_holds_back_demotion_end_to_end(self):
-        """A malformed row with nothing to identify it makes every missing ID
-        ambiguous, even below the mass guard. A row that CAN be identified
-        only holds back the removal it could be -- see the policy tests.
+    def test_a_malformed_upstream_row_does_not_stop_a_real_removal(self):
+        """Rule 3, end to end: gone from the list means the entry goes.
+
+        A malformed row elsewhere in the list used to veto the whole day's
+        demotions. The run now reports the unreadable value and applies the
+        removal, and the snapshot stays a 1-to-1 copy (rule 5).
         """
         self.database.write_text(
             dumps({"$schema": "x", "file_info": {}, "players": [player("[U:1:400]", ["cheater"])]}),
@@ -1576,11 +1578,11 @@ class CliTests(unittest.TestCase):
         code, stdout, _ = self.run_cli("--source", str(self.source), "--demote")
         self.assertEqual(code, 0)
         self.assertIn("1 unusable", stdout)
-        self.assertIn("every removal could be that entry rather than a real withdrawal", stdout)
-        self.assertIn("none can be confirmed safely", stdout)
-        self.assertIn("demotion candidates", stdout)
-        self.assertEqual(self.database.read_bytes(), database_before)
-        self.assertEqual(snapshot_fixture.read_bytes(), snapshot_before)
+        self.assertIn("Could not be read in today's list", stdout)
+        self.assertNotIn("Demotion: **skipped", stdout)
+        self.assertNotEqual(self.database.read_bytes(), database_before, "the withdrawn entry must go")
+        self.assertNotIn("[U:1:400]", self.database.read_text(encoding="utf-8"))
+        self.assertNotEqual(snapshot_fixture.read_bytes(), snapshot_before, "rule 5: the snapshot follows upstream")
 
     def test_snapshot_is_frozen_when_demotion_is_disabled(self):
         """A run without --demote must not advance the baseline past removals
