@@ -508,60 +508,72 @@ class DemoteTests(unittest.TestCase):
         database, _ = self.demote([player("[U:1:200]", ["cheater", "racist"], proof=[kept, "Silent Aim & ESP"])])
         self.assertEqual(database["players"][0]["proof"], [kept])
 
-    def test_a_truncated_auto_line_is_not_a_machine_record(self):
-        """The reason must end with its closing quote, not merely contain one."""
-        prefix = '[auto] automatically marked: Racist | reason: "'
+    def test_the_reason_itself_is_never_inspected(self):
+        """Owner's rule is a starts-with rule: what follows is chat text.
+
+        A reason that is unquoted, or left unclosed by whatever wrote the
+        file, still carries the racist record the surviving tag rests on.
+        """
+        prefix = "[auto] automatically marked: Racist | reason: "
+        self.assertTrue(is_racist_proof(prefix + '"a closed reason"'))
+        self.assertTrue(is_racist_proof(prefix + '"no final delimiter'))
+        self.assertTrue(is_racist_proof(prefix + "no quotes at all"))
+        # Nothing after the prefix: stripping takes its trailing space too.
         self.assertFalse(is_racist_proof(prefix))
         self.assertFalse(is_racist_proof("[auto] automatically marked: Racist | reason:"))
-        self.assertFalse(is_racist_proof(prefix + 'a "quoted" word but no final delimiter'))
+        # A second proof must not ride in behind a legitimate first line.
         for separator in ("\n", "\r", "\u2028", "\u0085"):
             with self.subTest(separator=repr(separator)):
                 self.assertFalse(is_racist_proof(prefix + 'legitimate reason"' + separator + 'appended proof "'))
-        # A closed empty reason still matches the stored format.
-        self.assertTrue(is_racist_proof(prefix + '"'))
 
     def test_is_racist_proof(self):
         self.assertTrue(is_racist_proof('[auto] automatically marked: Racist | reason: "x"'))
+        self.assertTrue(is_racist_proof("[auto] automatically marked: Racist | reason: no quotes here"))
         # Matching trims surrounding whitespace and ignores case.
         self.assertTrue(is_racist_proof('  [AUTO] Automatically marked: RACIST | reason: "x"  '))
         for value in (
             '[auto] automatically marked: Cheater | reason: "aimbot"',
             # Unicode long-s casefolds to ASCII "s", but is not part of the machine format.
             '[auto] automatically marked: Raciſt | reason: "spoofed prefix"',
+            # The Kelvin sign lowercases to an ASCII "k", so only the ASCII
+            # check keeps this lookalike out of the trusted prefix.
+            '[auto] automatically marKed: Racist | reason: "spoofed prefix"',
             "https://youtu.be/x",
             "Racist behavior in voice chat",
             "[auto] automatically marked: Racist",
             "",
-            # The opening quote is part of the prefix; incomplete or unquoted reasons are rejected.
+            # The prefix ends with a space, so these two stop short of it.
             "[auto] automatically marked: Racist | reason:",
-            "[auto] automatically marked: Racist | reason: no quotes here",
             '[auto] automatically marked: Racist | reason:"x"',
         ):
             self.assertFalse(is_racist_proof(value), value)
 
-    def test_demotion_keeps_only_proofs_starting_with_the_full_racist_prefix(self):
-        """Owner's rule: the tag goes, and so does every proof that is not a
-        complete ``[auto] automatically marked: Racist | reason: "..."`` line."""
-        kept = '[auto] automatically marked: Racist | reason: "slur in chat"'
+    def test_demotion_keeps_only_proofs_starting_with_the_racist_prefix(self):
+        """Owner's rule: the tag goes, and so does every proof that does not
+        start with ``[auto] automatically marked: Racist | reason: ``."""
+        kept = [
+            '[auto] automatically marked: Racist | reason: "slur in chat"',
+            "[auto] automatically marked: Racist | reason: unquoted chat",
+        ]
         database, changes = self.demote(
             [
                 player(
                     "[U:1:200]",
                     ["cheater", "racist"],
                     proof=[
-                        kept,
+                        kept[0],
                         "https://youtu.be/cheating-video",
                         "Silent Aim & ESP",
                         "Racist behavior in voice chat",
                         '[auto] automatically marked: Racist | reason: "legitimate chat"\n[manual] cheating proof "',
-                        "[auto] automatically marked: Racist | reason:",  # Missing closing quote.
-                        "[auto] automatically marked: Racist | reason: no quotes",
+                        "[auto] automatically marked: Racist | reason:",  # Stops before the prefix ends.
+                        kept[1],
                     ],
                 )
             ]
         )
         self.assertEqual(database["players"][0]["attributes"], ["racist"])
-        self.assertEqual(database["players"][0]["proof"], [kept])
+        self.assertEqual(database["players"][0]["proof"], kept)
         self.assertEqual([change.kind for change in changes], ["demote"])
 
     def test_cheater_and_racist_with_non_list_proof_drops_the_proof(self):

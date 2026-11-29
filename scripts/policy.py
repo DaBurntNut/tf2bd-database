@@ -84,8 +84,9 @@ MAX_EVIDENCE_LINKS = 10
 _EVIDENCE_LINK_KEEP_CHARS = MAX_EVIDENCE_LINK_CHARS + 1
 
 
-# Prefix for TF2BD automatic racist records, including the opening reason quote.
-RACIST_PROOF_PREFIX = '[auto] automatically marked: Racist | reason: "'
+# Opening of a TF2BD automatic racist record, up to and including the space
+# before the reason. A proof line that starts with this is kept on demotion.
+RACIST_PROOF_PREFIX = "[auto] automatically marked: Racist | reason: "
 # Proof records are single-line; reject embedded separators.
 _LINE_BREAKS = re.compile(r"[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]")
 
@@ -93,29 +94,31 @@ _LINE_BREAKS = re.compile(r"[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]")
 def is_racist_proof(proof: str) -> bool:
     """True if a proof line is one of the automatic ``Racist`` chat-log lines.
 
-    The line must start with the full ``RACIST_PROOF_PREFIX`` -- including the
-    opening quote of the reason -- which is how TF2BD writes it::
+    The owner's rule is a starts-with rule, and this is it: the line must
+    begin with ``RACIST_PROOF_PREFIX``, which is how TF2BD opens the record::
 
         [auto] automatically marked: Racist | reason: "<the chat line>"
+
+    What follows the prefix is not inspected. The reason is chat text written
+    by a stranger; requiring it to be quoted, or closed, would throw away the
+    racist record it carries over a detail of how the line was saved.
 
     Matching is forgiving about the ends only: leading/trailing whitespace and
     ASCII letter case are ignored, so a future tool that writes ``[AUTO]
     Automatically marked: RACIST`` still protects the line. Non-ASCII lookalikes
-    in the trusted prefix are rejected. Embedded line breaks are rejected so
-    another proof cannot be appended under that prefix. Anything else -- a
-    video link, "Silent Aim & ESP", a hand-written "Racist behavior..." note,
-    or an auto line whose reason is missing/unquoted -- is NOT a racist proof
-    and is dropped when the cheater tag goes away.
+    in the trusted prefix are rejected. Embedded line breaks are rejected so a
+    second proof cannot be appended under that prefix. Nothing at all after the
+    prefix fails too, because stripping takes the trailing space with it.
+
+    Anything else -- a video link, "Silent Aim & ESP", a hand-written "Racist
+    behavior..." note, an auto line for a different attribute -- is NOT a
+    racist proof and is dropped when the cheater tag goes away.
     """
     text = proof.strip()
     if _LINE_BREAKS.search(text):
         return False
-    prefix_length = len(RACIST_PROOF_PREFIX)
-    prefix = text[:prefix_length]
-    if not prefix.isascii() or prefix.lower() != RACIST_PROOF_PREFIX.lower():
-        return False
-    # Require the closing quote of a complete record.
-    return len(text) > prefix_length and text.endswith('"')
+    prefix = text[: len(RACIST_PROOF_PREFIX)]
+    return prefix.isascii() and prefix.lower() == RACIST_PROOF_PREFIX.lower()
 
 
 def _filter_racist_proofs(proofs: Any) -> list[str]:
@@ -124,8 +127,8 @@ def _filter_racist_proofs(proofs: Any) -> list[str]:
     When demoting ``cheater`` + ``racist`` -> ``racist``, the cheater tag was
     a false positive, so its evidence (video links, "Silent Aim & ESP", a
     hand-written "Racist behavior..." note, anything) is removed too. Only
-    proofs that :func:`is_racist_proof` accepts -- the automatically recorded
-    chat-log lines that justify ``racist`` -- are kept, in order.
+    proofs that :func:`is_racist_proof` accepts -- the lines TF2BD wrote when
+    its chat filter fired, which justify ``racist`` -- are kept, in order.
     A malformed (non-list) proof yields an empty list: it cannot contain a
     valid racist line, so nothing of it may survive the demotion either.
     """

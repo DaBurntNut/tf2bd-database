@@ -49,16 +49,17 @@ happened to have on the player (that is why a lone `racist` becomes
 | Gone from Vorobey's list | Result |
 | --- | --- |
 | `cheater`, and it was in the previous snapshot | entry removed |
-| `cheater` + `racist` | `racist` kept; `cheater` removed, and with it every proof that is not an `[auto] automatically marked: Racist \| reason: "…"` line |
+| `cheater` + `racist` | `racist` kept; `cheater` removed, and with it every proof that does not start with `[auto] automatically marked: Racist \| reason: ` |
 | `cheater` + any other tag | entry removed |
 
 The bot only ever edits entries that are already in the database: a SteamID that
 is on Vorobey's list but missing here is **not** added.
 
 When a `cheater` + `racist` entry is demoted, only proofs that start with
-`[auto] automatically marked: Racist | reason: "` survive — that is the machine record
-that justifies the remaining `racist` tag. A video link, a hand-written note, or a
-half-written auto line goes with the cheater tag it was collected for.
+`[auto] automatically marked: Racist | reason: ` survive — that is the machine record
+that justifies the remaining `racist` tag. What follows the prefix is chat text and
+is not inspected. A video link or a hand-written note goes with the cheater tag it
+was collected for.
 
 Those auto lines are written by TF2BD itself when its chat filter fires, using
 the rule in [`rules.garou3299.json`](rules.garou3299.json) (`chatmsg_text_match`,
