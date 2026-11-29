@@ -32,7 +32,9 @@ from typing import IO, Any
 
 from playerlist import (
     CREDENTIAL_NAME_MARKERS,
+    ENCODED_HTTP_SCHEME_PATTERN,
     MAX_FILE_BYTES,
+    PERCENT_ESCAPE_PATTERN,
     SURROGATE_RE,
     _shown,
     display_path,
@@ -369,7 +371,7 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
 # drift apart: no case-folding limit here, because a query name reaches us
 # straight off the wire and ``KEY`` spelled with a Kelvin sign must still match.
 _SECRET_QUERY_PARAM = re.compile(CREDENTIAL_NAME_MARKERS, re.IGNORECASE)
-_PERCENT_ESCAPE = re.compile(r"%[0-9a-f]{2}", re.IGNORECASE | re.ASCII)
+_PERCENT_ESCAPE = re.compile(PERCENT_ESCAPE_PATTERN, re.IGNORECASE | re.ASCII)
 _SAFE_QUERY_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 
 
@@ -426,7 +428,7 @@ _URL_IN_TEXT = re.compile(r"(?:(?:[a-z][a-z0-9+.-]*:)?//)[^\s<>\"'`]+", re.IGNOR
 # A malformed HTTP URL can leave userinfo in its path instead of its authority.
 _HTTP_URL_WITH_AT_IN_TEXT = re.compile(r"https?:[^\s<>\"'`]*@[^\s<>\"'`]+", re.IGNORECASE | re.ASCII)
 # Find URL schemes whose colon (or colon and slashes) are percent-encoded, including repeated encoding layers.
-_ENCODED_HTTP_URL_MARKER = re.compile(r"https?(?:%(?:25)*3a|:(?:%(?:25)*2f))", re.IGNORECASE | re.ASCII)
+_ENCODED_HTTP_URL_MARKER = re.compile(ENCODED_HTTP_SCHEME_PATTERN, re.IGNORECASE | re.ASCII)
 # Scan query parameters separately when malformed URLs split at whitespace or controls.
 _QUERY_PARAM_IN_TEXT = re.compile(
     r"(?P<separator>[?&#;])"

@@ -602,12 +602,12 @@ def _safe_steamid(steamid: str) -> str:
     return steamid if _CANONICAL_STEAMID.match(steamid) else _text(steamid)
 
 
-def _steamid_list(steamids: Sequence[str], limit: int = MAX_CLOSING_STEAMIDS) -> str:
-    """Comma-separated SteamIDs, shortened with ``and N more`` past ``limit``."""
+def _steamid_list(steamids: Sequence[str]) -> str:
+    """Comma-separated SteamIDs, shortened with ``and N more`` past the cap."""
     safe = [_safe_steamid(steamid) for steamid in steamids]
-    if len(safe) <= limit:
+    if len(safe) <= MAX_CLOSING_STEAMIDS:
         return ", ".join(safe)
-    return ", ".join(safe[:limit]) + f" and {_count(len(safe) - limit)} more"
+    return ", ".join(safe[:MAX_CLOSING_STEAMIDS]) + f" and {_count(len(safe) - MAX_CLOSING_STEAMIDS)} more"
 
 
 def _change_sort_key(change: Change) -> tuple[bool, int]:

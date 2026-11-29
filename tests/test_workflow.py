@@ -604,6 +604,39 @@ class RepositoryDataTests(unittest.TestCase):
     # so that edit would silently take the bot offline. The same reasoning keeps
     # README.md, pyproject.toml and the Dependabot config out of this suite.
 
+    # Pattern sources that more than one module needs. Each must be written
+    # out exactly ONCE in scripts/, in the shared constant every user imports.
+    SHARED_PATTERN_SOURCES = (
+        (
+            "CREDENTIAL_NAME_MARKERS",
+            r"token|secret|pass|pwd|auth|credential|session|sid|cookie|csrf|xsrf|code|sig|key|",
+        ),
+        ("PERCENT_ESCAPE_PATTERN", r"%[0-9a-f]{2}"),
+        ("ENCODED_HTTP_SCHEME_PATTERN", r"https?(?:%(?:25)*3a|:(?:%(?:25)*2f))"),
+    )
+
+    def test_a_shared_pattern_is_written_down_only_once(self):
+        """A hand-copied regex is the bug, and nothing at runtime can see it.
+
+        ``playerlist`` and ``sources`` redact the same hostile text from
+        opposite ends, so these patterns have to stay in lockstep. They cannot
+        be pinned by comparing the compiled objects: ``re.compile`` caches on
+        (pattern, flags), so a second module spelling out the identical literal
+        gets handed back the FIRST module's compiled object and every identity
+        check passes while two copies sit in the source. Planted copies proved
+        exactly that. Counting the literal in the text is what actually bites.
+        """
+        sources_text = "\n".join(
+            path.read_text(encoding="utf-8") for path in sorted((self.ROOT / "scripts").glob("*.py"))
+        )
+        for name, literal in self.SHARED_PATTERN_SOURCES:
+            with self.subTest(constant=name):
+                self.assertEqual(
+                    sources_text.count(literal),
+                    1,
+                    f"{literal!r} is written more than once; import {name} instead of re-typing it",
+                )
+
     def test_atomic_write_temporaries_are_ignored_by_git(self):
         """A SIGTERM/SIGKILL can leave a temp file that must not be staged."""
         command = ["git", "check-ignore", "-q", "--no-index", "--"]

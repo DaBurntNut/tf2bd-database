@@ -129,6 +129,14 @@ CREDENTIAL_NAME_MARKERS = (
     r"jwt|bearer|hmac|nonce|state|ticket|otp|mfa|assertion|saml|x-amz|x-goog"
 )
 
+# Two more patterns both redactors need, shared here for the same reason as the
+# vocabulary above: each module compiles its own object with its own flags, but
+# a second hand-written copy of the SOURCE is a place to drift. The scheme one
+# counts repeated encoding layers (``%3a``, ``%253a``, ``%25253a``...), so a
+# copy that learns about a new layer alone would leave the other redactor blind.
+PERCENT_ESCAPE_PATTERN = r"%[0-9a-f]{2}"
+ENCODED_HTTP_SCHEME_PATTERN = r"https?(?:%(?:25)*3a|:(?:%(?:25)*2f))"
+
 # Diagnostics can contain free-form values, not just URLs. Redact common
 # credential fields and authorization headers even when they appear in prose.
 _DIAGNOSTIC_SECRET_MARKER = re.compile(CREDENTIAL_NAME_MARKERS, re.IGNORECASE | re.ASCII)
@@ -162,9 +170,8 @@ _SPLIT_USERINFO_IN_DIAGNOSTIC = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 # Identify nested percent-encoded URL schemes before they are clipped out of view.
-_ENCODED_HTTP_SCHEME = re.compile(r"https?(?:%(?:25)*3a|:(?:%(?:25)*2f))", re.IGNORECASE | re.ASCII)
-_PERCENT_ESCAPE_IN_TEXT = re.compile(r"%[0-9a-f]{2}", re.IGNORECASE | re.ASCII)
-_PERCENT_ESCAPE = re.compile(r"%[0-9a-f]{2}", re.IGNORECASE | re.ASCII)
+_ENCODED_HTTP_SCHEME = re.compile(ENCODED_HTTP_SCHEME_PATTERN, re.IGNORECASE | re.ASCII)
+_PERCENT_ESCAPE_IN_TEXT = re.compile(PERCENT_ESCAPE_PATTERN, re.IGNORECASE | re.ASCII)
 # Field names keep plain characters plus percent escapes and HTML references.
 _FIELD_NAME_CHARS = re.compile(r"[A-Za-z0-9_.%-]+", re.ASCII)
 # A query-style pair anywhere in free text: find the name, then its value.
@@ -965,12 +972,8 @@ class ValidationResult:
         """Every warned-about entry, including those no message names."""
         return len(self.warnings) + self.warnings_folded + self.warnings_omitted
 
-    def __bool__(self) -> bool:
-        """True when nothing blocked the file from being used."""
-        return not self.errors and self.errors_omitted == 0
 
-
-def _check_declared_schema(result: ValidationResult, position: int, shown: str, player: Player) -> None:
+def _check_declared_schema(result: ValidationResult, shown: str, player: Player) -> None:
     """Warn about shapes the declared TF2BD schema rejects but this tool tolerates.
 
     These are warnings on purpose. None of them stops a sync - the tool reads a
@@ -1142,7 +1145,7 @@ def validate(database: PlayerList) -> ValidationResult:
         if "proof" in player and (not isinstance(proof, list) or not all(isinstance(item, str) for item in proof)):
             result.add_error(f"{shown} has a malformed 'proof' (must be an array of strings)")
 
-        _check_declared_schema(result, position, shown, player)
+        _check_declared_schema(result, shown, player)
 
     _warn_contradictory(result, contradictory)
     return result

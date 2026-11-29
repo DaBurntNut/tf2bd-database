@@ -22,7 +22,6 @@ from playerlist import (
     MAX_SHOWN_PATH_CHARS,
     MAX_VALIDATION_MESSAGES,
     PlayerListError,
-    ValidationResult,
     account_id,
     display_path,
     dumps,
@@ -397,11 +396,6 @@ class DocumentHandlingTests(unittest.TestCase):
             path.write_text("[]", encoding="utf-8")
             with self.assertRaises(PlayerListError):
                 load(path)
-
-    def test_validation_result_is_false_only_with_errors(self):
-        self.assertTrue(ValidationResult())
-        self.assertTrue(ValidationResult(warnings=["w"]))
-        self.assertFalse(ValidationResult(errors=["e"]))
 
     def test_player_name_and_non_object_entries(self):
         self.assertEqual(player_name({"last_seen": {"player_name": "Bob"}}), "Bob")
@@ -869,7 +863,6 @@ class ValidateTests(unittest.TestCase):
         self.assertEqual(len(result.errors), MAX_VALIDATION_MESSAGES)
         self.assertEqual(result.errors_omitted, 240 - MAX_VALIDATION_MESSAGES)
         self.assertEqual(result.error_count, 240)
-        self.assertFalse(result)
 
         warnings = validate(
             {
