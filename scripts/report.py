@@ -75,6 +75,11 @@ MAX_CLOSING_STEAMIDS = 150
 MAX_DATABASE_WARNINGS = 20
 # Measure the shared report budget in UTF-8 bytes.
 MAX_REPORT_BYTES = 60_000
+# The last-resort cut says so rather than silently losing the tail. Named
+# because the tests that assert a report did NOT need cutting have to match
+# on something: five of them spelled this sentence out, and a reworded
+# sentence would have left all five passing while reporting nothing.
+_TRUNCATION_NOTE = "\n\n… report truncated to fit the pull request body limit."
 # Cap row counts and cell lengths so large values cannot crowd out closing details.
 MAX_NAME_CHARS = 80
 MAX_DATABASE_LABEL_CHARS = 80
@@ -1029,7 +1034,7 @@ def _fit_body(text: str) -> str:
     """
     if _utf8_len(text) <= MAX_REPORT_BYTES:
         return text
-    note = "\n\n… report truncated to fit the pull request body limit."
+    note = _TRUNCATION_NOTE
     keep = _truncate_to_bytes(text, MAX_REPORT_BYTES - _utf8_len(note))
     cut = keep.rfind("\n")
     return (keep[:cut] if cut > 0 else keep) + note

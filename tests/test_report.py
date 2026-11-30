@@ -90,6 +90,24 @@ def _code_span_ranges(text):
 
 
 class ReportTests(unittest.TestCase):
+    def assertShrankWithoutLosingItsTail(self, report):
+        """The report fits the budget by shrinking tables, not by being cut off.
+
+        Five tests feed render_report() something pathological -- two hundred
+        900-character names, a 5,000-character name, two thousand links, an
+        absurd path -- and every one of them then checked these same three
+        things. Naming the invariant says what is being tested; repeating it
+        only said how.
+
+        The middle assertion reads the sentence from report.py rather than
+        repeating it. Spelled out by hand it was the weakest kind of check:
+        reword the production sentence and an assertNotIn for the old wording
+        passes whether or not the report was cut.
+        """
+        self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
+        self.assertNotIn(report_module._TRUNCATION_NOTE.strip(), report)
+        self.assertIn("; nothing else is modified.", report)
+
     def info(self, changes=(), *, source="https://example.invalid/list.json", **kwargs):
         values = {
             "source_total": 10,
@@ -1240,10 +1258,8 @@ class ReportTests(unittest.TestCase):
         """Pathological input must not cut off the closing sentence or the removed list."""
         changes = [Change(f"[U:1:{1000 + n}]", "x" * 900, ("suspicious",), ("cheater",)) for n in range(200)]
         report = render_report(self.info(changes, removed_upstream=tuple(f"[U:1:{5000 + n}]" for n in range(100))))
-        self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
-        self.assertNotIn("report truncated to fit the pull request body limit", report)
-        # Preserve the closing sentence and removed-ID table.
-        self.assertIn("; nothing else is modified.", report)
+        self.assertShrankWithoutLosingItsTail(report)
+        # Preserve the removed-ID table too.
         self.assertIn("100 SteamIDs removed from the Vorobey hackerpolice list", report)
         self.assertIn("| SteamID | Profile Link | SteamHistory |", report)
         # Reduced change-table rows are announced; the removed-ID list is preserved.
@@ -1326,9 +1342,7 @@ class ReportTests(unittest.TestCase):
         report = render_report(
             self.info(changes=changes, removed_upstream=tuple(f"[U:1:{number}]" for number in range(151, 251)))
         )
-        self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
-        self.assertNotIn("report truncated to fit the pull request body limit", report)
-        self.assertIn("; nothing else is modified.", report)
+        self.assertShrankWithoutLosingItsTail(report)
         self.assertIn("not shown here", report)
         self.assertIn("removed from the Vorobey hackerpolice list", report)
 
@@ -1419,9 +1433,7 @@ class ReportTests(unittest.TestCase):
             changes=(Change("[U:1:1]", "name", ("suspicious",), ("cheater",)),),
         )
         report = render_report(info)
-        self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
-        self.assertNotIn("report truncated to fit the pull request body limit", report)
-        self.assertIn("; nothing else is modified.", report)
+        self.assertShrankWithoutLosingItsTail(report)
         self.assertIn("…", report)  # The path itself is clipped.
         self.assertTrue(report.startswith("## Vorobey hackerpolice sync"))
         database_line = next(line for line in report.splitlines() if line.startswith("- Database:"))
@@ -1433,9 +1445,7 @@ class ReportTests(unittest.TestCase):
         """A name is data, not a link: cap it and keep the tables and sentence."""
         changes = [Change(f"[U:1:{1000 + n}]", "名" * 5_000, ("suspicious",), ("cheater",)) for n in range(3)]
         report = render_report(self.info(changes, removed_upstream=("[U:1:9]",)))
-        self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
-        self.assertNotIn("report truncated to fit the pull request body limit", report)
-        self.assertIn("; nothing else is modified.", report)
+        self.assertShrankWithoutLosingItsTail(report)
         self.assertIn("…", report)
         longest = max(len(line) for line in report.splitlines())
         self.assertLess(longest, 1_000, "a single row is still enormous")
@@ -1447,9 +1457,7 @@ class ReportTests(unittest.TestCase):
         links = tuple(f"https://discord.com/channels/1/2/{n}" for n in range(2_000))
         changes = [Change(f"[U:1:{1000 + n}]", "name", ("suspicious",), ("cheater",), links) for n in range(3)]
         report = render_report(self.info(changes, removed_upstream=("[U:1:9]",)))
-        self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
-        self.assertNotIn("report truncated to fit the pull request body limit", report)
-        self.assertIn("; nothing else is modified.", report)
+        self.assertShrankWithoutLosingItsTail(report)
         # Pin the cap directly; a test derived from it would miss policy changes.
         self.assertEqual(report_module.MAX_EVIDENCE_LINKS, 10)
         row = next(line for line in report.splitlines() if line.startswith("| `[U:1:1000]`"))

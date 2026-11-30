@@ -14,6 +14,7 @@ import os
 import sys
 import tempfile
 import time as _time
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -23,6 +24,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from sources import HackerpoliceIndex
 from sync_vorobey_hackerpolice import main
+
+
+class TempDirTestCase(unittest.TestCase):
+    """A TestCase with ``self.root``: an empty directory, removed afterwards.
+
+    Six classes opened setUp with the same three lines. The cleanup is
+    registered with addCleanup rather than tearDown so that a subclass
+    cannot lose it by forgetting to call super().
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
 
 HACKERPOLICE_PROOF = "https://discord.com/channels/1/2"
 SOURCE_URL = "https://example.invalid/list.json"

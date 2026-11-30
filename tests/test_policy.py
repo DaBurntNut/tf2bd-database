@@ -8,7 +8,6 @@ import copy
 import io
 import json
 import random
-import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +15,7 @@ from unittest import mock
 
 from _support import (
     HACKERPOLICE_PROOF,
+    TempDirTestCase,
     hackerpolice_entry,
     index_of,
     player,
@@ -916,7 +916,7 @@ class PolicyFuzzTests(unittest.TestCase):
                     self.assertEqual(got, before)  # Unchanged entries remain identical
 
 
-class OwnerAcceptanceTests(unittest.TestCase):
+class OwnerAcceptanceTests(TempDirTestCase):
     """The five rules the database owner stated, each executed end to end.
 
     Every test below runs the real entry point over real files, so a regression
@@ -927,9 +927,7 @@ class OwnerAcceptanceTests(unittest.TestCase):
     RACIST_LINE = '[auto] automatically marked: Racist | reason: "slur"'
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        super().setUp()
         self.database = self.root / "playerlist.garou3299.json"
         self.upstream = self.root / "upstream.json"
         self.snapshot = self.root / "snapshot" / "playerlist.vorobey-hackerpolice.json"

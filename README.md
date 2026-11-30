@@ -225,6 +225,11 @@ python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m un
 python3 -m coverage report
 ```
 
+Before hunting for dead or duplicated code, read
+[docs/code-health-notes.md](docs/code-health-notes.md). It lists what twelve
+passes already checked, which checks now run automatically, and which
+detectors produced nothing but false positives.
+
 Python 3.14 — one version, used by both the checks and the sync job, pinned as
 `PYTHON_VERSION` in the workflow. Nothing here is published as a library, so
 there is no older runtime to support: the scripts only ever run on GitHub

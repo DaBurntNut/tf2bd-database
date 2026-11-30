@@ -25,6 +25,7 @@ from _support import (
     SOURCE_API_URL,
     SOURCE_BODY,
     SOURCE_URL,
+    TempDirTestCase,
     _FakeResponse,
     hackerpolice_entry,
     index_of,
@@ -48,7 +49,7 @@ from sources import (
 from sync_vorobey_hackerpolice import DEFAULT_SNAPSHOT, build_parser, main
 
 
-class WriteSnapshotTests(unittest.TestCase):
+class WriteSnapshotTests(TempDirTestCase):
     """What reaches disk, which is the only thing this function decides.
 
     It used to return "did it change" and these tests asserted on that bool.
@@ -59,9 +60,8 @@ class WriteSnapshotTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.path = Path(self.tmp.name) / "snapshot.json"
+        super().setUp()
+        self.path = self.root / "snapshot.json"
 
     def test_the_bytes_land_verbatim_when_the_caller_says_they_changed(self):
         sync_module.write_snapshot(self.path, b"new\n", changed=True, dry_run=False)
@@ -81,17 +81,12 @@ class WriteSnapshotTests(unittest.TestCase):
         self.assertEqual(self.path.read_bytes(), b"first\n")
 
 
-class UntouchedPathTests(unittest.TestCase):
+class UntouchedPathTests(TempDirTestCase):
     """The branches nothing reached yet: error handling that protects the files.
 
     Each of these is a guard that only fires when something goes wrong, which
     is exactly the kind of code that rots silently without a test.
     """
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
 
     def test_oversize_body_is_rejected_then_the_next_source_is_used(self):
         # Reject a body over the download limit rather than writing it to disk.
@@ -1184,11 +1179,9 @@ class GithubOutputTests(unittest.TestCase):
             self.assertFalse(target.exists())
 
 
-class CliTests(unittest.TestCase):
+class CliTests(TempDirTestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        super().setUp()
         self.database = self.root / "list.json"
         self.database.write_text(
             dumps(
@@ -2364,7 +2357,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("2 entries promoted", stdout)
 
 
-class UnpublishableJsonTests(unittest.TestCase):
+class UnpublishableJsonTests(TempDirTestCase):
     """Files this tool must refuse rather than rewrite into something broken.
 
     Python's json accepts NaN/Infinity (not JSON) and silently keeps the last
@@ -2375,9 +2368,7 @@ class UnpublishableJsonTests(unittest.TestCase):
     UPSTREAM = '{"players":[{"steamid":"[U:1:100]","attributes":["cheater"]}]}'
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        super().setUp()
         self.database = dumps({"players": [player("[U:1:100]", ["suspicious"])]})
 
     def write(self, name, body):
@@ -2460,13 +2451,11 @@ class UnpublishableJsonTests(unittest.TestCase):
         self.assertIn("duplicate key", message)
 
 
-class LifecycleTests(unittest.TestCase):
+class LifecycleTests(TempDirTestCase):
     """Run -> merge -> upstream moves -> run -> idle, plus closed-PR re-proposal."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        super().setUp()
         (self.root / "snapshot").mkdir()
         self.db = self.root / "db.json"
         self.bak = self.root / "snapshot" / "snap.json"
