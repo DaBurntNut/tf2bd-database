@@ -1213,6 +1213,19 @@
 		},
 		{
 			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "HAMBURBER",
+				"time": 1796059572
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"someone kill nigger soldier above\""
+			],
+			"steamid": "[U:1:380724375]"
+		},
+		{
+			"attributes": [
 				"cheater"
 			],
 			"last_seen": {
@@ -3616,6 +3629,16 @@
 		},
 		{
 			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "PrinceLoveTakis",
+				"time": 1796063373
+			},
+			"steamid": "[U:1:1043889337]"
+		},
+		{
+			"attributes": [
 				"racist"
 			],
 			"last_seen": {
@@ -3965,6 +3988,19 @@
 				"time": 1794423033
 			},
 			"steamid": "[U:1:1099179829]"
+		},
+		{
+			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "aulia",
+				"time": 1796063011
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"nigga we get it\""
+			],
+			"steamid": "[U:1:1099603774]"
 		},
 		{
 			"attributes": [
@@ -4612,6 +4648,19 @@
 				"time": 1778177545
 			},
 			"steamid": "[U:1:1255592803]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "Hatsune Niko",
+				"time": 1796062454
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:1260203269]"
 		},
 		{
 			"attributes": [
