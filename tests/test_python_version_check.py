@@ -28,6 +28,7 @@ from unittest import mock
 import _support  # noqa: F401  (puts scripts/ on sys.path and isolates GITHUB_OUTPUT)
 
 import python_version_check as checker
+import report
 from sources import SyncError
 
 MANIFEST_URL = checker.MANIFEST_URL
@@ -208,7 +209,7 @@ class BadInputTests(unittest.TestCase):
 
     def test_unreadable_json_names_the_source(self):
         with self.assertRaises(SyncError) as caught:
-            checker.gather(WORKFLOW, PINS, lambda url: b"<html>not json</html>")
+            checker.gather(WORKFLOW, PINS, lambda _url: b"<html>not json</html>")
         self.assertIn("readable JSON", str(caught.exception))
 
     def test_a_parser_recursion_error_is_an_error_and_not_a_traceback(self):
@@ -339,20 +340,20 @@ class BadInputTests(unittest.TestCase):
 
     def test_an_envelope_the_check_cannot_open_is_an_error(self):
         with self.assertRaises(SyncError) as caught:
-            checker.fetch_manifest(lambda url: b'{"encoding": "none"}')
+            checker.fetch_manifest(lambda _url: b'{"encoding": "none"}')
         self.assertIn("cannot read", str(caught.exception))
 
     def test_a_github_error_object_is_reported_with_its_message(self):
         """A 404 body is an object too; saying "envelope" would send the reader
         looking for a decoding problem that is not there."""
         with self.assertRaises(SyncError) as caught:
-            checker.fetch_manifest(lambda url: b'{"message": "Not Found"}')
+            checker.fetch_manifest(lambda _url: b'{"message": "Not Found"}')
         self.assertIn("Not Found", str(caught.exception))
 
     def test_a_base64_envelope_is_unwrapped(self):
         payload = base64.b64encode(manifest("3.14.10")).decode()
         body = json.dumps({"encoding": "base64", "content": payload}).encode()
-        self.assertEqual(checker.newest_releases(checker.fetch_manifest(lambda url: body)), {"3.14": "3.14.10"})
+        self.assertEqual(checker.newest_releases(checker.fetch_manifest(lambda _url: body)), {"3.14": "3.14.10"})
 
 
 class WorkflowEditTests(unittest.TestCase):
@@ -880,8 +881,6 @@ class RealRepositoryTests(unittest.TestCase):
 
     def test_the_masked_line_matches_what_the_report_actually_writes(self):
         """If report.py restyles its timestamp, this fails here, not in CI at 06:00."""
-        import report
-
         source = Path(report.__file__).read_text(encoding="utf-8")
         self.assertIn("f\"- Run at: {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}\"", source)
 

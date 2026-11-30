@@ -19,6 +19,7 @@ from _support import (
 )
 
 import policy
+import python_version_check as checker
 import sync_vorobey_hackerpolice as sync_module
 from playerlist import (
     dumps,
@@ -63,13 +64,13 @@ class WorkflowContractTests(unittest.TestCase):
         """Split the jobs: mapping into one string per job."""
         _, _, body = self.workflow.partition("\njobs:\n")
         self.assertTrue(body, "the workflow must declare jobs")
-        parts = re.split(r"^  ([a-z][a-z-]*):$", body, flags=re.M)
+        parts = re.split(r"^  ([a-z][a-z-]*):$", body, flags=re.MULTILINE)
         return {parts[index]: parts[index + 1] for index in range(1, len(parts) - 1, 2)}
 
     def python_version(self) -> str:
         """The single Python version the workflow pins, read from its one home."""
         header, _, _ = self.workflow.partition("\njobs:\n")
-        match = re.search(r'^  PYTHON_VERSION: "([^"]+)"$', header, flags=re.M)
+        match = re.search(r'^  PYTHON_VERSION: "([^"]+)"$', header, flags=re.MULTILINE)
         self.assertIsNotNone(match, "the workflow must declare PYTHON_VERSION above jobs:")
         return match[1]
 
@@ -328,7 +329,7 @@ class WorkflowContractTests(unittest.TestCase):
         to it the moment that became true.
         """
         block = self.workflow.split("  pull_request:\n", 1)[1].split("\npermissions:", 1)[0]
-        patterns = re.findall(r'^\s+- "([^"]+)"', block, re.M)
+        patterns = re.findall(r'^\s+- "([^"]+)"', block, re.MULTILINE)
         self.assertTrue(patterns, "the pull_request trigger has no paths at all")
 
         def covered(name: str) -> bool:
@@ -358,7 +359,7 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_the_paths_it_names_exist(self):
         for key in ("DATABASE", "SNAPSHOT"):
-            match = re.search(rf"^\s*{key}:\s*(\S+)$", self.workflow, re.M)
+            match = re.search(rf"^\s*{key}:\s*(\S+)$", self.workflow, re.MULTILINE)
             self.assertIsNotNone(match, f"{key} is not defined")
             self.assertTrue((self.root / match.group(1)).is_file(), match.group(1))
 
@@ -788,7 +789,7 @@ class RepositoryDataTests(unittest.TestCase):
         )
         lease_script = "\n".join(line.strip() for line in fallback_lines[lease_start : lease_end + 1])
         fetch = next(line for line in lease_script.splitlines() if line.startswith("if git fetch --quiet origin"))
-        branch_match = re.search(r"^\s*BOT_BRANCH:\s*(\S+)", workflow, re.M)
+        branch_match = re.search(r"^\s*BOT_BRANCH:\s*(\S+)", workflow, re.MULTILINE)
         self.assertIsNotNone(branch_match)
         branch = branch_match.group(1)
         self.assertIn("+refs/heads/$BOT_BRANCH:refs/remotes/origin/$BOT_BRANCH", fetch)
@@ -955,8 +956,6 @@ class RepositoryDataTests(unittest.TestCase):
         fail obscurely, before the checker could report the real problem.
         Same input, same verdict, whichever parser sees it first.
         """
-        import python_version_check as checker
-
         two = 'on:\n  schedule: []\n\nenv:\n  PYTHON_VERSION: "3.14"\n  PYTHON_VERSION: "3.15"\n\njobs: {}\n'
         with self.assertRaises(sync_module.SyncError):
             checker.current_series(two)

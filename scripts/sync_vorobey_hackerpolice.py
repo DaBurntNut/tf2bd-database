@@ -205,8 +205,7 @@ def _write_failure_summary(message: str, details: Sequence[str] = ()) -> None:
     if details:
         lines.append(">")
         # Bounded: a broken file can produce one of these per entry.
-        for detail in list(details)[:MAX_SUMMARY_DETAILS]:
-            lines.append(f"> - {_one_line_message(detail)}")
+        lines.extend(f"> - {_one_line_message(detail)}" for detail in list(details)[:MAX_SUMMARY_DETAILS])
         hidden = len(details) - MAX_SUMMARY_DETAILS
         if hidden > 0:
             lines.append(f"> - ...and {hidden:,} more")

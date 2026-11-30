@@ -35,7 +35,19 @@ line-length = 120
 target-version = "py314"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RET", "PIE", "RUF"]
+select = [
+    "E", "F", "W", "I", "UP", "B", "C4", "SIM", "RET", "PIE", "RUF",
+    # Added after nine hand sweeps for dead and duplicated code found the same
+    # handful of shapes over and over. Each of these was clean at the moment it
+    # was switched on, so none of them is a backlog -- they are here to stop the
+    # same findings coming back, because a check that runs on every commit beats
+    # one that depends on somebody deciding to go looking again.
+    "ERA",     # commented-out code left behind
+    "ARG",     # parameters and lambda arguments nothing reads
+    "PERF",    # loops that rebuild what one call already does
+    "FURB",    # two spellings of one thing, e.g. re.M beside re.MULTILINE
+    "PLC0415", # imports buried in a function instead of at the top
+]
 ignore = [
     # Lookalike characters inside STRINGS. Every current hit is a deliberate
     # hostile fixture -- a long s for f, a Kelvin sign for K, Arabic letters
