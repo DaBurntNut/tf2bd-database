@@ -203,7 +203,7 @@ months is exactly the case where it would bite, and the symptom looks like a
 broken bot rather than a paused one.
 
 So if the syncs have gone missing, check **Actions** before reading any code:
-a workflow switched off this way is greyed out there, and one click re-enables
+a workflow switched off this way is grayed out there, and one click re-enables
 it (`gh workflow enable "Sync Vorobey hackerpolice"` does the same). Filtering
 the run list by the `schedule` event shows when the last automatic run was.
 

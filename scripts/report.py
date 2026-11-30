@@ -692,7 +692,8 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     named exactly once, up front::
 
         In the Garou3299 database: attributes are changed for these SteamIDs:
-        ...; entry is removed for this SteamID: ...; nothing else is modified.
+        ...; entry is removed for this SteamID: ...; proof is removed for this
+        SteamID: ...; nothing else is modified.
 
     The label rather than the file name, because the table headlines use it too
     and the exact path is already named in the header bullet -- repeating a
@@ -710,6 +711,10 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     removed_steamids = _sorted_steamids(
         [change.steamid for change in changes if (change.kind == "demote") and not change.after]
     )
+    # Demoting cheater+racist also deletes every proof line that is not an
+    # automatic racist record. Those lines are hand-written, so saying only
+    # that an attribute changed would understate what the merge throws away.
+    proof_steamids = _sorted_steamids([change.steamid for change in changes if change.proof_removed])
 
     def clause(head: str, target: str, steamids: list[str]) -> str:
         if database is None:
@@ -733,6 +738,9 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
         if database is None:
             head += " from the database"
         parts.append(clause(head, "this SteamID" if one else "these SteamIDs", removed_steamids))
+    if proof_steamids:
+        one = len(proof_steamids) == 1
+        parts.append(clause("proof is removed", "this SteamID" if one else "these SteamIDs", proof_steamids))
 
     if not parts:
         # Avoid an empty clause when there are no changes.

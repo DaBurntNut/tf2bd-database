@@ -787,7 +787,7 @@ class UnusableStdoutTests(unittest.TestCase):
     def test_the_parser_is_built_without_consulting_stdout(self):
         """Python 3.14 reads stdout inside ArgumentParser.__init__.
 
-        It colourizes help and error text, and decides whether to by calling
+        It colorizes help and error text, and decides whether to by calling
         ``os.isatty(sys.stdout.fileno())``. A stdout that cannot answer raises
         there -- in ``build_parser()``, upstream of the suppressed ``print``
         that is supposed to make a dead stdout survivable, and upstream of
@@ -802,7 +802,7 @@ class UnusableStdoutTests(unittest.TestCase):
         body = source[source.index("\ndef main(") :]
         guard = body.index("_force_plain_output()")
         parser = body.index("build_parser()")
-        self.assertLess(guard, parser, "the colour guard must run before the parser is built")
+        self.assertLess(guard, parser, "the color guard must run before the parser is built")
 
     def test_a_closed_stdout_still_lets_the_database_and_report_be_written(self):
         stdout = io.StringIO()

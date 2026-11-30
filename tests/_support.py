@@ -27,7 +27,7 @@ from sync_vorobey_hackerpolice import main
 
 
 class TempDirTestCase(unittest.TestCase):
-    """A TestCase with ``self.root``: an empty directory, removed afterwards.
+    """A TestCase with ``self.root``: an empty directory, removed afterward.
 
     Six classes opened setUp with the same three lines. The cleanup is
     registered with addCleanup rather than tearDown so that a subclass

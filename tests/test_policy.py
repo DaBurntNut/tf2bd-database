@@ -508,6 +508,35 @@ class DemoteTests(unittest.TestCase):
         database, _ = self.demote([player("[U:1:200]", ["cheater", "racist"], proof=[kept, "Silent Aim & ESP"])])
         self.assertEqual(database["players"][0]["proof"], [kept])
 
+    def test_the_change_counts_the_hand_written_proof_it_deleted(self):
+        """The bot never writes a proof line, so every line this drops is a
+        person's. The report has to be able to say so: a summary that mentions
+        only the attribute understates what merging the pull request throws
+        away."""
+        auto = "[auto] automatically marked: Racist | reason: slur"
+        database, changes = self.demote(
+            [player("[U:1:200]", ["cheater", "racist"], proof=[auto, "https://youtu.be/clip", "Silent Aim & ESP"])]
+        )
+        self.assertEqual(database["players"][0]["proof"], [auto])
+        self.assertEqual(changes[0].proof_removed, 2)
+
+    def test_nothing_is_counted_when_every_proof_line_survives(self):
+        auto = "[auto] automatically marked: Racist | reason: slur"
+        _, changes = self.demote([player("[U:1:200]", ["cheater", "racist"], proof=[auto])])
+        self.assertEqual(changes[0].proof_removed, 0)
+
+    def test_a_malformed_proof_counts_as_one_deletion(self):
+        """``_filter_racist_proofs`` discards a non-list proof whole; the count
+        must not go negative or claim nothing happened."""
+        _, changes = self.demote([player("[U:1:200]", ["cheater", "racist"], proof="Silent Aim & ESP")])
+        self.assertEqual(changes[0].proof_removed, 1)
+
+    def test_dropping_the_whole_entry_reports_no_separate_proof_deletion(self):
+        """A deleted entry takes its proof with it; saying the proof was also
+        removed would double-count the same loss."""
+        _, changes = self.demote([player("[U:1:200]", ["cheater"], proof=["https://youtu.be/clip"])])
+        self.assertEqual(changes[0].proof_removed, 0)
+
     def test_the_reason_itself_is_never_inspected(self):
         """Owner's rule is a starts-with rule: what follows is chat text.
 

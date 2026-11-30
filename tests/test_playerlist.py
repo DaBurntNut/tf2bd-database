@@ -510,7 +510,7 @@ class DisplayPathTests(unittest.TestCase):
 
         Python already classes both as non-printable (categories Zl and Zp),
         which is what ``display_raw`` tests, so neither needs naming on its
-        own. This pins the behaviour, not the mechanism.
+        own. This pins the behavior, not the mechanism.
         """
         self.assertFalse("\u2028".isprintable())
         self.assertFalse("\u2029".isprintable())
@@ -636,7 +636,7 @@ class DisplayPathTests(unittest.TestCase):
         """The preview holds the whole password but not the ``@`` ending it.
 
         One character shorter and the terminator is inside the window, so the
-        ordinary redactor recognises a URL and strips it. Exactly at the edge
+        ordinary redactor recognizes a URL and strips it. Exactly at the edge
         there is no ``@`` to find, nothing in the preview looks like a URL,
         and this check is the only thing between the password and the report.
         """
@@ -902,7 +902,7 @@ class ValidateTests(unittest.TestCase):
         """The "too large" guard must fire for pathological ints ONLY.
 
         The schema lets ``steamid`` be a bare integer, so a broken one is a
-        plain number a maintainer has to recognise. Lower the guard's
+        plain number a maintainer has to recognize. Lower the guard's
         threshold and every message here degrades to the placeholder --
         telling the maintainer a number was wrong but not which one, which is
         the whole value of the message. Only the huge-integer test above
@@ -1046,7 +1046,7 @@ class ValidateTests(unittest.TestCase):
 
     def test_unknown_attribute_is_only_a_warning(self):
         # Any string that is not one of KNOWN_ATTRIBUTES will do; it is spelled
-        # out here so nobody mistakes it for a tag this project recognises.
+        # out here so nobody mistakes it for a tag this project recognizes.
         result = validate({"players": [{"steamid": "[U:1:1]", "attributes": ["not-a-real-attribute"]}]})
         self.assertEqual(result.errors, [])
         self.assertEqual(len(result.warnings), 1)

@@ -50,7 +50,7 @@ from playerlist import (
 
 SOURCE_REPO_URL = "https://github.com/Nocrex/Tom/blob/main/playerlist.vorobey-hackerpolice.json"
 
-# Enough unreadable values to recognise a pattern, not a second copy of a
+# Enough unreadable values to recognize a pattern, not a second copy of a
 # broken file. The count beside them is always the true total.
 MAX_SKIPPED_EXAMPLES = 5
 # Longer than any real SteamID; past it the escaped preview is the honest form.

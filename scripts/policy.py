@@ -15,7 +15,7 @@ The six rules this bot is held to, in plain words:
    list keeps ``racist``, loses ``cheater``, and loses every proof line that
    is not an ``[auto] ... Racist`` record (see :func:`is_racist_proof`).
 5. ``snapshot/playerlist.vorobey-hackerpolice.json`` stays an exact 1-to-1
-   copy of upstream -- the raw bytes, never re-serialised. (Written by
+   copy of upstream -- the raw bytes, never re-serialized. (Written by
    ``write_snapshot`` in ``sync_vorobey_hackerpolice.py``.)
 6. The pull request names every SteamID that disappeared upstream, including
    ones this database never carried. (``render_removed_table`` in
@@ -152,6 +152,7 @@ class Change:
     evidence: tuple[str, ...] = ()
     kind: str = "promote"
     evidence_omitted: int = 0
+    proof_removed: int = 0
 
 
 def _evidence_links(entry: dict[str, Any]) -> tuple[tuple[str, ...], int]:
@@ -287,8 +288,14 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
     player["attributes"] = list(after)
 
     # Keep trusted racist records and omit the proof key if none remain.
+    # Count what goes: the bot never writes a proof line, so everything this
+    # discards was written by a person, and the report must not claim that
+    # nothing besides the attribute changed.
+    proof_removed = 0
     if "proof" in player:
-        kept_proofs = _filter_racist_proofs(player.get("proof"))
+        before_proofs = player.get("proof")
+        kept_proofs = _filter_racist_proofs(before_proofs)
+        proof_removed = (len(before_proofs) if isinstance(before_proofs, list) else 1) - len(kept_proofs)
         if kept_proofs:
             player["proof"] = kept_proofs
         else:
@@ -300,6 +307,7 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
         before=before,
         after=after,
         kind="demote",
+        proof_removed=proof_removed,
     )
 
 

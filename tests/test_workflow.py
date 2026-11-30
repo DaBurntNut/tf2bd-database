@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 from _support import (
     player,
@@ -262,7 +263,7 @@ class WorkflowContractTests(unittest.TestCase):
 
     @staticmethod
     def _enclosing_step(lines: list[str], index: int) -> tuple[str, str | None]:
-        """Name and id of the step containing ``lines[index]``, scanning upwards."""
+        """Name and id of the step containing ``lines[index]``, scanning upward."""
         name, identifier = "(unnamed)", None
         for cursor in range(index, -1, -1):
             stripped = lines[cursor].strip()
@@ -594,6 +595,68 @@ class RepositoryDataTests(unittest.TestCase):
         ]
         self.assertGreater(len(auto), 100, "the fixture this guards has disappeared")
         self.assertEqual([line for line in auto if not is_racist_proof(line)], [])
+
+    #: British spellings this project writes the US way, mapped to the US form.
+    #: Checked against every text file the repository ships, so a stray one in
+    #: a docstring cannot drift back in unnoticed.
+    BRITISH_SPELLINGS: ClassVar[dict[str, str]] = {
+        "afterwards": "afterward",
+        "backwards": "backward",
+        "behaviour": "behavior",
+        "cancelled": "canceled",
+        "colour": "color",
+        "colourizes": "colorizes",
+        "defence": "defense",
+        "greyed": "grayed",
+        "honouring": "honoring",
+        "honours": "honors",
+        "initialise": "initialize",
+        "licence": "license",
+        "normalise": "normalize",
+        "organise": "organize",
+        "recognise": "recognize",
+        "recognised": "recognized",
+        "recognises": "recognizes",
+        "serialised": "serialized",
+        "summarise": "summarize",
+        "towards": "toward",
+        "upwards": "upward",
+        "whilst": "while",
+    }
+
+    def test_the_project_is_written_in_us_english(self):
+        """Every shipped text file uses US spellings.
+
+        The owner asked for US English. Prose rots silently, so this walks the
+        real files rather than trusting a note: comments and docstrings count,
+        because they are what a contributor copies the next sentence from.
+        """
+        suffixes = {".py", ".md", ".toml", ".yml", ".yaml"}
+        paths = [
+            path
+            for path in self.ROOT.rglob("*")
+            if path.is_file()
+            and path.suffix in suffixes
+            and ".git" not in path.parts
+            and "__pycache__" not in path.parts
+        ]
+        self.assertGreater(len(paths), 10, "the files this guards have disappeared")
+
+        # The table above spells every British word once, by necessity. Skip
+        # exactly those source lines so the guard cannot flag its own keys.
+        own_entries = {f'"{british}": "{american}",' for british, american in self.BRITISH_SPELLINGS.items()}
+
+        offenders = []
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            for number, line in enumerate(text.splitlines(), 1):
+                if line.strip() in own_entries:
+                    continue
+                for word in re.findall(r"[A-Za-z]+", line):
+                    american = self.BRITISH_SPELLINGS.get(word.casefold())
+                    if american is not None:
+                        offenders.append(f"{path.relative_to(self.ROOT)}:{number}: {word} -> {american}")
+        self.assertEqual(offenders, [], "British spellings found; this project writes US English")
 
     def test_shipped_database_is_valid_and_canonically_formatted(self):
         database, original = load(self.ROOT / "playerlist.garou3299.json")

@@ -1803,6 +1803,31 @@ class ClosingMessageTests(unittest.TestCase):
             "Attribute is changed for this SteamID: [U:1:200]; nothing else is modified.",
         )
 
+    def test_closing_sentence_admits_the_proof_it_deleted(self):
+        """Demoting cheater+racist also deletes every hand-written proof line.
+        Claiming "nothing else is modified" while quietly dropping a person's
+        evidence is the one sentence a reviewer trusts most."""
+        change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", proof_removed=2)
+        self.assertEqual(
+            render_closing([change], database="Garou3299"),
+            "In the Garou3299 database: attribute is changed for this SteamID: [U:1:300]; "
+            "proof is removed for this SteamID: [U:1:300]; nothing else is modified.",
+        )
+
+    def test_closing_sentence_is_silent_when_no_proof_was_deleted(self):
+        change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote")
+        self.assertNotIn("proof is removed", render_closing([change], database="Garou3299"))
+
+    def test_several_deleted_proofs_are_listed_together(self):
+        changes = [
+            Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", proof_removed=1),
+            Change("[U:1:400]", "c", ("cheater", "racist"), ("racist",), kind="demote", proof_removed=5),
+        ]
+        self.assertIn(
+            "proof is removed for these SteamIDs: [U:1:300], [U:1:400]",
+            render_closing(changes, database="Garou3299"),
+        )
+
     def test_database_label_scopes_the_sentence(self):
         promote_change = Change("[U:1:400]", "a", ("suspicious",), ("cheater",), kind="promote")
         demote_change = Change("[U:1:300]", "b", ("cheater",), (), kind="demote")
@@ -2546,7 +2571,7 @@ class RenderMemoTests(unittest.TestCase):
     def test_a_render_that_does_not_finish_leaves_no_proof_text_either(self):
         """The memo must be emptied on the way out, however the render ends.
 
-        Clearing it on the last line only honours the promise when nothing goes
+        Clearing it on the last line only honors the promise when nothing goes
         wrong, and "nothing went wrong" is the case that does not need the
         promise. Ctrl-C between the two renders -- the sync handles an interrupt
         and exits 130 -- used to leave every proof link of a half-built report

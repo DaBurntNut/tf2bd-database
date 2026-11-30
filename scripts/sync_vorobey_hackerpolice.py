@@ -792,9 +792,9 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _force_plain_output() -> None:
-    """Keep the interpreter from inspecting stdout to decide about colour.
+    """Keep the interpreter from inspecting stdout to decide about color.
 
-    Python 3.14 colourizes argparse's help and error text, and it works out
+    Python 3.14 colorizes argparse's help and error text, and it works out
     whether to by calling ``os.isatty(sys.stdout.fileno())`` -- from inside
     ``ArgumentParser.__init__``. On a stdout that cannot answer, that raises
     while the first exception is still being handled, and the run dies in

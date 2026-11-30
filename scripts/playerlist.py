@@ -278,8 +278,8 @@ def _is_secret_field_name(name: str) -> bool:
 def _names_a_secret_before(value: str, separator: int) -> bool:
     """True when the field name ending at ``separator`` is a credential name.
 
-    Reads backwards over any blanks, one optional quote, then the run of
-    characters a field name may use, so ``"api_key" : x`` is recognised as
+    Reads backward over any blanks, one optional quote, then the run of
+    characters a field name may use, so ``"api_key" : x`` is recognized as
     readily as ``api_key=x``.
     """
     key_end = separator
@@ -302,7 +302,7 @@ def _unquoted_value_end(value: str, start: int) -> int:
 
 
 def _quoted_value_end(value: str, start: int, quote: str) -> int:
-    """Index just past a quoted value, honouring backslash escapes."""
+    """Index just past a quoted value, honoring backslash escapes."""
     end = start + 1
     escaped = False
     while end < len(value):
@@ -374,7 +374,7 @@ def _redact_diagnostic_secret_pairs(value: str) -> str:
 def _redact_encoded_query_pairs(value: str) -> str:
     """Redact the value of a query pair whose NAME only looks sensitive when decoded.
 
-    ``_redact_diagnostic_secret_pairs`` finds a name by reading backwards over
+    ``_redact_diagnostic_secret_pairs`` finds a name by reading backward over
     plain field characters, so ``?to%0Aken=SECRET`` does not look like a pair
     at all. This pass decodes each name and follows its ``=`` to the value.
     """
@@ -507,7 +507,7 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
 def _shown(value: Any) -> str:
     """A bounded, quoted preview so one bad entry cannot flood the log or RAM.
 
-    Strings are sliced before ``repr``: clipping its result afterwards still
+    Strings are sliced before ``repr``: clipping its result afterward still
     allocated an escaped copy of an attacker-supplied 64 MiB value. JSON
     arrays/objects are summarized by shape rather than fully rendered for the
     same reason. ``repr`` rather than ``str`` keeps short scalar values safe: a
@@ -1079,7 +1079,7 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
     a partial database -- every fixture in the suite is one -- and the schema's
     required "$schema" is something a human deletes rather than a bot drops,
     which the editor reports plainly the moment the file loads. An extra key is
-    the one that is easy to add and invisible afterwards.
+    the one that is easy to add and invisible afterward.
     """
     unexpected_top = sorted(set(database) - SCHEMA_TOP_LEVEL_KEYS)
     if unexpected_top:
