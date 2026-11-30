@@ -49,30 +49,35 @@ from sync_vorobey_hackerpolice import DEFAULT_SNAPSHOT, build_parser, main
 
 
 class WriteSnapshotTests(unittest.TestCase):
-    """write_snapshot()'s return value becomes the workflow's step output."""
+    """What reaches disk, which is the only thing this function decides.
+
+    It used to return "did it change" and these tests asserted on that bool.
+    Nothing in the bot ever read it: the report, the log line and the
+    workflow's step output all come from the caller's own comparison, which
+    this function now takes as an argument instead of forming a second
+    opinion. So the contract worth testing is the file itself.
+    """
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.path = Path(self.tmp.name) / "snapshot.json"
 
-    def test_returns_true_and_writes_when_the_bytes_differ(self):
-        changed = sync_module.write_snapshot(self.path, b"new\n", b"old\n", dry_run=False)
-        self.assertTrue(changed)
+    def test_the_bytes_land_verbatim_when_the_caller_says_they_changed(self):
+        sync_module.write_snapshot(self.path, b"new\n", changed=True, dry_run=False)
         self.assertEqual(self.path.read_bytes(), b"new\n")
 
-    def test_returns_false_and_leaves_the_file_alone_when_identical(self):
-        changed = sync_module.write_snapshot(self.path, b"same\n", b"same\n", dry_run=False)
-        self.assertFalse(changed)
+    def test_nothing_is_written_when_the_caller_says_nothing_changed(self):
+        sync_module.write_snapshot(self.path, b"same\n", changed=False, dry_run=False)
         self.assertFalse(self.path.exists())  # No file is written when the snapshot already matches.
 
-    def test_dry_run_reports_the_change_without_writing(self):
-        changed = sync_module.write_snapshot(self.path, b"new\n", b"old\n", dry_run=True)
-        self.assertTrue(changed)
+    def test_a_dry_run_writes_nothing_even_though_it_changed(self):
+        sync_module.write_snapshot(self.path, b"new\n", changed=True, dry_run=True)
         self.assertFalse(self.path.exists())
 
-    def test_a_first_snapshot_counts_as_a_change(self):
-        self.assertTrue(sync_module.write_snapshot(self.path, b"first\n", None, dry_run=False))
+    def test_an_existing_snapshot_is_replaced_not_appended_to(self):
+        self.path.write_bytes(b"old\n")
+        sync_module.write_snapshot(self.path, b"first\n", changed=True, dry_run=False)
         self.assertEqual(self.path.read_bytes(), b"first\n")
 
 
@@ -370,7 +375,7 @@ class UntouchedPathTests(unittest.TestCase):
         link = self.root / "loop.json"
         link.symlink_to(link)
         with self.assertRaises(SyncError) as caught:
-            sync_module.write_snapshot(link, b"new\n", None, dry_run=False)
+            sync_module.write_snapshot(link, b"new\n", changed=True, dry_run=False)
         self.assertIn("too many levels of symbolic links", str(caught.exception).lower())
         self.assertTrue(link.is_symlink())
 
@@ -388,7 +393,7 @@ class UntouchedPathTests(unittest.TestCase):
             mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop from 'loop.json'")),
             self.assertRaises(SyncError) as caught,
         ):
-            sync_module.write_snapshot(link, b"new\n", None, dry_run=False)
+            sync_module.write_snapshot(link, b"new\n", changed=True, dry_run=False)
         self.assertIn("too many levels of symbolic links", str(caught.exception).lower())
         self.assertIn("loop.json", str(caught.exception))
         self.assertTrue(link.is_symlink())
@@ -411,7 +416,7 @@ class UntouchedPathTests(unittest.TestCase):
             mock.patch.object(Path, "replace", side_effect=OSError("disk full")),
             self.assertRaises(SyncError) as caught,
         ):
-            sync_module.write_database(target, dumps({"players": []}), "different", dry_run=False)
+            sync_module.write_database(target, dumps({"players": []}), modified=True, dry_run=False)
         message = str(caught.exception)
         self.assertIn(str(target), message)
         self.assertIn("disk full", message)
@@ -423,7 +428,7 @@ class UntouchedPathTests(unittest.TestCase):
             mock.patch.object(Path, "replace", side_effect=OSError("disk full")),
             self.assertRaises(SyncError) as caught,
         ):
-            sync_module.write_snapshot(target, b"new\n", b"old\n", dry_run=False)
+            sync_module.write_snapshot(target, b"new\n", changed=True, dry_run=False)
         message = str(caught.exception)
         self.assertIn(str(target), message)
         self.assertIn("disk full", message)
@@ -1217,6 +1222,35 @@ class CliTests(unittest.TestCase):
         snapshot_file = self.root / "snapshot.json"
         snapshot_file.write_text(dumps({"$schema": "x", "file_info": {}, "players": list(entries)}), encoding="utf-8")
         return snapshot_file
+
+    def test_a_run_with_nothing_to_do_does_not_rewrite_either_file(self):
+        """Identical bytes are not the same thing as an untouched file.
+
+        Every existing check compares contents, which a pointless rewrite
+        passes: the bot would replace both files with byte-for-byte copies of
+        themselves and no assertion would notice. The atomic write swaps a
+        temporary file into place, so a rewrite always lands on a new inode
+        and a new mtime -- that is what makes "did not touch it" checkable.
+
+        It matters beyond tidiness. Nothing here is the common case: the list
+        changes on perhaps one run in three, and the other two should leave
+        the worktree alone rather than churn two files, one of them a
+        megabyte of snapshot, on every scheduled run.
+        """
+        snapshot = self.root / "snapshot.json"
+        first, _, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
+        self.assertEqual(first, 0)
+        self.assertTrue(snapshot.exists())
+
+        def fingerprint(path):
+            info = path.stat()
+            return (info.st_ino, info.st_mtime_ns, info.st_size)
+
+        before = {path: fingerprint(path) for path in (self.database, snapshot)}
+        second, _, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
+        self.assertEqual(second, 0)
+        for path, expected in before.items():
+            self.assertEqual(fingerprint(path), expected, f"{path.name} was rewritten with no change to make")
 
     def test_an_unusable_step_output_file_changes_nothing(self):
         """A directory output path must fail before any report or data write."""

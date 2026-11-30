@@ -367,37 +367,36 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def write_database(path: Path, rendered: str, original: str, *, dry_run: bool) -> bool:
-    """Write the serialized playerlist if it changed; returns whether it changed.
+def write_database(path: Path, rendered: str, *, modified: bool, dry_run: bool) -> None:
+    """Write the serialized playerlist, if the caller decided it changed.
 
     ``rendered`` is the text the caller already produced to decide what
     changed, so the database is never serialized twice and what was compared
-    is exactly what is written.
+    is exactly what is written. The comparison itself stays with the caller:
+    the report, the log line and the workflow's step output all read its
+    answer, and a second copy here could disagree with all three.
     """
-    modified = rendered != original
     if modified and not dry_run:
         try:
             _atomic_write_bytes(path, rendered.encode("utf-8"))
         except (OSError, ValueError) as exc:
             # Name the requested output path, not the temp file; ValueError also covers unencodable paths.
             raise SyncError(write_error_message(display_path(path), error_reason(exc))) from exc
-    return modified
 
 
-def write_snapshot(path: Path, raw: bytes, original: bytes | None, *, dry_run: bool) -> bool:
-    """Overwrite the snapshot with the source's RAW bytes; returns whether it changed.
+def write_snapshot(path: Path, raw: bytes, *, changed: bool, dry_run: bool) -> None:
+    """Overwrite the snapshot with the source's RAW bytes, if it changed.
 
     The bytes are written verbatim -- never decoded, parsed or
     re-serialized -- so after an update the snapshot is an exact replica of
-    the original upstream file, byte for byte.
+    the original upstream file, byte for byte. As above, whether it changed
+    is the caller's answer, not a second opinion formed here.
     """
-    changed = raw != original
     if changed and not dry_run:
         try:
             _atomic_write_bytes(path, raw)
         except (OSError, ValueError) as exc:
             raise SyncError(write_error_message(display_path(path), error_reason(exc))) from exc
-    return changed
 
 
 def _log_outcome(changes: list[Change], path: Path, *, modified: bool, dry_run: bool) -> None:
@@ -783,10 +782,10 @@ def run(args: argparse.Namespace) -> int:
 
     # Write the database before advancing the snapshot; skipped demotions remain candidates.
     # Safe snapshot-only changes still refresh the baseline.
-    write_database(database_path, rendered, original, dry_run=args.dry_run)
+    write_database(database_path, rendered, modified=modified, dry_run=args.dry_run)
     _log_outcome(changes, database_path, modified=modified, dry_run=args.dry_run)
     if update_snapshot:
-        write_snapshot(snapshot_path, source_bytes, previous_bytes, dry_run=args.dry_run)
+        write_snapshot(snapshot_path, source_bytes, changed=snapshot_changed, dry_run=args.dry_run)
         if snapshot_changed:
             LOGGER.info("%s snapshot %s.", "Would update" if args.dry_run else "Updated", display_path(snapshot_path))
 
