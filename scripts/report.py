@@ -696,8 +696,9 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     named exactly once, up front::
 
         In the Garou3299 database: attributes are changed for these SteamIDs:
-        ...; entry is removed for this SteamID: ...; proofs are removed for
-        the following SteamIDs: ...; nothing else is modified.
+        ...; cheater is removed for this SteamID: ...; cheater and proofs are
+        removed for this SteamID: ...; entry is removed for this SteamID: ...;
+        nothing else is modified.
 
     The label rather than the file name, because the table headlines use it too
     and the exact path is already named in the header bullet -- repeating a
@@ -709,49 +710,45 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     modified."
     """
     # Use the same numeric SteamID order as the tables above.
-    changed_steamids = _sorted_steamids(
-        [change.steamid for change in changes if (change.kind == "promote") or change.after]
+    # One clause per OUTCOME, so a SteamID is named exactly once. A player is
+    # either promoted or demoted in a run, never both, and a demotion either
+    # keeps its proof or does not -- listing an ID under a vague "attributes
+    # changed" heading and then again under "proof removed" said the same
+    # thing twice without saying which way the player had moved.
+    promoted = _sorted_steamids([change.steamid for change in changes if change.kind == "promote"])
+    demoted_keeping_proof = _sorted_steamids(
+        [change.steamid for change in changes if change.kind == "demote" and change.after and not change.removed_proofs]
+    )
+    demoted_losing_proof = _sorted_steamids(
+        [change.steamid for change in changes if change.kind == "demote" and change.after and change.removed_proofs]
     )
     removed_steamids = _sorted_steamids(
         [change.steamid for change in changes if (change.kind == "demote") and not change.after]
     )
-    # Demoting cheater+racist also deletes every proof line that is not an
-    # automatic racist record. Those lines are hand-written, so saying only
-    # that an attribute changed would understate what the merge throws away.
-    proof_steamids = _sorted_steamids([change.steamid for change in changes if change.removed_proofs])
     proof_count = sum(len(change.removed_proofs) for change in changes)
 
-    def clause(head: str, target: str, steamids: list[str]) -> str:
+    def clause(head: str, steamids: list[str]) -> str:
         if database is None:
             # Capitalize standalone clauses only.
             head = head[:1].upper() + head[1:]
+        target = plural(len(steamids), "this SteamID", "these SteamIDs")
         return f"{head} for {target}: " + _steamid_list(steamids)
 
     parts: list[str] = []
-    if changed_steamids:
-        one = len(changed_steamids) == 1
-        parts.append(
-            clause(
-                "attribute is changed" if one else "attributes are changed",
-                "this SteamID" if one else "these SteamIDs",
-                changed_steamids,
-            )
-        )
+    if promoted:
+        # A promotion never touches proof, so it needs no proof wording.
+        parts.append(clause(plural(len(promoted), "attribute is changed", "attributes are changed"), promoted))
+    if demoted_keeping_proof:
+        parts.append(clause("cheater is removed", demoted_keeping_proof))
+    if demoted_losing_proof:
+        # "cheater and proof(s)" is a compound subject, so the verb is "are"
+        # either way; only the noun follows the number of deleted lines.
+        parts.append(clause(f"cheater and {plural(proof_count, 'proof', 'proofs')} are removed", demoted_losing_proof))
     if removed_steamids:
-        one = len(removed_steamids) == 1
-        head = "entry is removed" if one else "entries are removed"
+        head = plural(len(removed_steamids), "entry is removed", "entries are removed")
         if database is None:
             head += " from the database"
-        parts.append(clause(head, "this SteamID" if one else "these SteamIDs", removed_steamids))
-    if proof_steamids:
-        # "the following" rather than "this/these": the clause points at a list,
-        # and the noun still agrees -- with the number of LINES for the verb and
-        # the number of SteamIDs for the label, which can legitimately differ
-        # (three lines off one player). The count itself is not repeated here;
-        # the table above names every deleted line.
-        head = f"{plural(proof_count, 'proof is', 'proofs are')} removed"
-        target = plural(len(proof_steamids), "the following SteamID", "the following SteamIDs")
-        parts.append(clause(head, target, proof_steamids))
+        parts.append(clause(head, removed_steamids))
 
     if not parts:
         # Avoid an empty clause when there are no changes.
