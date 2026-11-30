@@ -1875,16 +1875,24 @@ class ClosingMessageTests(unittest.TestCase):
         self.assertEqual(
             render_closing([change], database="Garou3299"),
             "In the Garou3299 database: attribute is changed for this SteamID: [U:1:300]; "
-            "2 proof lines are removed for this SteamID: [U:1:300]; nothing else is modified.",
+            "proofs are removed for the following SteamID: [U:1:300]; nothing else is modified.",
         )
 
     def test_one_deleted_proof_line_reads_as_singular(self):
+        """The noun follows the number of LINES, the label the number of
+        SteamIDs, and the two can legitimately disagree."""
         change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a",))
-        self.assertIn("1 proof line is removed for this SteamID: [U:1:300]", render_closing([change]))
+        self.assertIn("Proof is removed for the following SteamID: [U:1:300]", render_closing([change]))
+
+    def test_several_lines_off_one_player_stay_singular_on_the_steamid(self):
+        change = Change(
+            "[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a", "b", "c")
+        )
+        self.assertIn("Proofs are removed for the following SteamID: [U:1:300]", render_closing([change]))
 
     def test_closing_sentence_is_silent_when_no_proof_was_deleted(self):
         change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote")
-        self.assertNotIn("proof line", render_closing([change], database="Garou3299"))
+        self.assertNotIn("removed for the following", render_closing([change], database="Garou3299"))
 
     def test_several_deleted_proofs_are_listed_together(self):
         changes = [
@@ -1892,7 +1900,7 @@ class ClosingMessageTests(unittest.TestCase):
             Change("[U:1:400]", "c", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=tuple("bcdef")),
         ]
         self.assertIn(
-            "6 proof lines are removed for these SteamIDs: [U:1:300], [U:1:400]",
+            "proofs are removed for the following SteamIDs: [U:1:300], [U:1:400]",
             render_closing(changes, database="Garou3299"),
         )
 

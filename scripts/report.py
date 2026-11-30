@@ -696,8 +696,8 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     named exactly once, up front::
 
         In the Garou3299 database: attributes are changed for these SteamIDs:
-        ...; entry is removed for this SteamID: ...; proof is removed for this
-        SteamID: ...; nothing else is modified.
+        ...; entry is removed for this SteamID: ...; proofs are removed for
+        the following SteamIDs: ...; nothing else is modified.
 
     The label rather than the file name, because the table headlines use it too
     and the exact path is already named in the header bullet -- repeating a
@@ -744,9 +744,14 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
             head += " from the database"
         parts.append(clause(head, "this SteamID" if one else "these SteamIDs", removed_steamids))
     if proof_steamids:
-        one = len(proof_steamids) == 1
-        head = f"{_count(proof_count)} proof {plural(proof_count, 'line is', 'lines are')} removed"
-        parts.append(clause(head, "this SteamID" if one else "these SteamIDs", proof_steamids))
+        # "the following" rather than "this/these": the clause points at a list,
+        # and the noun still agrees -- with the number of LINES for the verb and
+        # the number of SteamIDs for the label, which can legitimately differ
+        # (three lines off one player). The count itself is not repeated here;
+        # the table above names every deleted line.
+        head = f"{plural(proof_count, 'proof is', 'proofs are')} removed"
+        target = plural(len(proof_steamids), "the following SteamID", "the following SteamIDs")
+        parts.append(clause(head, target, proof_steamids))
 
     if not parts:
         # Avoid an empty clause when there are no changes.
