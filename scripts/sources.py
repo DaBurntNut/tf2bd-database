@@ -13,11 +13,9 @@ could be dropped, ...). JSON parsing accepts bytes directly.
 from __future__ import annotations
 
 import base64
-import binascii
 import contextlib
 import html
 import http.client
-import json
 import logging
 import re
 import time
@@ -320,8 +318,13 @@ def _parse_document(raw: bytes, source: str) -> dict[str, Any]:
         raise SyncError(f"{_redact_source(source)} is not valid UTF-8: {exc.reason} at byte {exc.start:,}") from exc
     try:
         document = strict_json_loads(text)
-    except (json.JSONDecodeError, RecursionError, ValueError) as exc:
-        # ValueError also covers Python's integer digit limit; duplicate-key errors may include untrusted keys.
+    except (RecursionError, ValueError) as exc:
+        # ValueError is the whole JSON failure surface: json.JSONDecodeError
+        # subclasses it, and so does Python's integer digit limit. Naming
+        # JSONDecodeError as well would catch nothing extra and would suggest
+        # ValueError could safely be dropped -- it cannot. RecursionError is
+        # a RuntimeError, not a ValueError, so it does need naming.
+        # Duplicate-key errors may quote untrusted keys, so redact the detail.
         detail = _one_line(_no_surrogates(redact_urls_in_text(str(exc))))
         raise SyncError(f"{_redact_source(source)} is not valid JSON: {detail}") from exc
     if not isinstance(document, dict):
@@ -1067,7 +1070,9 @@ def _unwrap_github_contents_envelope(document: dict[str, Any]) -> bytes | None:
         # Accept GitHub's MIME-style wrapping, but reject every non-Base64 character.
         compact = content.translate(str.maketrans("", "", " \t\r\n"))
         decoded = base64.b64decode(compact, validate=True)
-    except binascii.Error, ValueError:
+    except ValueError:
+        # binascii.Error, which b64decode raises for a non-Base64 character,
+        # subclasses ValueError; catching both would name one thing twice.
         return None
     # The Contents API omits large file content; try download_url or the Git Blob endpoint.
     return decoded or None

@@ -11,6 +11,7 @@ malformed metadata -- and checks it stays there.
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import contextlib
 import dataclasses
@@ -249,19 +250,44 @@ class BadInputTests(unittest.TestCase):
 
         Named rather than inferred: a fourth caller is the likely future, and
         a reader comparing them should find the list in one place.
+
+        This used to search each module for the word ``RecursionError`` and
+        passed if it appeared anywhere -- including in a comment explaining
+        why it has to be caught. Deleting the name from a real ``except``
+        clause while a comment still mentioned it left the guard green and the
+        module unprotected, which is exactly the hole it was written to close.
+        So match the clause itself: find the ``try`` that wraps the parse, and
+        read what its handlers actually catch.
         """
         root = Path(__file__).resolve().parent.parent / "scripts"
-        sources_ = {path: path.read_text(encoding="utf-8") for path in sorted(root.glob("*.py"))}
-        callers = {path: text for path, text in sources_.items() if "strict_json_loads(" in text}
-        self.assertGreaterEqual(len(callers), 3)
-        for path, text in callers.items():
-            with self.subTest(module=path.name):
-                # assertTrue, not assertIn: assertIn prints the haystack, and
-                # the haystack here is a thousand-line module.
-                self.assertTrue(
-                    "RecursionError" in text,
-                    f"{path.name} parses JSON without catching RecursionError",
+        guarded = {}
+        for path in sorted(root.glob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not isinstance(node, ast.Try):
+                    continue
+                parses = any(
+                    isinstance(call, ast.Call)
+                    and "strict_json_loads" in (getattr(call.func, "id", ""), getattr(call.func, "attr", ""))
+                    for statement in node.body
+                    for call in ast.walk(statement)
                 )
+                if parses:
+                    guarded[f"{path.name}:{node.lineno}"] = {
+                        ast.unparse(entry)
+                        for handler in node.handlers
+                        if handler.type is not None
+                        for entry in (handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type])
+                    }
+
+        self.assertGreaterEqual(len(guarded), 3, f"a strict_json_loads call lost its try block: {guarded}")
+        for where, caught in guarded.items():
+            with self.subTest(site=where):
+                # RecursionError is a RuntimeError: a deeply nested document
+                # escapes a ValueError-only clause as a traceback. ValueError
+                # is the rest of the surface -- syntax, NaN, duplicate keys and
+                # the integer digit limit all arrive as one.
+                self.assertIn("RecursionError", caught, f"{where} parses JSON without catching RecursionError")
+                self.assertIn("ValueError", caught, f"{where} parses JSON without catching ValueError")
 
     def test_pypi_metadata_without_info_is_an_error(self):
         with self.assertRaises(SyncError):

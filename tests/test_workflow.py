@@ -4,7 +4,9 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import fnmatch
+import importlib
 import os
 import re
 import subprocess
@@ -18,8 +20,10 @@ from _support import (
     run_sync_and_read_outputs,
 )
 
+import playerlist
 import policy
 import python_version_check as checker
+import sources
 import sync_vorobey_hackerpolice as sync_module
 from playerlist import (
     dumps,
@@ -698,6 +702,58 @@ class RepositoryDataTests(unittest.TestCase):
             1,
             "a write failure is phrased somewhere new; call write_error_message instead",
         )
+
+    def test_no_except_clause_names_an_exception_twice(self):
+        """``except (JSONDecodeError, ValueError)`` is one thing written twice.
+
+        JSONDecodeError IS a ValueError, so the first name catches nothing the
+        second would miss. Four clauses read that way and the harm was not the
+        extra word: a reader cannot tell which names are load-bearing, and the
+        obvious tidy-up -- drop the vague ValueError, keep the specific one --
+        silently stops catching Python's integer digit limit, which has its own
+        test. One clause even argued the point in its own comment ("It is not a
+        ValueError, so it needs naming here") while naming a ValueError.
+
+        Every name is resolved to a real class, so this cannot pass by failing
+        to look one up.
+        """
+
+        def resolve(dotted):
+            head, *rest = dotted.split(".")
+            found = getattr(builtins, head, None)
+            if found is None and not rest:
+                found = getattr(playerlist, head, None) or getattr(sources, head, None)
+            if found is None:
+                found = importlib.import_module(head)
+            for part in rest:
+                found = getattr(found, part, None)
+                if found is None:
+                    return None
+            return found if isinstance(found, type) and issubclass(found, BaseException) else None
+
+        covered, unresolved = [], []
+        for path in sorted((self.ROOT / "scripts").glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.ExceptHandler) or node.type is None:
+                    continue
+                parts = node.type.elts if isinstance(node.type, ast.Tuple) else [node.type]
+                names = [ast.unparse(part) for part in parts]
+                classes = [resolve(name) for name in names]
+                unresolved += [
+                    f"{path.name}:{node.lineno} {name}"
+                    for name, found in zip(names, classes, strict=True)
+                    if found is None
+                ]
+                covered += [
+                    f"{path.name}:{node.lineno} catches {names[i]}, which is already a {names[j]}"
+                    for i, inner in enumerate(classes)
+                    for j, outer in enumerate(classes)
+                    if i != j and inner and outer and inner is not outer and issubclass(inner, outer)
+                ]
+
+        self.assertEqual(unresolved, [], "add the module to resolve() so this guard keeps checking that name")
+        self.assertEqual(covered, [], "delete the narrower name, and say in a comment what lands in the wider one")
 
     def test_atomic_write_temporaries_are_ignored_by_git(self):
         """A SIGTERM/SIGKILL can leave a temp file that must not be staged."""

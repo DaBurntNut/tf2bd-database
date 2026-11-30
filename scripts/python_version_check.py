@@ -234,11 +234,13 @@ def _decode_json(raw: bytes, url: str) -> object:
         # strict_json_loads, not json.loads: it rejects NaN/Infinity, duplicate
         # keys and unbounded integers, which are remote inputs here like any other.
         return strict_json_loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, RecursionError, ValueError) as exc:
+    except (RecursionError, ValueError) as exc:
         # RecursionError, like the two callers of strict_json_loads in
         # sources.py and playerlist.py: a deeply nested body is bad input from
         # the network, and bad input is an exit code with a message, never a
         # traceback. It is not a ValueError, so it needs naming here.
+        # UnicodeDecodeError is one, so it does not: .decode() and every error
+        # strict_json_loads raises both land in ValueError.
         raise SyncError(f"{sources.redact_url(url)} did not return readable JSON: {exc}") from exc
 
 

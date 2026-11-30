@@ -958,8 +958,12 @@ def load(path: Path) -> tuple[PlayerList, str]:
         raise PlayerListError(read_error_message(display_path(path), error_reason(exc))) from exc
     try:
         database = strict_json_loads(original)
-    except (json.JSONDecodeError, RecursionError, ValueError) as exc:
-        # ValueError also covers Python's integer digit limit.
+    except (RecursionError, ValueError) as exc:
+        # ValueError is the whole JSON failure surface: json.JSONDecodeError
+        # subclasses it, and so does Python's integer digit limit. Naming
+        # JSONDecodeError as well would catch nothing extra and would suggest
+        # ValueError could safely be dropped -- it cannot. RecursionError is
+        # a RuntimeError, not a ValueError, so it does need naming.
         raise PlayerListError(f"{display_path(path)} is not valid JSON: {exc}") from exc
     if not isinstance(database, dict):
         raise PlayerListError(f"{display_path(path)} does not contain a JSON object")
