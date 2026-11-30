@@ -15,6 +15,7 @@ import ast
 import base64
 import contextlib
 import dataclasses
+import inspect
 import io
 import json
 import logging
@@ -244,6 +245,30 @@ class BadInputTests(unittest.TestCase):
             checker.strict_json_loads = original
         self.assertIn("readable JSON", str(caught.exception))
         self.assertIsInstance(caught.exception.__cause__, RecursionError)
+
+    def test_gather_cannot_be_called_without_saying_how_to_fetch(self):
+        """A forgotten stub must fail here, not reach api.github.com.
+
+        gather() used to default ``fetch`` to the real network fetcher. No
+        caller has ever used that default -- every call site that means to
+        run passes a fetcher -- so the only thing it could do was catch a
+        test that forgot one and send
+        it to the live internet, where it would pass locally, pass in review,
+        and fail on a runner with no outbound network or a rate limit.
+
+        Keeping ``fetch`` required also keeps the default in one place:
+        run() has one, and run() is the only caller that needs one.
+        """
+        with self.assertRaises(TypeError):
+            checker.gather(WORKFLOW, PINS)  # type: ignore[call-arg]
+
+        signature = inspect.signature(checker.gather)
+        self.assertIs(signature.parameters["fetch"].default, inspect.Parameter.empty)
+        self.assertIs(
+            inspect.signature(checker.run).parameters["fetch"].default,
+            checker._default_fetch,
+            "run() is the one place that decides the default fetcher",
+        )
 
     def test_every_strict_json_caller_in_the_repository_catches_the_same_errors(self):
         """The three call sites must agree, because they fail the same way.

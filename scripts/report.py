@@ -558,8 +558,13 @@ def _row(cells: Sequence[str]) -> str:
     return "| " + " | ".join(cells) + " |"
 
 
-def _table(header: Sequence[str], rows: Sequence[str], overflow_note: str | None = None) -> list[str]:
-    """Render a Markdown table, plus an optional overflow note underneath."""
+def _table(header: Sequence[str], rows: Sequence[str], overflow_note: str | None) -> list[str]:
+    """Render a Markdown table, plus an overflow note underneath, or None.
+
+    The note has no default: every caller has already worked out whether
+    its table overflowed, so a default would only let a new caller forget
+    to say and silently publish a truncated table as a complete one.
+    """
     lines = [
         "| " + " | ".join(header) + " |",
         "| " + " | ".join("---" for _ in header) + " |",
@@ -660,8 +665,13 @@ def render_removed_table(steamids: Sequence[str], limit: int = MAX_REMOVED_TABLE
     ]
 
 
-def _with_removed_table(lines: list[str], steamids: Sequence[str], limit: int = MAX_REMOVED_TABLE_ROWS) -> list[str]:
-    """Append the removed table to an already rendered report body."""
+def _with_removed_table(lines: list[str], steamids: Sequence[str], limit: int) -> list[str]:
+    """Append the removed table to an already rendered report body.
+
+    ``limit`` is required: render_removed_table() below already defaults it
+    to MAX_REMOVED_TABLE_ROWS, and a second default here would be the same
+    number written twice, free to disagree with it. Both callers pass one.
+    """
     table = render_removed_table(steamids, limit)
     if not table:
         return lines

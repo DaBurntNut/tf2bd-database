@@ -272,8 +272,16 @@ def fetch_manifest(fetch: Fetch) -> object:
     return document
 
 
-def gather(workflow_text: str, config_text: str, fetch: Fetch = _default_fetch) -> Decision:
-    """Run the whole check: read the pins, ask the network, decide."""
+def gather(workflow_text: str, config_text: str, fetch: Fetch) -> Decision:
+    """Run the whole check: read the pins, ask the network, decide.
+
+    ``fetch`` is required even though ``run()`` defaults it, and for two
+    reasons. A default here would be a second copy of run()'s, free to
+    drift from it; and because the default would be the real network
+    fetcher, a test that forgot to pass a stub would quietly call
+    api.github.com instead of failing. Every call site that means to run
+    already passes one.
+    """
     current = current_series(workflow_text)
     tools = pinned_tools(config_text)
     releases = newest_releases(fetch_manifest(fetch))
