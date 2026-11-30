@@ -1764,43 +1764,36 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
 
 
 class ClosingSentenceShapeTests(unittest.TestCase):
-    """One clause per outcome, and every SteamID named exactly once.
+    """Fixed clause order, and what each clause is allowed to say.
 
-    A player is promoted or demoted in a run, never both, so a flat
-    "attributes are changed" list that mixed the two and then repeated some
-    of the same IDs under "proof removed" said the same thing twice while
-    never saying which way the player had moved.
+    Attributes first, then proof removal, then entry removal. A surviving
+    demotion is named in both of the first two clauses on purpose: its
+    attributes changed AND hand-written proof went with them, and the proof
+    clause is the only place that second loss is stated.
     """
 
-    def test_each_outcome_gets_its_own_clause(self):
+    def test_the_three_clauses_come_in_a_fixed_order(self):
         changes = [
-            Change("[U:1:100]", "a", ("suspicious",), ("cheater",), kind="promote"),
-            Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote"),
-            Change("[U:1:400]", "c", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("x", "y")),
-            Change("[U:1:500]", "d", ("cheater",), (), kind="demote"),
+            Change("[U:1:100]", "a", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("mine",)),
+            Change("[U:1:200]", "b", ("cheater",), (), kind="demote"),
         ]
         self.assertEqual(
             render_closing(changes, database="Garou3299"),
             "In the Garou3299 database: attribute is changed for this SteamID: [U:1:100]; "
-            "cheater is removed for this SteamID: [U:1:300]; "
-            "cheater and proofs are removed for this SteamID: [U:1:400]; "
-            "entry is removed for this SteamID: [U:1:500]; nothing else is modified.",
+            "non-racist proof is removed for the following SteamID: [U:1:100]; "
+            "entry is removed for this SteamID: [U:1:200]; nothing else is modified.",
         )
-
-    def test_no_steamid_is_ever_named_twice(self):
-        changes = [
-            Change("[U:1:100]", "a", ("suspicious",), ("cheater",), kind="promote"),
-            Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote"),
-            Change("[U:1:400]", "c", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("x",)),
-            Change("[U:1:500]", "d", ("cheater",), (), kind="demote"),
-        ]
-        sentence = render_closing(changes, database="Garou3299")
-        for steamid in ("[U:1:100]", "[U:1:300]", "[U:1:400]", "[U:1:500]"):
-            self.assertEqual(sentence.count(steamid), 1, f"{steamid} appears more than once in {sentence}")
 
     def test_a_promotion_never_mentions_proof(self):
         change = Change("[U:1:100]", "a", ("suspicious", "racist"), ("cheater", "racist"), kind="promote")
         self.assertNotIn("proof", render_closing([change], database="Garou3299"))
+
+    def test_a_deleted_entry_is_never_also_listed_as_losing_proof(self):
+        """Rule 3 takes the whole entry, so its proof is not reported twice."""
+        change = Change("[U:1:500]", "a", ("cheater",), (), kind="demote")
+        sentence = render_closing([change], database="Garou3299")
+        self.assertNotIn("proof", sentence)
+        self.assertNotIn("attribute", sentence)
 
 
 class RemovedProofTableTests(unittest.TestCase):
@@ -1904,7 +1897,7 @@ class ClosingMessageTests(unittest.TestCase):
         change = Change("[U:1:200]", "a", ("cheater", "racist"), ("racist",), kind="demote")
         self.assertEqual(
             render_closing([change]),
-            "Cheater is removed for this SteamID: [U:1:200]; nothing else is modified.",
+            "Attribute is changed for this SteamID: [U:1:200]; nothing else is modified.",
         )
 
     def test_closing_sentence_admits_the_proof_it_deleted(self):
@@ -1914,21 +1907,22 @@ class ClosingMessageTests(unittest.TestCase):
         change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a", "b"))
         self.assertEqual(
             render_closing([change], database="Garou3299"),
-            "In the Garou3299 database: cheater and proofs are removed for this SteamID: "
-            "[U:1:300]; nothing else is modified.",
+            "In the Garou3299 database: attribute is changed for this SteamID: [U:1:300]; "
+            "non-racist proofs are removed for the following SteamID: [U:1:300]; "
+            "nothing else is modified.",
         )
 
     def test_one_deleted_proof_line_reads_as_singular(self):
         """The noun follows the number of LINES, the label the number of
         SteamIDs, and the two can legitimately disagree."""
         change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a",))
-        self.assertIn("Cheater and proof are removed for this SteamID: [U:1:300]", render_closing([change]))
+        self.assertIn("Non-racist proof is removed for the following SteamID: [U:1:300]", render_closing([change]))
 
     def test_several_lines_off_one_player_stay_singular_on_the_steamid(self):
         change = Change(
             "[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a", "b", "c")
         )
-        self.assertIn("Cheater and proofs are removed for this SteamID: [U:1:300]", render_closing([change]))
+        self.assertIn("Non-racist proofs are removed for the following SteamID: [U:1:300]", render_closing([change]))
 
     def test_closing_sentence_is_silent_when_no_proof_was_deleted(self):
         change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote")
@@ -1940,7 +1934,7 @@ class ClosingMessageTests(unittest.TestCase):
             Change("[U:1:400]", "c", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=tuple("bcdef")),
         ]
         self.assertIn(
-            "cheater and proofs are removed for these SteamIDs: [U:1:300], [U:1:400]",
+            "non-racist proofs are removed for the following SteamIDs: [U:1:300], [U:1:400]",
             render_closing(changes, database="Garou3299"),
         )
 
