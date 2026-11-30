@@ -103,22 +103,26 @@ def is_racist_proof(proof: str) -> bool:
     by a stranger; requiring it to be quoted, or closed, would throw away the
     racist record it carries over a detail of how the line was saved.
 
-    Matching is forgiving about the ends only: leading/trailing whitespace and
-    ASCII letter case are ignored, so a future tool that writes ``[AUTO]
-    Automatically marked: RACIST`` still protects the line. Non-ASCII lookalikes
-    in the trusted prefix are rejected. Embedded line breaks are rejected so a
-    second proof cannot be appended under that prefix. Nothing at all after the
-    prefix fails too, because stripping takes the trailing space with it.
+    The match is exact: same letter case, no leading or trailing padding. The
+    owner chose that deliberately. Every one of the automatic lines in the
+    shipped database is byte-identical to the prefix, so forgiving the case
+    protected nothing real -- it only widened "written by the machine" far
+    enough for a hand-typed ``[AUTO] Automatically Marked: Racist | Reason:``
+    to survive a demotion that rule 4 says should delete it. Should TF2BD ever
+    change how it writes the line, the demotion report names every proof it
+    deletes, so the loss is visible in the pull request rather than silent.
+
+    Embedded line breaks are rejected so a second proof cannot be appended
+    under a legitimate first line. Nothing at all after the prefix fails too:
+    the prefix ends in a space, and a line with no reason carries no record.
 
     Anything else -- a video link, "Silent Aim & ESP", a hand-written "Racist
     behavior..." note, an auto line for a different attribute -- is NOT a
     racist proof and is dropped when the cheater tag goes away.
     """
-    text = proof.strip()
-    if _LINE_BREAKS.search(text):
+    if _LINE_BREAKS.search(proof):
         return False
-    prefix = text[: len(RACIST_PROOF_PREFIX)]
-    return prefix.isascii() and prefix.lower() == RACIST_PROOF_PREFIX.lower()
+    return proof.startswith(RACIST_PROOF_PREFIX)
 
 
 def _discarded_proofs(before: Any, kept: list[str]) -> tuple[str, ...]:

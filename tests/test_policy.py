@@ -518,12 +518,18 @@ class DemoteTests(unittest.TestCase):
         )
         self.assertEqual(database["players"][0]["proof"], kept)
 
-    def test_racist_proof_matching_ignores_case_and_padding(self):
-        """A future tool writing "[AUTO] Automatically marked: RACIST ..."
-        must not lose the line that justifies the surviving racist tag."""
-        kept = '  [AUTO] Automatically marked: RACIST | reason: "slur"  '
-        database, _ = self.demote([player("[U:1:200]", ["cheater", "racist"], proof=[kept, "Silent Aim & ESP"])])
-        self.assertEqual(database["players"][0]["proof"], [kept])
+    def test_a_mimicked_prefix_does_not_survive_a_demotion(self):
+        """The owner chose an exact match. Every automatic line in the shipped
+        database is byte-identical to the prefix, so forgiving the case
+        protected nothing real -- it only let a hand-typed imitation outlive a
+        demotion that rule 4 says deletes it."""
+        mimic = '  [AUTO] Automatically Marked: RACIST | Reason: "slur"  '
+        real = '[auto] automatically marked: Racist | reason: "slur"'
+        database, changes = self.demote(
+            [player("[U:1:200]", ["cheater", "racist"], proof=[mimic, real, "Silent Aim & ESP"])]
+        )
+        self.assertEqual(database["players"][0]["proof"], [real])
+        self.assertEqual(changes[0].removed_proofs, (mimic, "Silent Aim & ESP"))
 
     def test_the_change_counts_the_hand_written_proof_it_deleted(self):
         """The bot never writes a proof line, so every line this drops is a
@@ -575,8 +581,9 @@ class DemoteTests(unittest.TestCase):
         self.assertTrue(is_racist_proof(prefix + '"a closed reason"'))
         self.assertTrue(is_racist_proof(prefix + '"no final delimiter'))
         self.assertTrue(is_racist_proof(prefix + "no quotes at all"))
-        # Nothing after the prefix: stripping takes its trailing space too.
-        self.assertFalse(is_racist_proof(prefix))
+        # Nothing after the prefix at all: no reason, so no record.
+        self.assertFalse(is_racist_proof(prefix.rstrip()))
+        self.assertTrue(is_racist_proof(prefix))
         self.assertFalse(is_racist_proof("[auto] automatically marked: Racist | reason:"))
         # A second proof must not ride in behind a legitimate first line.
         for separator in ("\n", "\r", "\u2028", "\u0085"):
@@ -586,15 +593,20 @@ class DemoteTests(unittest.TestCase):
     def test_is_racist_proof(self):
         self.assertTrue(is_racist_proof('[auto] automatically marked: Racist | reason: "x"'))
         self.assertTrue(is_racist_proof("[auto] automatically marked: Racist | reason: no quotes here"))
-        # Matching trims surrounding whitespace and ignores case.
-        self.assertTrue(is_racist_proof('  [AUTO] Automatically marked: RACIST | reason: "x"  '))
         for value in (
             '[auto] automatically marked: Cheater | reason: "aimbot"',
-            # Unicode long-s casefolds to ASCII "s", but is not part of the machine format.
+            # Case must match exactly: TF2BD writes one spelling, and these
+            # imitations are what an exact match is chosen to reject.
+            '[AUTO] AUTOMATICALLY MARKED: RACIST | reason: "x"',
+            '[AUTO] Automatically Marked: Racist | Reason: "x"',
+            '[Auto] automatically marked: Racist | reason: "x"',
+            # Padding must match exactly too.
+            ' [auto] automatically marked: Racist | reason: "x"',
+            '\t[auto] automatically marked: Racist | reason: "x"',
+            # Unicode lookalikes inside the trusted prefix.
             '[auto] automatically marked: Raciſt | reason: "spoofed prefix"',
-            # The Kelvin sign lowercases to an ASCII "k", so only the ASCII
-            # check keeps this lookalike out of the trusted prefix.
-            '[auto] automatically marKed: Racist | reason: "spoofed prefix"',
+            '[auto] automatically marKed: Racist | reason: "spoofed prefix"',
+            '[аuto] automatically marked: Racist | reason: "cyrillic a"',
             "https://youtu.be/x",
             "Racist behavior in voice chat",
             "[auto] automatically marked: Racist",
