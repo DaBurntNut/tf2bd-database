@@ -337,6 +337,23 @@ class PromoteTests(unittest.TestCase):
         database, _ = self.promote([player("[U:1:300]", ["racist", "suspicious"])])
         self.assertEqual(database["players"][0]["attributes"], ["cheater", "racist"])
 
+    def test_racist_only_promotion_leaves_the_existing_proof_alone(self):
+        """A racist-only entry that is on the Vorobey list becomes
+        cheater+racist, and the proof already on it is left exactly as it was.
+
+        Worth pinning on its own: this is the one promotion that starts from a
+        tag the owner wrote by hand, and whatever proof sits under it is the
+        evidence a later demotion filters. Adding, reordering or dropping a
+        line here would quietly change what survives that filter.
+        """
+        auto = "[auto] automatically marked: Racist | reason: slur"
+        proof = [auto, "https://youtu.be/my-own-clip"]
+        database, changes = self.promote([player("[U:1:400]", ["racist"], proof=list(proof))])
+        self.assertEqual(database["players"][0]["attributes"], ["cheater", "racist"])
+        self.assertEqual(database["players"][0]["proof"], proof)
+        self.assertEqual(changes[0].before, ("racist",))
+        self.assertEqual(changes[0].after, ("cheater", "racist"))
+
     def test_promotion_cannot_write_a_proof_at_all(self):
         """The capability is gone, not merely switched off.
 
