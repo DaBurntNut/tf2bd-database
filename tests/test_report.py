@@ -1780,7 +1780,7 @@ class ClosingSentenceShapeTests(unittest.TestCase):
         self.assertEqual(
             render_closing(changes, database="Garou3299"),
             "In the Garou3299 database: attribute is changed for this SteamID: [U:1:100]; "
-            "non-racist proof is removed for the following SteamID: [U:1:100]; "
+            "non-racist proof is removed for this SteamID: [U:1:100]; "
             "entry is removed for this SteamID: [U:1:200]; nothing else is modified.",
         )
 
@@ -1908,7 +1908,7 @@ class ClosingMessageTests(unittest.TestCase):
         self.assertEqual(
             render_closing([change], database="Garou3299"),
             "In the Garou3299 database: attribute is changed for this SteamID: [U:1:300]; "
-            "non-racist proofs are removed for the following SteamID: [U:1:300]; "
+            "non-racist proofs are removed for this SteamID: [U:1:300]; "
             "nothing else is modified.",
         )
 
@@ -1916,13 +1916,13 @@ class ClosingMessageTests(unittest.TestCase):
         """The noun follows the number of LINES, the label the number of
         SteamIDs, and the two can legitimately disagree."""
         change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a",))
-        self.assertIn("Non-racist proof is removed for the following SteamID: [U:1:300]", render_closing([change]))
+        self.assertIn("Non-racist proof is removed for this SteamID: [U:1:300]", render_closing([change]))
 
     def test_several_lines_off_one_player_stay_singular_on_the_steamid(self):
         change = Change(
             "[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a", "b", "c")
         )
-        self.assertIn("Non-racist proofs are removed for the following SteamID: [U:1:300]", render_closing([change]))
+        self.assertIn("Non-racist proofs are removed for this SteamID: [U:1:300]", render_closing([change]))
 
     def test_closing_sentence_is_silent_when_no_proof_was_deleted(self):
         change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote")
@@ -1934,7 +1934,7 @@ class ClosingMessageTests(unittest.TestCase):
             Change("[U:1:400]", "c", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=tuple("bcdef")),
         ]
         self.assertIn(
-            "non-racist proofs are removed for the following SteamIDs: [U:1:300], [U:1:400]",
+            "non-racist proofs are removed for these SteamIDs: [U:1:300], [U:1:400]",
             render_closing(changes, database="Garou3299"),
         )
 

@@ -696,8 +696,8 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     named exactly once, up front::
 
         In the Garou3299 database: attribute is changed for this SteamID: ...;
-        non-racist proof is removed for the following SteamID: ...; entry is
-        removed for this SteamID: ...; nothing else is modified.
+        non-racist proof is removed for this SteamID: ...; entry is removed
+        for this SteamID: ...; nothing else is modified.
 
     The label rather than the file name, because the table headlines use it too
     and the exact path is already named in the header bullet -- repeating a
@@ -741,14 +741,12 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
         parts.append(clause(head, these(changed_steamids), changed_steamids))
     if proof_steamids:
         # "non-racist" because the automatic racist marks are exactly what
-        # survives. "the following" rather than "this/these": the clause points
-        # at a list, and the noun still agrees -- with the number of LINES for
-        # the verb and the number of SteamIDs for the label, which can
-        # legitimately differ (three lines off one player). The count itself is
-        # not repeated here; the table above names every deleted line.
+        # survives. The noun agrees with the number of LINES and the label with
+        # the number of SteamIDs, which can legitimately differ (three lines
+        # off one player reads "proofs are removed for this SteamID"). The
+        # count is not repeated here; the table above names every deleted line.
         head = f"non-racist {plural(proof_count, 'proof is', 'proofs are')} removed"
-        target = plural(len(proof_steamids), "the following SteamID", "the following SteamIDs")
-        parts.append(clause(head, target, proof_steamids))
+        parts.append(clause(head, these(proof_steamids), proof_steamids))
     if removed_steamids:
         head = plural(len(removed_steamids), "entry is removed", "entries are removed")
         if database is None:
