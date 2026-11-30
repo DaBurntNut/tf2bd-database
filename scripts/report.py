@@ -1140,7 +1140,14 @@ def _render_body(
         lines += _promotion_lines(promotions, change_limit, database=info.database_label)
     if demotions:
         lines += _demotion_lines(demotions, change_limit, database=info.database_label)
-        lines += _removed_proof_lines(demotions, database=info.database_label)
+        # Shrink with the ladder like every other table. Left at its own fixed
+        # cap, a hundred proof rows of escape-heavy text (every "&" costs five
+        # bytes) could hold the body over budget after the change and removed
+        # tables had given up everything they had, and _fit_body would then cut
+        # the closing sentence and the removed-SteamID table off the end.
+        lines += _removed_proof_lines(
+            demotions, min(change_limit, MAX_REMOVED_PROOF_ROWS), database=info.database_label
+        )
 
     # Place the removed-ID table before the closing summary and proof note.
     lines = _with_removed_table(lines, info.removed_upstream, removed_limit)

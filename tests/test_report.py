@@ -1311,6 +1311,53 @@ class ReportTests(unittest.TestCase):
         self.assertIn("; nothing else is modified.", report)
         self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
 
+    def test_the_removed_proof_table_shrinks_with_every_other_table(self):
+        """Proof rows must give ground too, or they hold the body over budget.
+
+        The proof table used to keep its own fixed 100-row cap while the
+        change and removed tables shrank around it. A hundred rows of
+        escape-heavy proof text (every ``&`` costs five bytes once escaped)
+        then kept the body over the limit after the other tables had given up
+        everything they had, and the last-resort cut took the closing sentence
+        and the removed-SteamID table off the end with it.
+        """
+        line = "&" * 300
+        changes = [
+            Change(
+                f"[U:1:{1000 + n}]",
+                "player",
+                ("cheater", "racist"),
+                ("racist",),
+                kind="demote",
+                removed_proofs=(line,),
+            )
+            for n in range(120)
+        ]
+        info = self.info(changes, removed_upstream=tuple(f"[U:1:{9000 + n}]" for n in range(500)))
+        report = render_report(info)
+        self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
+        self.assertNotIn("report truncated", report)
+        self.assertIn("; nothing else is modified.", report)
+        self.assertIn("| SteamID | Profile Link | SteamHistory |", report)
+        self.assertIn("more proof lines not shown here", report)
+
+    def test_a_normal_report_still_shows_the_full_hundred_proof_rows(self):
+        """Shrinking is for oversized bodies; an ordinary one is unaffected."""
+        changes = [
+            Change(
+                f"[U:1:{1000 + n}]",
+                "player",
+                ("cheater", "racist"),
+                ("racist",),
+                kind="demote",
+                removed_proofs=("a short hand-written note",),
+            )
+            for n in range(120)
+        ]
+        report = render_report(self.info(changes))
+        self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
+        self.assertEqual(report.count("a short hand-written note"), MAX_REMOVED_PROOF_ROWS)
+
     def test_a_single_enormous_row_is_shortened_instead_of_truncated(self):
         """An absurd URL is shortened, so the body never needs the last resort.
 
