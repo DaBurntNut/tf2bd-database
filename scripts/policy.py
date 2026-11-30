@@ -121,6 +121,31 @@ def is_racist_proof(proof: str) -> bool:
     return prefix.isascii() and prefix.lower() == RACIST_PROOF_PREFIX.lower()
 
 
+def _discarded_proofs(before: Any, kept: list[str]) -> tuple[str, ...]:
+    """The proof lines a demotion throws away, in their original order.
+
+    The report names these so a reviewer can rescue one before merging: the
+    bot never writes a proof line, so everything here was typed by a person.
+    A malformed (non-list) proof is reported as a single rendered value -- it
+    is still something the file used to hold and the merge will drop.
+    """
+    if not isinstance(before, list):
+        return (_shown_proof(before),)
+    remaining = list(kept)
+    discarded: list[str] = []
+    for line in before:
+        if remaining and isinstance(line, str) and line == remaining[0]:
+            remaining.pop(0)
+            continue
+        discarded.append(_shown_proof(line))
+    return tuple(discarded)
+
+
+def _shown_proof(value: Any) -> str:
+    """A proof line as text, so a non-string entry can still be named."""
+    return value if isinstance(value, str) else repr(value)
+
+
 def _filter_racist_proofs(proofs: Any) -> list[str]:
     """Keep only the ``[auto] ... Racist`` proof lines, dropping all others.
 
@@ -152,7 +177,7 @@ class Change:
     evidence: tuple[str, ...] = ()
     kind: str = "promote"
     evidence_omitted: int = 0
-    proof_removed: int = 0
+    removed_proofs: tuple[str, ...] = ()
 
 
 def _evidence_links(entry: dict[str, Any]) -> tuple[tuple[str, ...], int]:
@@ -291,11 +316,11 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
     # Count what goes: the bot never writes a proof line, so everything this
     # discards was written by a person, and the report must not claim that
     # nothing besides the attribute changed.
-    proof_removed = 0
+    removed_proofs: tuple[str, ...] = ()
     if "proof" in player:
         before_proofs = player.get("proof")
         kept_proofs = _filter_racist_proofs(before_proofs)
-        proof_removed = (len(before_proofs) if isinstance(before_proofs, list) else 1) - len(kept_proofs)
+        removed_proofs = _discarded_proofs(before_proofs, kept_proofs)
         if kept_proofs:
             player["proof"] = kept_proofs
         else:
@@ -307,7 +332,7 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
         before=before,
         after=after,
         kind="demote",
-        proof_removed=proof_removed,
+        removed_proofs=removed_proofs,
     )
 
 

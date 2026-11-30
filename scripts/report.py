@@ -82,6 +82,9 @@ MAX_REPORT_BYTES = 60_000
 _TRUNCATION_NOTE = "\n\n… report truncated to fit the pull request body limit."
 # Cap row counts and cell lengths so large values cannot crowd out closing details.
 MAX_NAME_CHARS = 80
+#: Rows in the "proof removed" table, and characters shown of each proof line.
+MAX_REMOVED_PROOF_ROWS = 100
+MAX_PROOF_CHARS = 200
 MAX_DATABASE_LABEL_CHARS = 80
 MAX_ATTRIBUTE_CHARS = 40
 MAX_ATTRIBUTE_CELLS = 8
@@ -147,6 +150,7 @@ _TABLE_CODE_ESCAPES = str.maketrans({"\\": "\\\\", "|": "\\|"})
 PROMOTION_HEADER = ("SteamID", "Last known name", "Before", "After", "Hackerpolice proof", "SteamHistory")
 DEMOTION_HEADER = ("SteamID", "Last known name", "Before", "After", "SteamHistory")
 REMOVED_HEADER = ("SteamID", "Profile Link", "SteamHistory")
+REMOVED_PROOF_HEADER = ("SteamID", "Proof line removed")
 
 # Fallback display label; callers should pass the actual snapshot path.
 DEFAULT_SNAPSHOT_LABEL = "snapshot/playerlist.vorobey-hackerpolice.json"
@@ -714,7 +718,8 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     # Demoting cheater+racist also deletes every proof line that is not an
     # automatic racist record. Those lines are hand-written, so saying only
     # that an attribute changed would understate what the merge throws away.
-    proof_steamids = _sorted_steamids([change.steamid for change in changes if change.proof_removed])
+    proof_steamids = _sorted_steamids([change.steamid for change in changes if change.removed_proofs])
+    proof_count = sum(len(change.removed_proofs) for change in changes)
 
     def clause(head: str, target: str, steamids: list[str]) -> str:
         if database is None:
@@ -740,7 +745,8 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
         parts.append(clause(head, "this SteamID" if one else "these SteamIDs", removed_steamids))
     if proof_steamids:
         one = len(proof_steamids) == 1
-        parts.append(clause("proof is removed", "this SteamID" if one else "these SteamIDs", proof_steamids))
+        head = f"{_count(proof_count)} proof {plural(proof_count, 'line is', 'lines are')} removed"
+        parts.append(clause(head, "this SteamID" if one else "these SteamIDs", proof_steamids))
 
     if not parts:
         # Avoid an empty clause when there are no changes.
@@ -1014,6 +1020,35 @@ def _demotion_lines(demotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE_R
     ]
 
 
+def _removed_proof_lines(
+    demotions: Sequence[Change], limit: int = MAX_REMOVED_PROOF_ROWS, *, database: str
+) -> list[str]:
+    """Render the "proof removed" table: one row per deleted proof line.
+
+    Demoting cheater+racist keeps only the automatic racist records and drops
+    everything else. The bot never writes a proof line, so every row here was
+    typed by a person -- naming the SteamID alone would still leave a reviewer
+    unable to tell which sentence they are about to lose.
+    """
+    pairs = [(change.steamid, line) for change in demotions for line in change.removed_proofs]
+    if not pairs:
+        return []
+    count = len(pairs)
+    entries = len({steamid for steamid, _ in pairs})
+    rows = [_row((_steamid_cell(steamid), _cell(_shorten(line, MAX_PROOF_CHARS)))) for steamid, line in pairs[:limit]]
+    headline = (
+        f"**{_count(count)} proof {plural(count, 'line', 'lines')} removed from "
+        f"{_count(entries)} demoted {plural(entries, 'entry', 'entries')} in the {_text(database)} database.** "
+        f"Only lines recording an automatic racist mark are kept; these were not, so they are deleted:"
+    )
+    return [
+        headline,
+        "",
+        *_table(REMOVED_PROOF_HEADER, rows, _overflow_note(count, limit, "proof line", "proof lines")),
+        "",
+    ]
+
+
 def _utf8_len(text: str) -> int:
     """UTF-8 length of the text, counting (never raising on) lone surrogates.
 
@@ -1100,6 +1135,7 @@ def _render_body(
         lines += _promotion_lines(promotions, change_limit, database=info.database_label)
     if demotions:
         lines += _demotion_lines(demotions, change_limit, database=info.database_label)
+        lines += _removed_proof_lines(demotions, database=info.database_label)
 
     # Place the removed-ID table before the closing summary and proof note.
     lines = _with_removed_table(lines, info.removed_upstream, removed_limit)

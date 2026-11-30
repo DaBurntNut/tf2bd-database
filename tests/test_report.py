@@ -36,6 +36,8 @@ from report import (
     MAX_DATABASE_WARNINGS,
     MAX_EVIDENCE_LINK_CHARS,
     MAX_EVIDENCE_LINKS,
+    MAX_PROOF_CHARS,
+    MAX_REMOVED_PROOF_ROWS,
     MAX_REMOVED_TABLE_ROWS,
     MAX_REPORT_BYTES,
     RunInfo,
@@ -1761,6 +1763,68 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
         self.assertIn(b"removed from the Vorobey hackerpolice list", encoded)
 
 
+class RemovedProofTableTests(unittest.TestCase):
+    """The table naming each proof line a demotion deletes.
+
+    Naming only the SteamID left a reviewer unable to tell which of their own
+    sentences they were about to lose, so the report lists the lines.
+    """
+
+    AUTO = "[auto] automatically marked: Racist | reason: slur"
+
+    def info(self, changes):
+        return RunInfo(
+            source="https://example.invalid/list.json",
+            source_total=10,
+            source_skipped=0,
+            dry_run=False,
+            changes=tuple(changes),
+            database_path=Path("playerlist.garou3299.json"),
+        )
+
+    def demotion(self, steamid="[U:1:300]", removed=("mine",)):
+        return Change(steamid, "n", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=tuple(removed))
+
+    def test_each_deleted_line_is_named_with_its_steamid(self):
+        report = render_report(self.info([self.demotion(removed=("ESP & a ban", "https://youtu.be/x"))]))
+        self.assertIn("| `[U:1:300]` | ESP &amp; a ban |", report)
+        self.assertIn("https://youtu.be/x", report)
+
+    def test_the_headline_counts_lines_and_entries(self):
+        changes = [self.demotion("[U:1:300]", ("a", "b")), self.demotion("[U:1:400]", ("c",))]
+        self.assertIn("**3 proof lines removed from 2 demoted entries", render_report(self.info(changes)))
+
+    def test_a_single_line_from_a_single_entry_reads_as_singular(self):
+        self.assertIn("**1 proof line removed from 1 demoted entry", render_report(self.info([self.demotion()])))
+
+    def test_a_kept_automatic_racist_line_is_never_listed_as_removed(self):
+        """The surviving line is the one justifying the racist tag. Printing it
+        here would both be wrong and republish the slur it quotes."""
+        report = render_report(self.info([self.demotion(removed=("mine",))]))
+        self.assertNotIn(self.AUTO, report)
+
+    def test_the_table_is_absent_when_no_proof_was_deleted(self):
+        report = render_report(self.info([self.demotion(removed=())]))
+        self.assertNotIn("Proof line removed", report)
+
+    def test_a_very_long_proof_line_is_clipped(self):
+        report = render_report(self.info([self.demotion(removed=("z" * (MAX_PROOF_CHARS + 50),))]))
+        self.assertIn("z" * MAX_PROOF_CHARS + "…", report)
+        self.assertNotIn("z" * (MAX_PROOF_CHARS + 1), report)
+
+    def test_too_many_deleted_lines_are_capped_with_a_note(self):
+        lines = tuple(f"line {n}" for n in range(MAX_REMOVED_PROOF_ROWS + 5))
+        report = render_report(self.info([self.demotion(removed=lines)]))
+        self.assertIn(f"line {MAX_REMOVED_PROOF_ROWS - 1}", report)
+        self.assertNotIn(f"line {MAX_REMOVED_PROOF_ROWS}", report)
+        self.assertIn("5 more", report)
+
+    def test_a_proof_line_cannot_smuggle_markdown_into_the_pull_request(self):
+        report = render_report(self.info([self.demotion(removed=("[click](https://evil.example) @someone|x",))]))
+        self.assertNotIn("[click](https://evil.example)", report)
+        self.assertNotIn("@someone", report)
+
+
 class ClosingMessageTests(unittest.TestCase):
     def test_promote_singular(self):
         change = Change("[U:1:400]", "a", ("suspicious",), ("cheater",), kind="promote")
@@ -1807,24 +1871,28 @@ class ClosingMessageTests(unittest.TestCase):
         """Demoting cheater+racist also deletes every hand-written proof line.
         Claiming "nothing else is modified" while quietly dropping a person's
         evidence is the one sentence a reviewer trusts most."""
-        change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", proof_removed=2)
+        change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a", "b"))
         self.assertEqual(
             render_closing([change], database="Garou3299"),
             "In the Garou3299 database: attribute is changed for this SteamID: [U:1:300]; "
-            "proof is removed for this SteamID: [U:1:300]; nothing else is modified.",
+            "2 proof lines are removed for this SteamID: [U:1:300]; nothing else is modified.",
         )
+
+    def test_one_deleted_proof_line_reads_as_singular(self):
+        change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a",))
+        self.assertIn("1 proof line is removed for this SteamID: [U:1:300]", render_closing([change]))
 
     def test_closing_sentence_is_silent_when_no_proof_was_deleted(self):
         change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote")
-        self.assertNotIn("proof is removed", render_closing([change], database="Garou3299"))
+        self.assertNotIn("proof line", render_closing([change], database="Garou3299"))
 
     def test_several_deleted_proofs_are_listed_together(self):
         changes = [
-            Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", proof_removed=1),
-            Change("[U:1:400]", "c", ("cheater", "racist"), ("racist",), kind="demote", proof_removed=5),
+            Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a",)),
+            Change("[U:1:400]", "c", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=tuple("bcdef")),
         ]
         self.assertIn(
-            "proof is removed for these SteamIDs: [U:1:300], [U:1:400]",
+            "6 proof lines are removed for these SteamIDs: [U:1:300], [U:1:400]",
             render_closing(changes, database="Garou3299"),
         )
 

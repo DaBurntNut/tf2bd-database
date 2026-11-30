@@ -535,24 +535,35 @@ class DemoteTests(unittest.TestCase):
             [player("[U:1:200]", ["cheater", "racist"], proof=[auto, "https://youtu.be/clip", "Silent Aim & ESP"])]
         )
         self.assertEqual(database["players"][0]["proof"], [auto])
-        self.assertEqual(changes[0].proof_removed, 2)
+        self.assertEqual(changes[0].removed_proofs, ("https://youtu.be/clip", "Silent Aim & ESP"))
 
     def test_nothing_is_counted_when_every_proof_line_survives(self):
         auto = "[auto] automatically marked: Racist | reason: slur"
         _, changes = self.demote([player("[U:1:200]", ["cheater", "racist"], proof=[auto])])
-        self.assertEqual(changes[0].proof_removed, 0)
+        self.assertEqual(changes[0].removed_proofs, ())
 
-    def test_a_malformed_proof_counts_as_one_deletion(self):
-        """``_filter_racist_proofs`` discards a non-list proof whole; the count
-        must not go negative or claim nothing happened."""
+    def test_a_malformed_proof_is_reported_as_one_deleted_line(self):
+        """``_filter_racist_proofs`` discards a non-list proof whole. The report
+        must still name it rather than claim nothing happened."""
         _, changes = self.demote([player("[U:1:200]", ["cheater", "racist"], proof="Silent Aim & ESP")])
-        self.assertEqual(changes[0].proof_removed, 1)
+        self.assertEqual(changes[0].removed_proofs, ("Silent Aim & ESP",))
+
+    def test_a_non_string_proof_entry_is_still_named(self):
+        _, changes = self.demote([player("[U:1:200]", ["cheater", "racist"], proof=[{"url": "x"}, 7])])
+        self.assertEqual(changes[0].removed_proofs, ("{'url': 'x'}", "7"))
+
+    def test_duplicate_proof_lines_are_each_accounted_for(self):
+        """Two identical kept lines must not make the filter think a third
+        copy survived; the count has to match what the file actually loses."""
+        auto = "[auto] automatically marked: Racist | reason: slur"
+        _, changes = self.demote([player("[U:1:200]", ["cheater", "racist"], proof=[auto, auto, "mine", auto])])
+        self.assertEqual(changes[0].removed_proofs, ("mine",))
 
     def test_dropping_the_whole_entry_reports_no_separate_proof_deletion(self):
         """A deleted entry takes its proof with it; saying the proof was also
         removed would double-count the same loss."""
         _, changes = self.demote([player("[U:1:200]", ["cheater"], proof=["https://youtu.be/clip"])])
-        self.assertEqual(changes[0].proof_removed, 0)
+        self.assertEqual(changes[0].removed_proofs, ())
 
     def test_the_reason_itself_is_never_inspected(self):
         """Owner's rule is a starts-with rule: what follows is chat text.
