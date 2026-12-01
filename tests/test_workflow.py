@@ -233,6 +233,11 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("[!WARNING]", flag, "the box has to read as a warning, not as a detail")
         self.assertIn("::warning::", flag, "a run annotation puts it in the run's own list")
         self.assertNotIn("exit 1", flag, "a correct refusal must not turn the run red")
+        # Precision, because this is the whole explanation a maintainer gets.
+        # "the source list" and "nothing was removed" are both true and both
+        # useless: they leave a reader guessing which list broke and which of
+        # their files was left alone.
+        self.assertIn("snapshot_removed", flag, "the count must come from the run, not from prose")
         quoted = [
             line.split('echo "', 1)[1].rsplit('"', 1)[0]
             for line in flag.splitlines()
@@ -242,6 +247,10 @@ class WorkflowContractTests(unittest.TestCase):
             all(line.startswith(">") for line in quoted if line),
             f"every line must stay inside the callout: {quoted}",
         )
+        box = "\n".join(quoted)
+        self.assertIn("Vorobey hackerpolice list", box, "name the list that lost the entries")
+        self.assertIn("$DATABASE", box, "name the file whose entries were left alone")
+        self.assertIn("$GONE", box, "the box itself must state how many disappeared, not 'a lot'")
 
     def test_the_blocked_demotion_note_names_a_control_that_exists(self):
         """Advice that names a thing the reader cannot find is worse than none.
@@ -303,6 +312,11 @@ class WorkflowContractTests(unittest.TestCase):
             any("not" in line.lower() and "saved" in line.lower() for line in quoted),
             f"the retraction must say the changes were not saved: {quoted}",
         )
+        # "the player list is unchanged" leaves a reader working out which file
+        # on which branch that means, while they are already lost enough to be
+        # reading a failure notice. Name all three.
+        for named in ("$DATABASE", "$SNAPSHOT", "$BASE_BRANCH"):
+            self.assertIn(named, retraction, f"say exactly what was left untouched: {named}")
 
     def test_the_pull_request_carries_both_files_and_uses_the_report_as_its_body(self):
         block = self.workflow[self.workflow.index("add-paths:") :]

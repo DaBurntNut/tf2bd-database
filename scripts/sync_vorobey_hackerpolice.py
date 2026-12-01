@@ -647,9 +647,14 @@ def _plan_demotion(
                 and _looks_like_mass_removal(len(removed), len(previous_index.by_steamid), *demotion_impact)
             ):
                 demotion_note = (
+                    # "disappeared upstream" names nothing a reader can check.
+                    # Say which list lost them: the reader is deciding whether
+                    # to override this, and that decision is about whether the
+                    # Vorobey hackerpolice list is healthy right now.
                     f"skipped - {len(removed):,} of {len(previous_index.by_steamid):,} snapshot SteamIDs "
-                    f"disappeared upstream at once ({_demotion_scale(*demotion_impact)}), which looks "
-                    "like an upstream problem, not real removals "
+                    f"disappeared from the Vorobey hackerpolice list at once "
+                    f"({_demotion_scale(*demotion_impact)}), which looks like a fault in that list, "
+                    "not real removals "
                     # Name the control a maintainer can actually reach. This line
                     # is read on a run page by someone who has never typed a
                     # command, and "--allow-mass-demotion" is a dead end there:

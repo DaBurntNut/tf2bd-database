@@ -1708,7 +1708,7 @@ class CliTests(TempDirTestCase):
         snapshot_fixture = self.write_snapshot_fixture(*[hackerpolice_entry(f"[U:1:{n}]") for n in range(400, 461)])
         code, stdout, _ = self.run_cli("--source", str(self.source), "--demote")
         self.assertEqual(code, 0)
-        self.assertIn("looks like an upstream problem", stdout)
+        self.assertIn("looks like a fault in that list", stdout)
         self.assertIn("**61 SteamIDs removed from the Vorobey hackerpolice list", stdout)
         self.assertIn("**not refreshed**", stdout)
         # Demotion was skipped, so the snapshot baseline did not advance.
@@ -1808,7 +1808,7 @@ class CliTests(TempDirTestCase):
         self.assertEqual(code, 0)
         players = json.loads(self.database.read_text(encoding="utf-8"))["players"]
         self.assertEqual(players[0]["attributes"], ["cheater"])
-        self.assertIn("looks like an upstream problem", stdout)
+        self.assertIn("looks like a fault in that list", stdout)
         # Do not advance the snapshot past unapplied removals; they would no
         # longer be available as demotion candidates.
         self.assertEqual(snapshot_fixture.read_bytes(), snapshot_before)
@@ -1821,7 +1821,7 @@ class CliTests(TempDirTestCase):
         self.write_snapshot_fixture(*[hackerpolice_entry(f"[U:1:{n}]") for n in range(400, 461)])
         code, stdout, _ = self.run_cli("--source", str(self.source), "--demote", "--allow-mass-demotion")
         self.assertEqual(code, 0)
-        self.assertNotIn("looks like an upstream problem", stdout)
+        self.assertNotIn("looks like a fault in that list", stdout)
         self.assertEqual(json.loads(self.database.read_text(encoding="utf-8"))["players"], [])
 
     def test_empty_upstream_list_is_an_error_and_writes_nothing(self):

@@ -211,20 +211,33 @@ jobs:
         # that day the run publishes nothing and would otherwise report
         # "nothing to do" -- while removals quietly stay unapplied indefinitely.
         if: steps.sync.outcome == 'success' && steps.sync.outputs.demotion_blocked == 'true'
+        env:
+          # Through the environment, not interpolated into the shell, like every
+          # other expression in this file. The count comes from the sync itself
+          # so the warning states the real number instead of "a lot".
+          GONE: ${{ steps.sync.outputs.snapshot_removed }}
         run: |
           set -euo pipefail
-          echo "::warning::Removals were not applied: too much of the upstream list disappeared at once."
+          # Thousands separators, so this number reads the same as every other
+          # count in the report printed directly below it.
+          GONE=$(printf '%s' "$GONE" | sed -e :a -e 's/\B[0-9]\{3\}\>/,&/;ta')
+          echo "::warning::No entry was demoted: $GONE SteamIDs left the Vorobey hackerpolice list at once."
           {
             echo "> [!WARNING]"
-            echo "> **Nobody was removed from the list today, on purpose.**"
+            echo "> **No player had their \`cheater\` mark taken away today, on purpose.**"
             echo ">"
-            echo "> Too much of the source list disappeared at once, which usually means a"
-            echo "> problem at their end rather than real removals, so the bot left every"
-            echo "> player in place. New cheaters were still added as normal."
+            echo "> $GONE SteamIDs disappeared from the Vorobey hackerpolice list in one go."
+            echo "> That is usually a fault in that list rather than real exonerations, so"
+            echo "> every entry in \`$DATABASE\` keeps the attributes it already had."
             echo ">"
-            echo "> It will keep skipping removals, and saying so here, until the source"
-            echo "> list recovers on its own. To apply them anyway, start this workflow"
-            echo "> again with \"Allow mass demotion\" ticked. The details are below."
+            echo "> New accusations were still applied as usual: any SteamID the Vorobey"
+            echo "> hackerpolice list newly lists as a cheater was marked \`cheater\` in"
+            echo "> \`$DATABASE\`, and the report below names them."
+            echo ">"
+            echo "> Each run from now on will skip these demotions and repeat this warning"
+            echo "> until those SteamIDs reappear on the Vorobey hackerpolice list. To"
+            echo "> demote them anyway, start this workflow again with \"Allow mass"
+            echo "> demotion\" ticked."
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -359,13 +372,16 @@ jobs:
             echo "> [!CAUTION]"
             echo "> **Nothing above was saved.**"
             echo ">"
-            echo "> The changes on this page were worked out correctly, but writing them"
-            echo "> back to this repository failed. The player list is unchanged."
+            echo "> The changes on this page were worked out correctly, but committing"
+            echo "> them to this repository failed. \`$DATABASE\` and \`$SNAPSHOT\` on"
+            echo "> \`$BASE_BRANCH\` are exactly as they were before this run started."
             echo ">"
-            echo "> Nothing is lost. The next run works the same changes out again from"
-            echo "> the current list, so a one-off failure fixes itself tomorrow."
+            echo "> Nothing is lost: the next run reads the Vorobey hackerpolice list"
+            echo "> again and works out the same changes, so a one-off failure fixes"
+            echo "> itself on the next run."
             echo ">"
-            echo "> To see why: open this run's log and find the step marked with a red"
-            echo "> cross. A refused write is usually a permissions or branch-protection"
-            echo "> setting rather than a problem with the player data."
+            echo "> To see why, open this run's log and find the step marked with a red"
+            echo "> cross. A refused commit is normally a repository setting -- Actions"
+            echo "> write permission, or a branch protection rule on"
+            echo "> \`$BASE_BRANCH\` -- and not a problem with the player data."
           } >> "$GITHUB_STEP_SUMMARY"

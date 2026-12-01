@@ -68,7 +68,7 @@ class MassDemotionGuardTests(unittest.TestCase):
         removed, update_snapshot, note, snapshot_note = self.plan(108, 5574, impact=(108, 108))
         self.assertEqual(removed, set())
         self.assertFalse(update_snapshot)
-        self.assertIn("looks like an upstream problem", note)
+        self.assertIn("looks like a fault in that list", note)
         self.assertIn("not refreshed", snapshot_note)
 
     def test_the_smallest_purge_that_matters_is_still_caught(self):
@@ -107,7 +107,7 @@ class MassDemotionGuardTests(unittest.TestCase):
         removed, update_snapshot, note, _ = self.plan(5, 5574, impact=(5, 8))
         self.assertEqual(removed, set())
         self.assertFalse(update_snapshot)
-        self.assertIn("looks like an upstream problem", note)
+        self.assertIn("looks like a fault in that list", note)
 
     def test_the_database_guard_needs_something_to_guard(self):
         # With no demotable entries there is nothing to protect, so the
@@ -206,7 +206,7 @@ class MassDemotionGuardTests(unittest.TestCase):
         removed, update_snapshot, note, snapshot_note = self.plan(51, 100)
         self.assertEqual(removed, set())
         self.assertFalse(update_snapshot)
-        self.assertIn("disappeared upstream at once", note)
+        self.assertIn("disappeared from the Vorobey hackerpolice list at once", note)
         self.assertIn("not refreshed", snapshot_note)
 
     def test_the_guard_counts_snapshot_steamids_not_raw_entries(self):
@@ -229,7 +229,7 @@ class MassDemotionGuardTests(unittest.TestCase):
         removed, update_snapshot, note, _ = self.plan(201, 1000)
         self.assertEqual(removed, set())
         self.assertFalse(update_snapshot)
-        self.assertIn("disappeared upstream at once", note)
+        self.assertIn("disappeared from the Vorobey hackerpolice list at once", note)
 
     def test_exactly_twenty_percent_does_not_trip_the_guard(self):
         removed, update_snapshot, _, note = self.plan(200, 1000)
