@@ -206,16 +206,37 @@ class MassDemotionGuardTests(unittest.TestCase):
         removed, update_snapshot, note, snapshot_note = self.plan(51, 100)
         self.assertEqual(removed, set())
         self.assertFalse(update_snapshot)
-        self.assertIn("are missing from the Vorobey hackerpolice list", note)
+        self.assertIn("missing from the Vorobey hackerpolice list", note)
         self.assertIn("not refreshed", snapshot_note)
 
     def test_the_guard_counts_snapshot_steamids_not_raw_entries(self):
-        # Both figures come from the snapshot's DISTINCT usable SteamIDs, so the
-        # note must not call them "entries" -- that word means raw rows (which
-        # include duplicates and unusable ones) everywhere else in the report.
-        _, _, note, _ = self.plan(51, 100)
-        self.assertIn("51 of 100 SteamIDs in the saved snapshot", note)
-        self.assertNotIn("snapshot entries", note)
+        """Duplicated rows must not dilute the share that trips the brake.
+
+        The snapshot is a list of rows and the same SteamID can occupy several
+        of them. Counting rows inflates the denominator, which quietly raises
+        the bar the brake has to clear: the more duplication upstream ships,
+        the less likely a real collapse is to be caught.
+
+        This was read off the note's own wording until the note stopped
+        carrying figures -- a cumulative count misleads on a second blocked
+        night. Prose was never the right witness anyway. 51 removals against
+        250 distinct SteamIDs is 20.4% and must trip; the same 51 against the
+        300 rows those SteamIDs occupy is 17.0% and would not, so the verdict
+        alone says which number the brake used.
+        """
+        args = SimpleNamespace(demote=True, allow_mass_demotion=False, no_update_snapshot=False)
+        distinct = [hackerpolice_entry(f"[U:1:{1000 + n}]") for n in range(250)]
+        repeats = [hackerpolice_entry(f"[U:1:{1000 + n}]") for n in range(50)]
+        previous = index_of(*distinct, *repeats)
+        self.assertEqual(len(previous.by_steamid), 250, "the index folds duplicate rows")
+        removed = {f"[U:1:{1000 + n}]" for n in range(51)}
+        with self.quiet():
+            kept, update_snapshot, note, _ = sync_module._plan_demotion(
+                args, previous, removed, Path("snapshot.json"), demotion_impact=(0, 0)
+            )
+        self.assertEqual(kept, set(), "20.4% of the distinct SteamIDs is a mass removal")
+        self.assertFalse(update_snapshot)
+        self.assertIsNotNone(note)
 
     def test_many_removals_from_a_large_snapshot_are_normal(self):
         # 100 exceeds the count floor but is only 10% of this snapshot.
@@ -229,7 +250,7 @@ class MassDemotionGuardTests(unittest.TestCase):
         removed, update_snapshot, note, _ = self.plan(201, 1000)
         self.assertEqual(removed, set())
         self.assertFalse(update_snapshot)
-        self.assertIn("are missing from the Vorobey hackerpolice list", note)
+        self.assertIn("missing from the Vorobey hackerpolice list", note)
 
     def test_exactly_twenty_percent_does_not_trip_the_guard(self):
         removed, update_snapshot, _, note = self.plan(200, 1000)

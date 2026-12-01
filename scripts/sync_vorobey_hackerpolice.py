@@ -647,16 +647,16 @@ def _plan_demotion(
                 and _looks_like_mass_removal(len(removed), len(previous_index.by_steamid), *demotion_impact)
             ):
                 demotion_note = (
-                    # Two traps in one sentence. "Disappeared upstream" names
-                    # nothing a reader can check, and "at once" is false from
-                    # the second blocked run onward: the snapshot is kept while
-                    # demotions are paused, so this count is measured against
-                    # that frozen baseline and grows every day the list stays
-                    # broken. Say what it is actually counting.
-                    f"skipped - {len(removed):,} of {len(previous_index.by_steamid):,} SteamIDs in the "
-                    f"saved snapshot are missing from the Vorobey hackerpolice list "
-                    f"({_demotion_scale(*demotion_impact)}), which looks like a fault in that list, "
-                    "not real removals "
+                    # No count, and no percentage. Both are measured against a
+                    # snapshot deliberately frozen while demotions are paused,
+                    # so they only ever climb. Replayed 1,100 then 1,300 then
+                    # 400 missing on three nights: the third night lost the
+                    # fewest yet announced "1,700 ... 39%", up from "1,300 ...
+                    # 36%", reading as an escalation on the night the fault
+                    # began to settle. The two lines above give the figures
+                    # against a named baseline, where they cannot mislead.
+                    "skipped - SteamIDs have gone missing from the Vorobey hackerpolice list "
+                    "in bulk, which looks like a fault in that list, not real removals "
                     # Name the control a maintainer can actually reach. This line
                     # is read on a run page by someone who has never typed a
                     # command, and "--allow-mass-demotion" is a dead end there:
