@@ -201,6 +201,44 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn("steps.sync.outcome == 'success'", block, "publishing must not run after a failed sync")
             self.assertIn("steps.sync.outputs.changed == 'true'", block)
 
+    def test_a_run_that_could_not_save_says_so_on_the_page_it_already_wrote(self):
+        """A red cross is not an explanation; the page has to retract itself.
+
+        The report is appended to the summary before anything publishes, and
+        it states the outcome as fact -- "updated", "attributes are changed".
+        Let the push fail afterward and that page survives unchanged as the
+        only readable account of the run, describing work that was discarded
+        with the runner. The maintainer this is written for has said they
+        would not know where else to look, so the retraction has to land on
+        the same page, and it has to be the last step in the job or failure()
+        cannot have seen the publisher that failed.
+        """
+        steps = [step for step in self.workflow.split("\n      - ") if step.startswith("name: ")]
+        self.assertGreaterEqual(len(steps), 8, "the workflow stopped parsing into steps")
+        retraction = steps[-1]
+        self.assertTrue(
+            retraction.startswith("name: Correct the summary"),
+            f"the retraction must be the last step, found: {retraction.splitlines()[0]}",
+        )
+        condition = next(line for line in retraction.splitlines() if line.strip().startswith("if:"))
+        self.assertIn("failure()", condition)
+        self.assertIn("steps.sync.outcome == 'success'", condition, "a failed sync writes its own caution")
+        self.assertIn('>> "$GITHUB_STEP_SUMMARY"', retraction, "the retraction must reach the summary page")
+        quoted = [
+            line.split('echo "', 1)[1].rsplit('"', 1)[0]
+            for line in retraction.splitlines()
+            if line.strip().startswith('echo "')
+        ]
+        self.assertIn("> [!CAUTION]", quoted)
+        self.assertTrue(
+            all(line.startswith(">") for line in quoted if line),
+            f"every line must stay inside the callout: {quoted}",
+        )
+        self.assertTrue(
+            any("not" in line.lower() and "saved" in line.lower() for line in quoted),
+            f"the retraction must say the changes were not saved: {quoted}",
+        )
+
     def test_the_pull_request_carries_both_files_and_uses_the_report_as_its_body(self):
         block = self.workflow[self.workflow.index("add-paths:") :]
         block = block[: block.index("branch:")]

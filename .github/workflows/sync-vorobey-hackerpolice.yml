@@ -315,3 +315,29 @@ jobs:
               --comment "Closing: the latest successful sync superseded this pull request. A new one is opened automatically the next time the list changes."
             echo "Closed stale bot pull request #$number." >> "$GITHUB_STEP_SUMMARY"
           done
+
+      - name: Correct the summary when the changes could not be saved
+        # The report is appended before anything publishes, and it states the
+        # new entries as fact: "updated", "attributes are changed". If a later
+        # step fails, that page is still the whole story a maintainer gets, and
+        # it reads exactly like a run that worked. A red cross elsewhere in the
+        # interface is not an answer for someone who came here to find out what
+        # happened. Last step in the job, so failure() can see every publisher.
+        if: failure() && steps.sync.outcome == 'success'
+        run: |
+          set -euo pipefail
+          {
+            echo ""
+            echo "> [!CAUTION]"
+            echo "> **Nothing above was saved.**"
+            echo ">"
+            echo "> The changes on this page were worked out correctly, but writing them"
+            echo "> back to this repository failed. The player list is unchanged."
+            echo ">"
+            echo "> Nothing is lost. The next run works the same changes out again from"
+            echo "> the current list, so a one-off failure fixes itself tomorrow."
+            echo ">"
+            echo "> To see why: open this run's log and find the step marked with a red"
+            echo "> cross. A refused write is usually a permissions or branch-protection"
+            echo "> setting rather than a problem with the player data."
+          } >> "$GITHUB_STEP_SUMMARY"
