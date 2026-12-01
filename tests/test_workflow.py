@@ -503,6 +503,76 @@ class WorkflowContractTests(unittest.TestCase):
                         f"or say in a comment directly above continue-on-error why best-effort is correct",
                     )
 
+    def test_a_fallback_keyed_on_a_failure_needs_that_failure_to_be_survivable(self):
+        """The test above reads the pairing one way. This reads it the other.
+
+        A step guarded by ``steps.X.outcome == 'failure'`` can only ever run
+        because X is marked ``continue-on-error``. Without it the job stops at
+        X, so the fallback is skipped, and a recovery path written precisely
+        for that failure never executes.
+
+        Deleting that one line from the pull request step leaves the whole
+        suite green while the manual-branch fallback becomes unreachable: an
+        automatic pull request that fails on permissions would no longer push
+        the branch for a human to open by hand, and the comment above it
+        promising the failure is "handled by the fallback step below" would be
+        false.
+        """
+        for path in self.workflow_files():
+            text = path.read_text(encoding="utf-8")
+            lines = text.splitlines()
+            relied_on = set(re.findall(r"steps\.(\w+)\.outcome == 'failure'", text))
+            for identifier in sorted(relied_on):
+                declaration = next(
+                    (index for index, line in enumerate(lines) if line.strip() == f"id: {identifier}"),
+                    None,
+                )
+                with self.subTest(workflow=path.name, step=identifier):
+                    self.assertIsNotNone(declaration, f"no step declares id: {identifier}")
+                    assert declaration is not None
+                    name, _ = self._enclosing_step(lines, declaration)
+                    step = self._step_text(lines, declaration)
+                    self.assertIn(
+                        "continue-on-error: true",
+                        step,
+                        f"a later step runs only when {identifier} fails, but {name!r} is fatal, "
+                        f"so the job stops there and that step never runs",
+                    )
+
+    def test_the_report_is_shown_even_when_the_run_is_already_failing(self):
+        """The summary step is the one place a red run explains itself.
+
+        Default step conditions mean "only if everything so far worked", which
+        is the opposite of what a report is for. Drop ``always()`` and a run
+        that fails before it -- an unreachable list, an unreadable snapshot --
+        shows a bare red cross with no report, exactly when someone needs to
+        read one. The body already guards on the file existing, so running it
+        on a failed run is safe.
+        """
+        lines = self.workflow.splitlines()
+        index = next(
+            (i for i, line in enumerate(lines) if line.strip() == "- name: Show report in the job summary"),
+            None,
+        )
+        self.assertIsNotNone(index, "no step shows the report")
+        assert index is not None
+        self.assertIn(
+            "if: always()",
+            self._step_text(lines, index),
+            "the report must be written even when an earlier step failed",
+        )
+
+    @staticmethod
+    def _step_text(lines: list[str], index: int) -> str:
+        """The whole step containing ``lines[index]``, from its name to the next step."""
+        start = index
+        while start > 0 and not lines[start].strip().startswith("- name:"):
+            start -= 1
+        end = start + 1
+        while end < len(lines) and not lines[end].strip().startswith("- name:"):
+            end += 1
+        return "\n".join(lines[start:end])
+
     @staticmethod
     def _enclosing_step(lines: list[str], index: int) -> tuple[str, str | None]:
         """Name and id of the step containing ``lines[index]``, scanning upward."""
