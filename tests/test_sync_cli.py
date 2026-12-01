@@ -1492,6 +1492,28 @@ class CliTests(TempDirTestCase):
         self.assertEqual(players["[U:1:100]"], ["cheater"])
         self.assertEqual(players["[U:1:200]"], ["cheater", "racist"])
 
+    def test_an_entry_written_as_a_steamid64_is_still_matched(self):
+        """Someone pasting from a Steam profile writes 76561197960265828, not [U:1:100].
+
+        Both name the same account and the schema allows either, so an
+        upstream list naming the short form has to reach this entry.
+        Matching on the text as written would miss it in silence: the person
+        stays suspicious run after run, no table says why, and nothing fails.
+        A bare number is checked beside the string because JSON allows both
+        and a pasted ID arrives unquoted as often as not.
+        """
+        for written in ("76561197960265828", 76561197960265828):
+            with self.subTest(written=written):
+                self.database.write_text(
+                    dumps({"$schema": "x", "file_info": {}, "players": [player(written, ["suspicious"])]}),
+                    encoding="utf-8",
+                )
+                code, _, _ = self.run_cli("--source", str(self.source))
+                self.assertEqual(code, 0)
+                players = json.loads(self.database.read_text(encoding="utf-8"))["players"]
+                self.assertEqual(len(players), 1)  # Matched in place, not added again alongside the short form.
+                self.assertEqual(players[0]["attributes"], ["cheater"])
+
     def test_second_run_reports_no_changes(self):
         self.run_cli("--source", str(self.source))
         code, stdout, _ = self.run_cli("--source", str(self.source))
