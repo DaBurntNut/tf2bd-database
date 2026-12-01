@@ -1757,6 +1757,19 @@
 		},
 		{
 			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "SrShaDowTH",
+				"time": 1796141597
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:659356129]"
+		},
+		{
+			"attributes": [
 				"cheater"
 			],
 			"last_seen": {
@@ -2949,6 +2962,19 @@
 				"Silent Aim, ESP & Crit Bucket"
 			],
 			"steamid": "[U:1:830539294]"
+		},
+		{
+			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "mochi",
+				"time": 1796142374
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"niggas\""
+			],
+			"steamid": "[U:1:830557454]"
 		},
 		{
 			"attributes": [
