@@ -166,6 +166,35 @@ class WorkflowContractTests(unittest.TestCase):
         for hidden in re.findall(r"'(--[a-z][a-z-]*)'", self.workflow):
             self.assertIn(hidden, options)
 
+    def test_every_optional_flag_it_declares_is_actually_passed(self):
+        """A tickbox wired to nothing is worse than no tickbox at all.
+
+        Each optional flag travels in two halves: an ``env:`` entry that turns
+        the input into a flag or an empty string, and a ``$VAR`` on the sync
+        command line that spends it. Every existing check guards the first
+        half -- the input stays boolean, the expression stays conditional, the
+        flag names a real option -- and nothing guards the second.
+
+        Delete either ``$VAR`` line and the whole suite still passes while the
+        control silently stops working. For ``allow_mass_demotion`` that kills
+        the one escape hatch every paused-demotion message tells a maintainer
+        to use. For ``dry_run`` it is worse than silence: someone ticks "report
+        the changes without updating the database" and the bot writes anyway.
+        """
+        invocation = self.sync_invocation()
+        declared = re.findall(
+            r"^\s*([A-Z][A-Z0-9_]*): \$\{\{ inputs\.[a-z_]+ && '(--[a-z][a-z-]*)' \|\| '' \}\}$",
+            self.workflow,
+            re.MULTILINE,
+        )
+        self.assertTrue(declared, "the sync step should declare its optional flags through the environment")
+        for name, flag in declared:
+            self.assertIn(
+                f"${name}",
+                invocation,
+                f"{name} carries {flag} but the sync command never spends it, so the input does nothing",
+            )
+
     def test_it_always_demotes(self):
         """Without --demote the bot never applies a single demotion."""
         self.assertIn("--demote", set(re.findall(r"--[a-z][a-z-]*", self.sync_invocation())))
