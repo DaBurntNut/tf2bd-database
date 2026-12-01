@@ -211,29 +211,24 @@ jobs:
         # that day the run publishes nothing and would otherwise report
         # "nothing to do" -- while removals quietly stay unapplied indefinitely.
         if: steps.sync.outcome == 'success' && steps.sync.outputs.demotion_blocked == 'true'
-        env:
-          # Through the environment, not interpolated into the shell, like every
-          # other expression in this file. The count comes from the sync itself
-          # so the warning states the real number instead of "a lot".
-          GONE: ${{ steps.sync.outputs.snapshot_removed }}
         run: |
           set -euo pipefail
-          # Thousands separators, so this number reads the same as every other
-          # count in the report printed directly below it.
-          GONE=$(printf '%s' "$GONE" | sed -e :a -e 's/\B[0-9]\{3\}\>/,&/;ta')
-          echo "::warning::No entry was demoted: $GONE SteamIDs are missing from the Vorobey hackerpolice list."
+          # No count here on purpose. It is cumulative -- the saved snapshot is
+          # frozen while demotions are paused -- so a figure printed day after
+          # day climbs without the fault getting worse, and reads as though it
+          # did. The decision this box asks for is the same whether 1,300 or
+          # 3,900 are missing, and the exact figures are in the report below.
+          echo "::warning::No entry was demoted: SteamIDs are missing from the Vorobey hackerpolice list in bulk."
           {
             echo "> [!WARNING]"
             echo "> **Demotions paused. Promotions applied as normal.**"
             echo ">"
-            echo "> $GONE SteamIDs in the last saved copy of the Vorobey hackerpolice list"
-            echo "> are missing from it today, which usually means a fault in that list, so"
-            echo "> nothing in \`$DATABASE\` was demoted."
+            echo "> SteamIDs have gone missing from the Vorobey hackerpolice list in bulk,"
+            echo "> which usually means a fault in that list, so nothing in \`$DATABASE\`"
+            echo "> was demoted."
             echo ">"
-            echo "> This repeats every run, and the count keeps growing, until those"
-            echo "> SteamIDs come back: the saved copy is deliberately not updated while"
-            echo "> demotions are paused. To demote anyway, re-run this workflow with"
-            echo "> \"Allow mass demotion\" ticked."
+            echo "> This repeats until they come back. To demote anyway, re-run this"
+            echo "> workflow with \"Allow mass demotion\" ticked."
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -368,12 +363,10 @@ jobs:
             echo "> [!CAUTION]"
             echo "> **This run saved nothing.**"
             echo ">"
-            echo "> The changes in the report above were worked out correctly, but the"
-            echo "> commit that stores them failed, so \`$DATABASE\` and \`$SNAPSHOT\` on"
-            echo "> \`$BASE_BRANCH\` are unchanged. The next run redoes the same work, so"
-            echo "> a one-off failure clears itself."
+            echo "> The changes in the report above were worked out correctly, but saving"
+            echo "> them failed: \`$DATABASE\` and \`$SNAPSHOT\` on \`$BASE_BRANCH\` are"
+            echo "> unchanged. The next run redoes the same work."
             echo ">"
-            echo "> Why: see the step with a red cross in this run's log. Usually a"
-            echo "> repository setting -- Actions write permission, or a branch"
-            echo "> protection rule on \`$BASE_BRANCH\` -- not the player data."
+            echo "> Why: see the step with a red cross in this run's log. Usually Actions"
+            echo "> write permission or a branch protection rule, not the player data."
           } >> "$GITHUB_STEP_SUMMARY"

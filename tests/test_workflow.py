@@ -233,11 +233,6 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("[!WARNING]", flag, "the box has to read as a warning, not as a detail")
         self.assertIn("::warning::", flag, "a run annotation puts it in the run's own list")
         self.assertNotIn("exit 1", flag, "a correct refusal must not turn the run red")
-        # Precision, because this is the whole explanation a maintainer gets.
-        # "the source list" and "nothing was removed" are both true and both
-        # useless: they leave a reader guessing which list broke and which of
-        # their files was left alone.
-        self.assertIn("snapshot_removed", flag, "the count must come from the run, not from prose")
         quoted = [
             line.split('echo "', 1)[1].rsplit('"', 1)[0]
             for line in flag.splitlines()
@@ -248,9 +243,17 @@ class WorkflowContractTests(unittest.TestCase):
             f"every line must stay inside the callout: {quoted}",
         )
         box = "\n".join(quoted)
+        # Name what a reader would otherwise have to guess: which list lost the
+        # entries, and which file was left alone.
         self.assertIn("Vorobey hackerpolice list", box, "name the list that lost the entries")
         self.assertIn("$DATABASE", box, "name the file whose entries were left alone")
-        self.assertIn("$GONE", box, "the box itself must state how many disappeared, not 'a lot'")
+        # But no count. It is measured against a snapshot deliberately frozen
+        # while demotions are paused, so the same unchanged fault prints a
+        # bigger number every run -- 1,300, then 2,600, then 3,900 -- and reads
+        # like an escalation. The override decision does not depend on the
+        # figure, and the report printed directly below carries the exact one.
+        self.assertNotIn("snapshot_removed", flag, "a cumulative count reads as a daily one")
+        self.assertNotRegex(box, r"\d", f"no digits in the box; the report below has the figures: {box}")
 
     def test_the_blocked_demotion_note_names_a_control_that_exists(self):
         """Advice that names a thing the reader cannot find is worse than none.
