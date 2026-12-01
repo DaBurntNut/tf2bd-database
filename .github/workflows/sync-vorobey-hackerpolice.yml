@@ -244,7 +244,13 @@ jobs:
           # Check the worktree, not only the branch ref; the action may already have committed changes.
           if [ -n "$(git status --porcelain -- "$DATABASE" "$SNAPSHOT")" ]; then
             git checkout -B "$BOT_BRANCH"
-            git add -- "$DATABASE" "$SNAPSHOT"
+            # --force survives an ignore rule the maintainer added for their
+            # own reasons. Such a rule never applies to these two files --
+            # both are tracked -- but a pathspec that merely looks ignored
+            # still exits non-zero, and set -e would end the job right here
+            # with the changes staged and uncommitted. The pathspec stays
+            # these two files, so --force cannot widen what is staged.
+            git add --force -- "$DATABASE" "$SNAPSHOT"
             git commit -m "Sync the Vorobey hackerpolice matches"
           fi
           if ! git rev-parse --verify --quiet "refs/heads/$BOT_BRANCH" > /dev/null; then
@@ -284,7 +290,8 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- "$DATABASE" "$SNAPSHOT"
+          # --force for the reason given on the same command in the step above.
+          git add --force -- "$DATABASE" "$SNAPSHOT"
           git commit -m "Sync the Vorobey hackerpolice matches"
           git push
 

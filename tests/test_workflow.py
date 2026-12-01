@@ -985,11 +985,20 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertIn("timeout-minutes:", sync_block)  # Bound the job so a stalled fetch cannot run indefinitely.
 
     def test_publishing_steps_stage_only_the_two_data_files(self):
-        """`git add -A` would publish whatever else happens to be in the workspace."""
+        """`git add -A` would publish whatever else happens to be in the workspace.
+
+        --force is required on both, and widens nothing: the pathspec is still
+        these two files. It is there because an ignore rule the maintainer
+        added for their own reasons -- "snapshot/" is enough -- makes the
+        command exit non-zero even though both files are tracked and stage
+        correctly. Under set -e that ends the publishing step, so an unrelated
+        line in .gitignore would stop the bot publishing anything.
+        """
         workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
         self.assertNotIn("git add -A", workflow)
         self.assertNotIn("git add .", workflow)
-        self.assertEqual(workflow.count('git add -- "$DATABASE" "$SNAPSHOT"'), 2)
+        self.assertNotIn('git add -- "$DATABASE"', workflow)  # The unforced form; see above.
+        self.assertEqual(workflow.count('git add --force -- "$DATABASE" "$SNAPSHOT"'), 2)
         self.assertIn("compare/$BASE_BRANCH...$BOT_BRANCH?expand=1", workflow)
 
     def test_fallback_fetch_populates_the_remote_tracking_ref_before_a_leased_push(self):
