@@ -24,7 +24,6 @@ from _support import (
 
 import playerlist
 import policy
-import python_version_check as checker
 import sources
 import sync_vorobey_hackerpolice as sync_module
 from playerlist import (
@@ -36,6 +35,19 @@ from policy import is_racist_proof
 from sources import (
     load_snapshot,
 )
+
+# The monthly Python-version check is a separate tool: the daily sync never
+# imports it, and a maintainer may reasonably keep the sync without it. A plain
+# import made this whole module fail to load in that case, taking all of its
+# tests -- the ones that guard the sync itself -- down with a feature the sync
+# does not use. One test below needs it; everything else here does not.
+try:
+    import python_version_check as checker
+except ImportError:
+    checker = None
+
+_HAS_CHECKER = checker is not None
+_NEEDS_CHECKER = "needs scripts/python_version_check.py, which the daily sync never imports"
 
 
 class WorkflowContractTests(unittest.TestCase):
@@ -1104,6 +1116,7 @@ class RepositoryDataTests(unittest.TestCase):
             self.assertEqual(len(condition), 1, f"{name} must have exactly one condition")
             self.assertIn("steps.sync.outcome == 'success'", condition[0], f"{name} can run after a failed sync")
 
+    @unittest.skipUnless(_HAS_CHECKER, _NEEDS_CHECKER)
     def test_the_shell_and_the_checker_are_equally_strict_about_PYTHON_VERSION(self):
         """Two parsers read the same line; the looser one runs first.
 

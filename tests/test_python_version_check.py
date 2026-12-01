@@ -906,12 +906,25 @@ class RealRepositoryTests(unittest.TestCase):
         workflow = (self.root / checker.DEFAULT_WORKFLOW).read_text(encoding="utf-8")
         self.assertRegex(checker.current_series(workflow), r"^\d+\.\d+$")
 
-    def test_the_default_paths_exist(self):
-        self.assertTrue((self.root / checker.DEFAULT_WORKFLOW).is_file())
-        self.assertTrue((self.root / checker.DEFAULT_PYPROJECT).is_file())
+    #: The pins file belongs to the maintainer: the daily sync never reads it,
+    #: only this monthly check does. test_no_test_reads_a_file_the_bot_does_not
+    #: _need in test_workflow.py bars tests from depending on such a file --
+    #: the checks gate the scheduled run, so anything that can go red over a
+    #: maintainer's file is an off-switch for the bot. That rule is enforced by
+    #: searching the tests for the file's NAME, and the two tests below reach
+    #: it through checker.DEFAULT_PYPROJECT instead, which is how they slipped
+    #: past. Gated on its presence now: in CI the file is there and both run
+    #: exactly as before, and a missing one can no longer stop the sync.
+    _PINS = root / checker.DEFAULT_PYPROJECT
+    _NEEDS_PINS = "needs the pins file, which belongs to the maintainer and the sync never reads"
 
+    def test_the_default_workflow_path_exists(self):
+        """The workflow the monthly check edits is the bot's own file."""
+        self.assertTrue((self.root / checker.DEFAULT_WORKFLOW).is_file())
+
+    @unittest.skipUnless(_PINS.is_file(), _NEEDS_PINS)
     def test_every_pinned_tool_is_a_name_and_an_exact_version(self):
-        pins = checker.pinned_tools((self.root / checker.DEFAULT_PYPROJECT).read_text(encoding="utf-8"))
+        pins = checker.pinned_tools(self._PINS.read_text(encoding="utf-8"))
         self.assertGreaterEqual(len(pins), 5)
         for name, version in pins.items():
             with self.subTest(tool=name):
