@@ -221,7 +221,7 @@ jobs:
           echo "::warning::No entry was demoted: SteamIDs are missing from the Vorobey hackerpolice list in bulk."
           {
             echo "> [!WARNING]"
-            echo "> **Demotions paused. Promotions applied as normal.**"
+            echo "> **Demotions paused. Promotions unaffected.**"
             echo ">"
             echo "> SteamIDs have gone missing from the Vorobey hackerpolice list in bulk,"
             echo "> which usually means a fault in that list, so nothing in \`$DATABASE\`"

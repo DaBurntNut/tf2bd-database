@@ -254,6 +254,32 @@ class WorkflowContractTests(unittest.TestCase):
         # figure, and the report printed directly below carries the exact one.
         self.assertNotIn("snapshot_removed", flag, "a cumulative count reads as a daily one")
         self.assertNotRegex(box, r"\d", f"no digits in the box; the report below has the figures: {box}")
+        # This box is written before anything is saved, so it cannot report a
+        # save as done. It once opened "Promotions applied as normal", which a
+        # failed commit turned into a lie in bold at the top of the page --
+        # retracted only by the CAUTION box far below. Claims about the
+        # database are only safe here when they are negative ("was demoted"),
+        # because a refusal stays a refusal whether or not the run saves.
+        saving = [
+            index
+            for index, name in enumerate(names)
+            if name
+            in {
+                "Open or update pull request",
+                "Push branch and link a manual pull request",
+                "Commit directly to the default branch",
+            }
+        ]
+        self.assertLess(
+            names.index("Flag a demotion the brake refused to apply"),
+            min(saving),
+            "the box is written before any save, so it must not describe one",
+        )
+        self.assertNotRegex(
+            box,
+            r"\b(applied|saved|committed|published|written)\b",
+            f"the box cannot claim a save it runs too early to know about: {box}",
+        )
 
     def test_the_blocked_demotion_note_names_a_control_that_exists(self):
         """Advice that names a thing the reader cannot find is worse than none.
