@@ -10,6 +10,7 @@ import io
 import json
 import os
 import random
+import re
 import runpy
 import stat
 import subprocess
@@ -1491,6 +1492,52 @@ class CliTests(TempDirTestCase):
         }
         self.assertEqual(players["[U:1:100]"], ["cheater"])
         self.assertEqual(players["[U:1:200]"], ["cheater", "racist"])
+
+    def test_the_closing_line_names_every_entry_the_run_really_changed(self):
+        """ "nothing else is modified" is a promise, and only the written file can check it.
+
+        Twenty-five tests pin that sentence and every one of them hands the
+        renderer a summary built for the occasion, so they agree with each
+        other by construction. None opens the database the run wrote. A
+        change applied without reaching that summary keeps all of them
+        passing while the sentence quietly under-reports -- and the sentence
+        is exactly what a reviewer leans on to believe the diff holds no
+        surprises. Compare the two ends instead: what is on disk afterward,
+        against what the closing line admits to.
+        """
+        changing = [player(f"[U:1:{n}]", ["suspicious"]) for n in range(300, 312)]
+        settled = [
+            player("[U:1:900]", ["cheater"]),  # On the upstream list and already correct.
+            player("[U:1:901]", ["suspicious"]),  # Not on the upstream list at all.
+        ]
+        self.database.write_text(
+            dumps({"$schema": "x", "file_info": {}, "players": [*changing, *settled]}), encoding="utf-8"
+        )
+        self.source.write_text(
+            dumps(
+                {
+                    "$schema": "x",
+                    "file_info": {},
+                    "players": [hackerpolice_entry(f"[U:1:{n}]") for n in (*range(300, 309), 900)],
+                }
+            ),
+            encoding="utf-8",
+        )
+        snapshot = {
+            p["steamid"]: json.dumps(p, sort_keys=True) for p in json.loads(self.database.read_text("utf-8"))["players"]
+        }
+        report_file = self.root / "report.md"
+        code, _, _ = self.run_cli("--source", str(self.source), "--report", str(report_file))
+        self.assertEqual(code, 0)
+        written = {
+            p["steamid"]: json.dumps(p, sort_keys=True) for p in json.loads(self.database.read_text("utf-8"))["players"]
+        }
+        really_changed = {key for key, value in snapshot.items() if value != written.get(key)}
+        self.assertEqual(len(really_changed), 9)  # Vacuous unless the run actually changed something.
+        closing = next(
+            line for line in report_file.read_text(encoding="utf-8").splitlines() if "nothing else is modified" in line
+        )
+        self.assertEqual(set(re.findall(r"\[U:1:\d+\]", closing)), really_changed)
 
     def test_an_entry_written_as_a_steamid64_is_still_matched(self):
         """Someone pasting from a Steam profile writes 76561197960265828, not [U:1:100].
