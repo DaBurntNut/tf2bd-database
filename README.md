@@ -27,7 +27,10 @@ UTC**, about an hour late, while the upstream repository — running the
 identical cron line — started between **12:19 and 16:13 UTC**, a median of
 **8.5 hours** late. Read it as "once a day"; nothing in the bot depends on
 the time of day. Scheduled runs do not change the
-default branch until you merge that pull request. A manual run from the default
+default branch until you merge that pull request. The bot rebuilds its pull
+request branch from the default branch every time it has something to publish,
+so a commit pushed onto that branch is replaced by the next run: correct the
+entry on the default branch, or merge first and then edit. A manual run from the default
 branch (**Actions → Run workflow**) can instead open a pull request, commit
 directly, or only report a dry run; a dispatch from another branch runs the
 read-only checks but never the write-capable sync.
