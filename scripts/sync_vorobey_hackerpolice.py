@@ -650,7 +650,13 @@ def _plan_demotion(
                     f"skipped - {len(removed):,} of {len(previous_index.by_steamid):,} snapshot SteamIDs "
                     f"disappeared upstream at once ({_demotion_scale(*demotion_impact)}), which looks "
                     "like an upstream problem, not real removals "
-                    "(re-run with --allow-mass-demotion to force)"
+                    # Name the control a maintainer can actually reach. This line
+                    # is read on a run page by someone who has never typed a
+                    # command, and "--allow-mass-demotion" is a dead end there:
+                    # the workflow offers the same thing as a tickbox, so say so
+                    # and keep the flag for anyone running it by hand.
+                    '(to apply them anyway, start this workflow again with "Allow mass demotion" '
+                    "ticked, or pass --allow-mass-demotion when running it yourself)"
                 )
                 LOGGER.warning("Demotion %s.", demotion_note)
                 removed = set()

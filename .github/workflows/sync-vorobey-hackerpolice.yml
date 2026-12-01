@@ -30,7 +30,10 @@ on:
         type: boolean
         default: false
       allow_mass_demotion:
-        description: "Demote even if a large share of the snapshot disappeared upstream (e.g. after a long absence)"
+        # The skipped-demotion note tells a maintainer to tick "Allow mass
+        # demotion"; GitHub shows this description as the label, so the two
+        # have to start with the same words or the instruction points nowhere.
+        description: "Allow mass demotion: demote even if a large share of the snapshot disappeared upstream"
         type: boolean
         default: false
 

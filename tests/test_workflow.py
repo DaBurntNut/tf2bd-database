@@ -7,6 +7,7 @@ import ast
 import builtins
 import fnmatch
 import importlib
+import inspect
 import os
 import re
 import shutil
@@ -200,6 +201,29 @@ class WorkflowContractTests(unittest.TestCase):
         for block in blocks:
             self.assertIn("steps.sync.outcome == 'success'", block, "publishing must not run after a failed sync")
             self.assertIn("steps.sync.outputs.changed == 'true'", block)
+
+    def test_the_blocked_demotion_note_names_a_control_that_exists(self):
+        """Advice that names a thing the reader cannot find is worse than none.
+
+        When the brake stops a mass demotion, the note is the only guidance
+        anyone gets, and it is read on a run page by someone who has never
+        typed a command. It therefore names the tickbox on the Run workflow
+        dialog -- where GitHub shows an input's description as its label. The
+        quoted words and that description have to agree, or the instruction
+        sends a maintainer looking for a control that is labelled something
+        else entirely.
+        """
+        source = inspect.getsource(sync_module._plan_demotion)
+        quoted = re.search(r'again with "([^"]+)" ', source)
+        self.assertIsNotNone(quoted, "the skipped-demotion note must name the option to tick")
+        label = quoted.group(1)
+        description = re.search(r"allow_mass_demotion:\n(?:\s*#[^\n]*\n)*\s*description: \"([^\"]+)\"", self.workflow)
+        self.assertIsNotNone(description, "the workflow must offer the override as an input")
+        self.assertTrue(
+            description.group(1).lower().startswith(label.lower()),
+            f"the note says to tick {label!r}, the dialog shows {description.group(1)!r}",
+        )
+        self.assertIn("--allow-mass-demotion", source, "keep the flag for anyone running it by hand")
 
     def test_a_run_that_could_not_save_says_so_on_the_page_it_already_wrote(self):
         """A red cross is not an explanation; the page has to retract itself.
