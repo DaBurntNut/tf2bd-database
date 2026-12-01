@@ -66,17 +66,71 @@ class WorkflowContractTests(unittest.TestCase):
     def setUpClass(cls):
         cls.workflow = cls.workflow_path.read_text(encoding="utf-8")
 
-    def workflow_files(self) -> list[Path]:
-        """Every workflow in the repository, newest rules applied to all of them.
+    #: The workflows this bot owns. The rules below are ours -- SHA-pinned
+    #: actions, no blanket permissions, nothing untrusted reaching a shell --
+    #: and they apply to these two files.
+    OWN_WORKFLOWS: ClassVar[tuple[str, ...]] = (
+        "python-version-check.yml",
+        "sync-vorobey-hackerpolice.yml",
+    )
 
-        Returning the list from one place keeps a new workflow from inheriting
-        none of the rules below, and the assertion means a glob that stops
-        matching fails loudly instead of turning every caller into a test that
-        scans nothing and passes.
+    #: A workflow that runs one of these is running this bot, whatever it is
+    #: called, so it must be listed above and held to the same rules.
+    OWN_ENTRY_POINTS: ClassVar[tuple[str, ...]] = (
+        "scripts/sync_vorobey_hackerpolice.py",
+        "scripts/python_version_check.py",
+    )
+
+    def workflow_files(self) -> list[Path]:
+        """The bot's own workflows, by name, with the rules below applied to all.
+
+        Deliberately NOT a glob of the directory. A glob applied this suite's
+        security rules to every workflow in the repository, including any the
+        maintainer adds for their own purposes -- and an ordinary one fails
+        six of them at once: actions/checkout@v4 is not a SHA, permissions are
+        not {}, a continue-on-error step has no handler, a commit message
+        reaches a shell. The checks gate the scheduled sync, so adding a
+        perfectly normal workflow of their own would have stopped the bot.
+
+        That is the rule in test_a_change_to_any_file_the_suite_reads_runs_the
+        _checks, and the glob broke it in a self-reinforcing way: reading
+        every workflow made every workflow a file the suite reads, which then
+        required every workflow to sit in the sync's paths filter too.
+
+        Naming the files cannot let one of OUR new workflows escape the rules
+        either -- test_no_workflow_of_ours_escapes_these_rules fails if a
+        workflow runs the bot without being listed here.
         """
-        paths = sorted((self.root / ".github" / "workflows").glob("*.yml"))
+        directory = self.root / ".github" / "workflows"
+        paths = [directory / name for name in self.OWN_WORKFLOWS if (directory / name).is_file()]
         self.assertGreaterEqual(len(paths), 2, "expected the sync and the version check")
         return paths
+
+    def test_no_workflow_of_ours_escapes_these_rules(self):
+        """A workflow that runs the bot must be on the list above.
+
+        The list is what keeps the rules off the maintainer's workflows; this
+        is what keeps ours from slipping out of them. Ownership is decided by
+        what a workflow RUNS, not by its name, so renaming one changes
+        nothing. A file that merely sits in the directory is read here and
+        nowhere else, and is never held to any rule -- undecodable bytes and
+        unreadable files included, both of which are skipped rather than
+        raised.
+        """
+        directory = self.root / ".github" / "workflows"
+        runs_the_bot = []
+        for path in sorted(directory.glob("*.y*ml")):
+            try:
+                text = path.read_bytes().decode("utf-8", "ignore")
+            except OSError:
+                continue
+            if any(entry in text for entry in self.OWN_ENTRY_POINTS):
+                runs_the_bot.append(path.name)
+        self.assertEqual(
+            runs_the_bot,
+            sorted(self.OWN_WORKFLOWS),
+            "a workflow runs this bot without being listed in OWN_WORKFLOWS, so the rules above skip it",
+        )
 
     def jobs(self) -> dict[str, str]:
         """Split the jobs: mapping into one string per job."""
@@ -341,10 +395,12 @@ class WorkflowContractTests(unittest.TestCase):
         here will object, because a test that fails over one of them would
         take the bot offline over a file the bot never reads.
 
-        Both workflows are on the list. The security assertions above read
-        every file in .github/workflows, so a second workflow arriving made
-        it a file the suite reads -- and the rule in this docstring applies
-        to it the moment that became true.
+        Both of OUR workflows are on the list, because the assertions above
+        read them. A workflow the maintainer adds is not: nothing here reads
+        it, so by the rule in this docstring it must not be able to fail a
+        check. That is why workflow_files() names our two rather than globbing
+        the directory -- globbing made every workflow a file the suite reads,
+        which dragged the maintainer's into this list too.
         """
         block = self.workflow.split("  pull_request:\n", 1)[1].split("\npermissions:", 1)[0]
         patterns = re.findall(r'^\s+- "([^"]+)"', block, re.MULTILINE)
@@ -353,9 +409,9 @@ class WorkflowContractTests(unittest.TestCase):
         def covered(name: str) -> bool:
             return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
 
-        # Derived, not listed: the assertions above glob this directory, so a
-        # third workflow is covered the day it is added rather than the day
-        # somebody remembers to extend a literal list.
+        # Derived from OWN_WORKFLOWS, so a workflow of ours is covered as soon
+        # as it is listed there -- and one the maintainer adds never is,
+        # because no assertion here reads it.
         workflows = [f".github/workflows/{path.name}" for path in self.workflow_files()]
         self.assertGreaterEqual(len(workflows), 2)
         for name in (
