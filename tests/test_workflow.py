@@ -202,6 +202,47 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn("steps.sync.outcome == 'success'", block, "publishing must not run after a failed sync")
             self.assertIn("steps.sync.outputs.changed == 'true'", block)
 
+    def test_a_refused_removal_is_announced_above_the_report(self):
+        """ "Nothing to do" is the one thing a blocked demotion does not mean.
+
+        The brake keeps every player in place when too much of the upstream
+        list vanishes at once. Promotions still run, so on most days a pull
+        request carries the explanation. On a day with no promotions nothing
+        is published at all, and the run then looks exactly like a quiet day
+        while removals stay unapplied indefinitely -- a state that persists
+        until a person decides, and that nothing else on the page announces.
+
+        It stays green deliberately: the refusal is correct, it is the safe
+        direction to fail in, and a daily red cross for a self-healing
+        condition teaches a maintainer to ignore red. So the run says it in
+        words instead, above the report, where someone checking whether they
+        are needed will actually see it.
+        """
+        steps = [step for step in self.workflow.split("\n      - ") if step.startswith("name: ")]
+        names = [step.split("\n", 1)[0].removeprefix("name: ").strip() for step in steps]
+        flag = next((step for step in steps if step.startswith("name: Flag a demotion")), None)
+        self.assertIsNotNone(flag, "no step announces a refused removal")
+        self.assertLess(
+            names.index("Flag a demotion the brake refused to apply"),
+            names.index("Show report in the job summary"),
+            "the warning must be written before the report or it lands below it",
+        )
+        condition = next(line for line in flag.splitlines() if line.strip().startswith("if:"))
+        self.assertIn("steps.sync.outputs.demotion_blocked == 'true'", condition)
+        self.assertIn("steps.sync.outcome == 'success'", condition)
+        self.assertIn("[!WARNING]", flag, "the box has to read as a warning, not as a detail")
+        self.assertIn("::warning::", flag, "a run annotation puts it in the run's own list")
+        self.assertNotIn("exit 1", flag, "a correct refusal must not turn the run red")
+        quoted = [
+            line.split('echo "', 1)[1].rsplit('"', 1)[0]
+            for line in flag.splitlines()
+            if line.strip().startswith('echo "') and "::warning::" not in line
+        ]
+        self.assertTrue(
+            all(line.startswith(">") for line in quoted if line),
+            f"every line must stay inside the callout: {quoted}",
+        )
+
     def test_the_blocked_demotion_note_names_a_control_that_exists(self):
         """Advice that names a thing the reader cannot find is worse than none.
 

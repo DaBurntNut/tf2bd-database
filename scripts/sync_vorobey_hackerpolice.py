@@ -764,6 +764,12 @@ def run(args: argparse.Namespace) -> int:
         snapshot_changed=snapshot_changed,
         snapshot_added=added_count,
         snapshot_removed=removed_count,
+        # A blocked demotion is a refusal, not a failure: the run is correct
+        # and exits 0. But on a day with no promotions it also produces no
+        # changes, and the workflow would then announce "nothing to do" --
+        # which is the one thing that did not happen. Publish the state so the
+        # run can say what it actually did.
+        demotion_blocked=bool(demotion_note and demotion_note.startswith("skipped")),
     )
 
     # Print before the report file is written. Showing the summary cannot fail in a way

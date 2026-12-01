@@ -203,6 +203,31 @@ jobs:
             $ALLOW_MASS_DEMOTION \
             --demote
 
+      - name: Flag a demotion the brake refused to apply
+        # Runs before the report so the box lands at the top of the page, which
+        # is the only part read by someone checking whether anything needs them.
+        # Not a failure: the run is correct, promotions still happened, and the
+        # refusal clears itself when upstream recovers. But with no promotions
+        # that day the run publishes nothing and would otherwise report
+        # "nothing to do" -- while removals quietly stay unapplied indefinitely.
+        if: steps.sync.outcome == 'success' && steps.sync.outputs.demotion_blocked == 'true'
+        run: |
+          set -euo pipefail
+          echo "::warning::Removals were not applied: too much of the upstream list disappeared at once."
+          {
+            echo "> [!WARNING]"
+            echo "> **Nobody was removed from the list today, on purpose.**"
+            echo ">"
+            echo "> Too much of the source list disappeared at once, which usually means a"
+            echo "> problem at their end rather than real removals, so the bot left every"
+            echo "> player in place. New cheaters were still added as normal."
+            echo ">"
+            echo "> It will keep skipping removals, and saying so here, until the source"
+            echo "> list recovers on its own. To apply them anyway, start this workflow"
+            echo "> again with \"Allow mass demotion\" ticked. The details are below."
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Show report in the job summary
         if: always()
         run: |
