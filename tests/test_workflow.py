@@ -641,22 +641,42 @@ class RepositoryDataTests(unittest.TestCase):
         "whilst": "while",
     }
 
-    def test_the_project_is_written_in_us_english(self):
-        """Every shipped text file uses US spellings.
+    #: Where this bot's own prose lives: the code, and the workflows that run
+    #: it. Read as a fixed list rather than by walking the repository, so that
+    #: a file this tool does not own cannot reach the guard below.
+    OWN_SOURCES: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("scripts", "*.py"),
+        ("tests", "*.py"),
+        (".github/workflows", "*.yml"),
+        (".github/workflows", "*.yaml"),
+    )
 
-        The owner asked for US English. Prose rots silently, so this walks the
+    def test_the_project_is_written_in_us_english(self):
+        """Every file this bot owns uses US spellings.
+
+        The owner asked for US English. Prose rots silently, so this reads the
         real files rather than trusting a note: comments and docstrings count,
         because they are what a contributor copies the next sentence from.
+
+        Scoped to the paths above, NOT the whole repository, for the reason
+        given at test_no_test_reads_a_file_the_bot_does_not_need: a check that
+        can fail over a file the sync never reads is an off-switch for the
+        sync. That rule is enforced by searching the tests for the names of
+        maintainer-owned files, and a walk of the tree slipped past it by
+        naming nothing -- it reached README.md, pyproject.toml and the
+        Dependabot config anyway, the three the rule exists to exclude.
+
+        So this repository can carry anything else: a vendored library, notes,
+        an image, a game binary, a file that is not even UTF-8. None of it is
+        opened here, none of it can turn the bot off, and none of it has to be
+        present either -- every path below is matched only if it exists.
         """
-        suffixes = {".py", ".md", ".toml", ".yml", ".yaml"}
-        paths = [
+        paths = sorted(
             path
-            for path in self.ROOT.rglob("*")
+            for directory, pattern in self.OWN_SOURCES
+            for path in (self.ROOT / directory).glob(pattern)
             if path.is_file()
-            and path.suffix in suffixes
-            and ".git" not in path.parts
-            and "__pycache__" not in path.parts
-        ]
+        )
         self.assertGreater(len(paths), 10, "the files this guards have disappeared")
 
         # The table above spells every British word once, by necessity. Skip
