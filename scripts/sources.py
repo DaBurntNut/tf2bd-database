@@ -1238,4 +1238,12 @@ def load_first_available_raw(sources: Iterable[str]) -> tuple[dict[str, Any], st
             LOGGER.warning("Fell back to source %s.", _redact_source(source))
         return document, source, raw
 
-    raise SyncError("cannot load the Vorobey hackerpolice list:\n  " + "\n  ".join(failures))
+    # One line per source tried, carried as details rather than newlines inside
+    # the message. The summary page flattens a message to a single line on
+    # purpose -- a raw newline there could start a line outside the callout --
+    # so embedding them left a literal "\n" mid-sentence on the one page a
+    # maintainer reads after a failed run. Details are already rendered as a
+    # list, which is what these are.
+    for failure in failures:
+        LOGGER.error("  %s", failure)
+    raise SyncError("cannot load the Vorobey hackerpolice list", details=failures)

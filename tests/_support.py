@@ -115,6 +115,17 @@ def index_of(*entries):
     return HackerpoliceIndex.build({"players": list(entries)})
 
 
+def operator_error_text(exc):
+    """Everything one failure shows a maintainer: the message plus its details.
+
+    A SyncError summarises in the message and carries the specifics in
+    ``details``; both reach stderr and the run's summary page. A test that
+    reads only str(exc) pins half the output, and would pass just as happily
+    on the day the other half stopped being printed at all.
+    """
+    return "\n".join([str(exc), *getattr(exc, "details", ())])
+
+
 class _FakeResponse:
     def __init__(self, body: bytes, headers: dict[str, str] | None = None):
         self._body = body

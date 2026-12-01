@@ -28,6 +28,7 @@ from _support import (
     _FakeResponse,
     hackerpolice_entry,
     index_of,
+    operator_error_text,
 )
 
 import playerlist as playerlist_module
@@ -160,8 +161,8 @@ class SourceFetchTests(unittest.TestCase):
                     self.assertRaises(SyncError) as caught,
                 ):
                     load_first_available_raw([self.URL])
-                self.assertNotIn(secret, str(caught.exception))
-                self.assertIn("not valid JSON", str(caught.exception))
+                self.assertNotIn(secret, operator_error_text(caught.exception))
+                self.assertIn("not valid JSON", operator_error_text(caught.exception))
 
     def test_github_contents_envelope_is_unwrapped_to_the_file_bytes(self):
         inner = b'{"players": [{"steamid": "[U:1:100]", "attributes": ["cheater"]}]}'
@@ -1423,8 +1424,8 @@ class SourceFetchTests(unittest.TestCase):
             self.assertRaises(SyncError) as raised,
         ):
             load_first_available_raw([url])
-        self.assertNotIn("ghp_secret", str(raised.exception))
-        self.assertIn("https://example.invalid/list.json", str(raised.exception))
+        self.assertNotIn("ghp_secret", operator_error_text(raised.exception))
+        self.assertIn("https://example.invalid/list.json", operator_error_text(raised.exception))
 
         # Parsed JSON with the wrong top-level type is rejected as well.
         with (
@@ -1432,7 +1433,7 @@ class SourceFetchTests(unittest.TestCase):
             self.assertRaises(SyncError) as raised,
         ):
             load_first_available_raw([url])
-        self.assertNotIn("ghp_secret", str(raised.exception))
+        self.assertNotIn("ghp_secret", operator_error_text(raised.exception))
 
     def test_fetch_errors_redact_credentials(self):
         """Failures are printed to a public Actions log: no tokens there."""
@@ -1443,8 +1444,8 @@ class SourceFetchTests(unittest.TestCase):
             self.assertRaises(SyncError) as raised,
         ):
             load_first_available_raw([url])
-        self.assertNotIn("ghp_secret", str(raised.exception))
-        self.assertIn("https://example.invalid/list.json", str(raised.exception))
+        self.assertNotIn("ghp_secret", operator_error_text(raised.exception))
+        self.assertIn("https://example.invalid/list.json", operator_error_text(raised.exception))
 
     def test_local_path_errors_redact_urls_and_escape_control_characters(self):
         path = "Context:\nhttps://user:PATH_PASSWORD@example.invalid/list\x1b[31m"
@@ -1548,8 +1549,8 @@ class SourceFetchTests(unittest.TestCase):
         """
         with self.assertRaises(SyncError) as caught:
             load_first_available_raw(["http://example.invalid/list.json"])
-        self.assertIn("non-HTTPS", str(caught.exception))
-        self.assertIn("use https:// or a local path", str(caught.exception))
+        self.assertIn("non-HTTPS", operator_error_text(caught.exception))
+        self.assertIn("use https:// or a local path", operator_error_text(caught.exception))
 
     def test_has_usable_steamids(self):
         """The chain's accept test: one normalizable SteamID is enough."""
@@ -1585,7 +1586,7 @@ class SourceFetchTests(unittest.TestCase):
                 path.write_text(dumps({"players": [{"steamid": "junk", "attributes": []}]}), encoding="utf-8")
             with self.assertRaises(SyncError) as caught:
                 load_first_available_raw([str(first), str(second)])
-            message = str(caught.exception)
+            message = operator_error_text(caught.exception)
             self.assertIn(str(first), message)
             self.assertIn(str(second), message)
             self.assertIn("no usable SteamIDs", message)
@@ -1622,16 +1623,27 @@ class SourceFetchTests(unittest.TestCase):
                 load_first_available_raw([str(good)])
 
     def test_sources_that_all_fail_are_reported_once_not_twice(self):
-        """Every failure already appears in the error, so warning too would double it."""
+        """Each dead source is named once per surface, never twice on one.
+
+        The reasons live in the error's details so the run's summary page can
+        list them instead of showing an escaped newline mid-sentence, and the
+        log prints them too because the handler above only prints the
+        headline. Two surfaces, one line each: a second copy on either would
+        make two dead mirrors look like four.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             first = Path(tmp) / "a.json"
             second = Path(tmp) / "b.json"
             with (
-                self.assertNoLogs("vorobey_sources", level="WARNING"),
+                self.assertLogs("vorobey_sources", level="ERROR") as captured,
                 self.assertRaises(SyncError) as caught,
             ):
                 load_first_available_raw([str(first), str(second)])
-            self.assertEqual(str(caught.exception).count("No such file or directory"), 2)
+            self.assertEqual(operator_error_text(caught.exception).count("No such file or directory"), 2)
+            logged = "\n".join(captured.output)
+            self.assertEqual(logged.count("No such file or directory"), 2)
+            self.assertEqual(logged.count(str(first)), 1)
+            self.assertEqual(logged.count(str(second)), 1)
 
     def test_a_refused_http_source_falls_back_to_the_next_one(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1724,7 +1736,7 @@ class SourceFetchTests(unittest.TestCase):
                 path.write_bytes(body)
                 with mock.patch("sources.MAX_SOURCE_BYTES", 1024), self.assertRaises(SyncError) as caught:
                     load_first_available_raw([str(path)])
-                self.assertIn("safety limit", str(caught.exception))
+                self.assertIn("safety limit", operator_error_text(caught.exception))
 
     @unittest.skipUnless(Path("/dev/zero").exists(), "needs a special file")
     def test_special_files_are_refused_before_opening(self):
@@ -2153,7 +2165,7 @@ class SourceFetchTests(unittest.TestCase):
             self.assertRaises(SyncError) as caught,
         ):
             load_first_available_raw([at_limit + "y"])
-        self.assertIn("longer than 4,096 characters", str(caught.exception))
+        self.assertIn("longer than 4,096 characters", operator_error_text(caught.exception))
 
     def test_a_redirect_of_exactly_the_url_limit_is_followed(self):
         """Same constant, third gate: the redirect handler's own length check."""
@@ -2223,7 +2235,7 @@ class SourceFetchTests(unittest.TestCase):
         ):
             load_first_available_raw([self.URL])
         self.assertEqual(urlopen.call_count, sources.FETCH_ATTEMPTS)
-        self.assertIn("received 10 of", str(caught.exception))
+        self.assertIn("received 10 of", operator_error_text(caught.exception))
 
     def test_a_chunked_body_that_ends_early_is_retried(self):
         broken = http.client.IncompleteRead(partial=self.BODY[:10], expected=len(self.BODY))
@@ -2327,8 +2339,8 @@ class SourceFetchTests(unittest.TestCase):
             path.write_bytes(b'{"players": [{"steamid": "[U:1:1]", "last_seen": {"player_name": "\xe9"}}]}')
             with self.assertRaises(SyncError) as caught:
                 load_first_available_raw([str(path)])
-        self.assertIn("not valid UTF-8", str(caught.exception))
-        self.assertNotIn("not valid JSON", str(caught.exception))
+        self.assertIn("not valid UTF-8", operator_error_text(caught.exception))
+        self.assertNotIn("not valid JSON", operator_error_text(caught.exception))
 
     def test_a_utf8_bom_is_accepted_and_still_snapshotted_verbatim(self):
         body = b'{"players": [{"steamid": "[U:1:100]"}]}'

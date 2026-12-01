@@ -1000,6 +1000,39 @@ class FailureSummaryTests(unittest.TestCase):
         self.assertIn("- [U:1:100] has no attributes", summary)
         self.assertIn("- [U:1:200] has duplicate attributes", summary)
 
+    def test_the_reason_a_fetch_failed_is_listed_rather_than_flattened(self):
+        """The one page a maintainer lands on must not show them a literal backslash-n.
+
+        "cannot load" has one reason per source it tried. Those used to be
+        newlines inside the message, and the summary flattens a message to a
+        single line deliberately -- see the quote-block test below -- so the
+        page read "...list:\\n  cannot read...". Mid-sentence, in the only
+        sentence explaining why nothing happened, to a reader who is there
+        precisely because they do not know what went wrong. Carrying them as
+        details instead renders them as the list they always were, and
+        leaves the flattening guard alone rather than weakening it.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database = root / "list.json"
+            database.write_text(
+                dumps({"$schema": "x", "file_info": {}, "players": [player("[U:1:1]", ["suspicious"])]}),
+                encoding="utf-8",
+            )
+            summary = root / "summary.md"
+            argv = ["--database", str(database), "--source", str(root / "absent.json"), "-q"]
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(main(argv), 2)
+            written = summary.read_text(encoding="utf-8")
+        self.assertNotIn("\\n", written)  # The defect: an escaped newline shown as text.
+        self.assertIn("> cannot load the Vorobey hackerpolice list\n", written)
+        self.assertIn("> - cannot read ", written)
+        self.assertTrue(all(line.startswith(">") for line in written.splitlines() if line))
+
     def test_a_successful_run_writes_no_failure_summary(self):
         code, summary = self.summary_for({"steamid": "[U:1:1]", "attributes": ["suspicious"]})
         self.assertEqual(code, 0)
