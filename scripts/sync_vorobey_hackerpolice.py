@@ -660,8 +660,8 @@ def _plan_demotion(
                     # command, and "--allow-mass-demotion" is a dead end there:
                     # the workflow offers the same thing as a tickbox, so say so
                     # and keep the flag for anyone running it by hand.
-                    '(to apply them anyway, start this workflow again with "Allow mass demotion" '
-                    "ticked, or pass --allow-mass-demotion when running it yourself)"
+                    '(to demote anyway: start this workflow again with "Allow mass demotion" '
+                    "ticked, or pass --allow-mass-demotion by hand)"
                 )
                 LOGGER.warning("Demotion %s.", demotion_note)
                 removed = set()
