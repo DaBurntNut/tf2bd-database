@@ -68,6 +68,42 @@ class HackerpoliceIndexTests(unittest.TestCase):
         self.assertEqual(len(index.by_steamid), 1)
         self.assertEqual(index.skipped, 2)
 
+    def test_the_list_build_date_is_read_from_the_document(self):
+        """The snapshot's own stamp names the version a paused run compares against.
+
+        Upstream writes the build time into file_info.title and the snapshot
+        keeps those bytes verbatim, so the stamp travels with the saved copy.
+        Only the date is taken: the time of day would age the sentence by the
+        hour without telling a reader anything they act on.
+        """
+        document = {
+            "file_info": {"title": "vorobey-hackerpolice - 2026-11-22 15:10:00"},
+            "players": [hackerpolice_entry("[U:1:100]")],
+        }
+        self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "2026-11-22")
+
+    def test_a_document_that_states_no_build_date_yields_no_stamp(self):
+        """Their text, their format -- so every other shape has to mean "say nothing".
+
+        The stamp is reported to a maintainer as fact. A renamed field, a
+        reformatted title or a non-string must leave it empty so the sentence
+        drops the date, rather than printing a fragment or a guess.
+        """
+        players = [hackerpolice_entry("[U:1:100]")]
+        for name, file_info in (
+            ("no file_info at all", None),
+            ("file_info is not a mapping", "vorobey-hackerpolice - 2026-11-22"),
+            ("no title key", {"description": "last updated 2026-11-22 15:10:00"}),
+            ("title is not a string", {"title": 20261122}),
+            ("title carries no date", {"title": "vorobey-hackerpolice"}),
+            ("date is not a full date", {"title": "vorobey-hackerpolice - 2026-11"}),
+        ):
+            with self.subTest(name):
+                document = {"players": players}
+                if file_info is not None:
+                    document["file_info"] = file_info
+                self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "")
+
     def test_what_could_not_be_read_is_kept_for_the_reader(self):
         """A single unreadable row holds back every demotion that day.
 

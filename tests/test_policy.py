@@ -238,6 +238,43 @@ class MassDemotionGuardTests(unittest.TestCase):
         self.assertFalse(update_snapshot)
         self.assertIsNotNone(note)
 
+    def test_a_held_back_snapshot_names_the_version_it_is_stuck_at(self):
+        """ "Not refreshed" invites "since when?", so the answer sits beside it.
+
+        A paused run freezes the baseline, and every later run reports against
+        that same frozen copy. Without the date the message reads identically
+        on night one and night forty, which is what made the old cumulative
+        count tempting in the first place. The date says how stale the
+        comparison is without ever growing.
+        """
+        args = SimpleNamespace(demote=True, allow_mass_demotion=False, no_update_snapshot=False)
+        document = {
+            "file_info": {"title": "vorobey-hackerpolice - 2026-11-22 15:10:00"},
+            "players": [hackerpolice_entry(f"[U:1:{1000 + n}]") for n in range(100)],
+        }
+        previous = sync_module.HackerpoliceIndex.build(document)
+        removed = {f"[U:1:{1000 + n}]" for n in range(51)}
+        with self.quiet():
+            _, update_snapshot, _, snapshot_note = sync_module._plan_demotion(
+                args, previous, removed, Path("snapshot.json"), demotion_impact=(0, 0)
+            )
+        self.assertFalse(update_snapshot)
+        self.assertEqual(
+            snapshot_note,
+            "**not refreshed** (still Vorobey's 2026-11-22 version) - demotion was skipped, "
+            "so these removals stay demotion candidates",
+        )
+
+    def test_a_snapshot_with_no_build_date_still_reads_as_a_sentence(self):
+        """No date must cost five words, not leave a hole or a guess."""
+        _, _, _, snapshot_note = self.plan(51, 100)
+        self.assertEqual(
+            snapshot_note,
+            "**not refreshed** - demotion was skipped, so these removals stay demotion candidates",
+        )
+        self.assertNotIn("()", snapshot_note)
+        self.assertNotIn("None", snapshot_note)
+
     def test_many_removals_from_a_large_snapshot_are_normal(self):
         # 100 exceeds the count floor but is only 10% of this snapshot.
         removed, update_snapshot, note, _ = self.plan(100, 1000)

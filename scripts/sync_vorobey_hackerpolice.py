@@ -668,7 +668,15 @@ def _plan_demotion(
                 LOGGER.warning("Demotion %s.", demotion_note)
                 removed = set()
                 update_snapshot = False
-                snapshot_note = "**not refreshed** - demotion was skipped, so these removals stay demotion candidates"
+                # Name the version the baseline is stuck at, right beside
+                # "not refreshed", which is where a reader asks "since when?".
+                # Dropped entirely when upstream does not stamp its file: a
+                # sentence that silently loses five words beats one that
+                # prints a guess, and the stamp is their claim, not ours.
+                frozen_at = f" (still Vorobey's {previous_index.stamp} version)" if previous_index.stamp else ""
+                snapshot_note = (
+                    f"**not refreshed**{frozen_at} - demotion was skipped, so these removals stay demotion candidates"
+                )
 
     if not args.demote and removed_upstream:
         # Keep the old baseline while removals cannot be applied.

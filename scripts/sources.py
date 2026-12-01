@@ -239,6 +239,24 @@ def _unusable_preview(value: Any) -> str:
     return _shown(value)
 
 
+_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _document_stamp(document: dict[str, Any]) -> str:
+    """The build date a hackerpolice document claims for itself, or "".
+
+    Upstream writes its own build time into ``file_info.title``, e.g.
+    ``vorobey-hackerpolice - 2026-11-22 15:10:00``. Every shape that is not
+    exactly that yields "", because this is their text and not ours: a
+    missing key, a renamed field or a reformatted title must leave the
+    sentence that reports it simply saying nothing, never guessing a date.
+    """
+    file_info = document.get("file_info")
+    title = file_info.get("title") if isinstance(file_info, dict) else None
+    match = _STAMP.search(title) if isinstance(title, str) else None
+    return match.group(0) if match else ""
+
+
 @dataclass(frozen=True)
 class HackerpoliceIndex:
     """Vorobey entries keyed by canonical SteamID.
@@ -260,6 +278,13 @@ class HackerpoliceIndex:
     # mistyped rather than withdrawn -- which is the whole question when
     # demotion is held back.
     skipped_examples: tuple[str, ...] = ()
+    # The day the list says it was built, as ``YYYY-MM-DD``, or "" when the
+    # document does not say. Upstream stamps every version it publishes, and
+    # the snapshot stores those bytes verbatim, so the stamp on a snapshot
+    # names the version the bot is comparing against. It is upstream's claim
+    # rather than a measurement of ours, so it is only ever reported, never
+    # used to decide anything.
+    stamp: str = ""
 
     @classmethod
     def build(cls, document: dict[str, Any], *, what: str = "the Vorobey hackerpolice list") -> HackerpoliceIndex:
@@ -285,7 +310,13 @@ class HackerpoliceIndex:
                     examples.append(_unusable_preview(entry.get("steamid") if isinstance(entry, dict) else entry))
                 continue
             index.setdefault(canonical, entry)
-        return cls(by_steamid=index, total=len(entries), skipped=skipped, skipped_examples=tuple(examples))
+        return cls(
+            by_steamid=index,
+            total=len(entries),
+            skipped=skipped,
+            skipped_examples=tuple(examples),
+            stamp=_document_stamp(document),
+        )
 
 
 def added_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) -> set[str]:
