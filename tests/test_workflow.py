@@ -9,6 +9,7 @@ import fnmatch
 import importlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -574,6 +575,22 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn(watched, self.workflow)
 
 
+# Two tests below ask git itself what it would do with the shipped files:
+# whether a leftover temp file stays unstaged, and whether the JSON data keeps
+# its exact bytes. Both are real checks in CI, which always checks the
+# repository out, so this is True there and they always run. Unpacked from a
+# source archive instead, or on a machine without git, they used to fail with a
+# bare exit 128 -- which reads like the repository is broken rather than like
+# the question cannot be asked. Skipping says that plainly and costs CI nothing.
+#
+# Deliberately not a ``git rev-parse`` call: that needs a handler for both a
+# missing binary and a timeout, and at py314 the formatter writes such a
+# handler as PEP 758's ``except A, B:``, which would stop this file parsing on
+# the older interpreters the skip exists to accommodate.
+_GIT_CHECKOUT = bool(shutil.which("git")) and (Path(__file__).resolve().parents[1] / ".git").exists()
+_NEEDS_GIT = "needs a git checkout: this asks git what it would do with the shipped files"
+
+
 class RepositoryDataTests(unittest.TestCase):
     """The data files this repository ships must be exactly what the bot expects."""
 
@@ -818,6 +835,7 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertEqual(unresolved, [], "add the module to resolve() so this guard keeps checking that name")
         self.assertEqual(covered, [], "delete the narrower name, and say in a comment what lands in the wider one")
 
+    @unittest.skipUnless(_GIT_CHECKOUT, _NEEDS_GIT)
     def test_atomic_write_temporaries_are_ignored_by_git(self):
         """A SIGTERM/SIGKILL can leave a temp file that must not be staged."""
         command = ["git", "check-ignore", "-q", "--no-index", "--"]
@@ -834,6 +852,7 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertEqual(generated.returncode, 0, "atomic-write leftovers must stay out of commits")
         self.assertEqual(unrelated.returncode, 1, "the temporary-file rule must not hide unrelated dotfiles")
 
+    @unittest.skipUnless(_GIT_CHECKOUT, _NEEDS_GIT)
     def test_git_does_not_apply_line_ending_conversion_to_json_data(self):
         """The snapshot must remain the exact upstream byte sequence.
 

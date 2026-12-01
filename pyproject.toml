@@ -27,11 +27,13 @@ line-length = 120
 # formatter would approve syntax the runtime cannot parse, so every check here
 # could pass while the bot died on import.
 #
-# At py314 the formatter writes PEP 758's ``except A, B:`` in two files
-# (sources.py, sync_vorobey_hackerpolice.py). No Python below 3.14 can parse
-# that, which is intended: the bot targets 3.14+ and CI runs only 3.14. Rolling
-# a future bump BACK (3.15 -> 3.14) is unaffected. Dropping PYTHON_VERSION below
-# 3.14 is the one move that now needs those two lines parenthesized again first.
+# At py314 the formatter writes PEP 758's ``except A, B:`` wherever a handler
+# catches several exception types. No Python below 3.14 can parse that, which
+# is intended: the bot targets 3.14+ and CI runs only 3.14. Rolling a future
+# bump BACK (3.15 -> 3.14) is unaffected. Dropping PYTHON_VERSION below 3.14 is
+# the one move that needs those handlers parenthesized again first -- grep for
+# ``except `` to find them rather than trusting a count written here, which is
+# how this note went stale once already.
 target-version = "py314"
 
 [tool.ruff.lint]
