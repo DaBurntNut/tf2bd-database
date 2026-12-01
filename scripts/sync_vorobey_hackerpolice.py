@@ -647,12 +647,14 @@ def _plan_demotion(
                 and _looks_like_mass_removal(len(removed), len(previous_index.by_steamid), *demotion_impact)
             ):
                 demotion_note = (
-                    # "disappeared upstream" names nothing a reader can check.
-                    # Say which list lost them: the reader is deciding whether
-                    # to override this, and that decision is about whether the
-                    # Vorobey hackerpolice list is healthy right now.
-                    f"skipped - {len(removed):,} of {len(previous_index.by_steamid):,} snapshot SteamIDs "
-                    f"disappeared from the Vorobey hackerpolice list at once "
+                    # Two traps in one sentence. "Disappeared upstream" names
+                    # nothing a reader can check, and "at once" is false from
+                    # the second blocked run onward: the snapshot is kept while
+                    # demotions are paused, so this count is measured against
+                    # that frozen baseline and grows every day the list stays
+                    # broken. Say what it is actually counting.
+                    f"skipped - {len(removed):,} of {len(previous_index.by_steamid):,} SteamIDs in the "
+                    f"saved snapshot are missing from the Vorobey hackerpolice list "
                     f"({_demotion_scale(*demotion_impact)}), which looks like a fault in that list, "
                     "not real removals "
                     # Name the control a maintainer can actually reach. This line

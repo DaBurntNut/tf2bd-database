@@ -206,7 +206,7 @@ class MassDemotionGuardTests(unittest.TestCase):
         removed, update_snapshot, note, snapshot_note = self.plan(51, 100)
         self.assertEqual(removed, set())
         self.assertFalse(update_snapshot)
-        self.assertIn("disappeared from the Vorobey hackerpolice list at once", note)
+        self.assertIn("are missing from the Vorobey hackerpolice list", note)
         self.assertIn("not refreshed", snapshot_note)
 
     def test_the_guard_counts_snapshot_steamids_not_raw_entries(self):
@@ -214,7 +214,7 @@ class MassDemotionGuardTests(unittest.TestCase):
         # note must not call them "entries" -- that word means raw rows (which
         # include duplicates and unusable ones) everywhere else in the report.
         _, _, note, _ = self.plan(51, 100)
-        self.assertIn("51 of 100 snapshot SteamIDs", note)
+        self.assertIn("51 of 100 SteamIDs in the saved snapshot", note)
         self.assertNotIn("snapshot entries", note)
 
     def test_many_removals_from_a_large_snapshot_are_normal(self):
@@ -229,7 +229,7 @@ class MassDemotionGuardTests(unittest.TestCase):
         removed, update_snapshot, note, _ = self.plan(201, 1000)
         self.assertEqual(removed, set())
         self.assertFalse(update_snapshot)
-        self.assertIn("disappeared from the Vorobey hackerpolice list at once", note)
+        self.assertIn("are missing from the Vorobey hackerpolice list", note)
 
     def test_exactly_twenty_percent_does_not_trip_the_guard(self):
         removed, update_snapshot, _, note = self.plan(200, 1000)

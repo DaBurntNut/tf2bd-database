@@ -221,17 +221,19 @@ jobs:
           # Thousands separators, so this number reads the same as every other
           # count in the report printed directly below it.
           GONE=$(printf '%s' "$GONE" | sed -e :a -e 's/\B[0-9]\{3\}\>/,&/;ta')
-          echo "::warning::No entry was demoted: $GONE SteamIDs left the Vorobey hackerpolice list at once."
+          echo "::warning::No entry was demoted: $GONE SteamIDs are missing from the Vorobey hackerpolice list."
           {
             echo "> [!WARNING]"
             echo "> **Demotions paused. Promotions applied as normal.**"
             echo ">"
-            echo "> $GONE SteamIDs left the Vorobey hackerpolice list at once, which usually"
-            echo "> means a fault in that list, so nothing in \`$DATABASE\` was demoted. New"
-            echo "> cheaters were still marked there -- the report below names them."
+            echo "> $GONE SteamIDs in the last saved copy of the Vorobey hackerpolice list"
+            echo "> are missing from it today, which usually means a fault in that list, so"
+            echo "> nothing in \`$DATABASE\` was demoted."
             echo ">"
-            echo "> Repeats every run until those SteamIDs return. To demote anyway, re-run"
-            echo "> this workflow with \"Allow mass demotion\" ticked."
+            echo "> This repeats every run, and the count keeps growing, until those"
+            echo "> SteamIDs come back: the saved copy is deliberately not updated while"
+            echo "> demotions are paused. To demote anyway, re-run this workflow with"
+            echo "> \"Allow mass demotion\" ticked."
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -364,11 +366,12 @@ jobs:
           {
             echo ""
             echo "> [!CAUTION]"
-            echo "> **Nothing above was saved.**"
+            echo "> **This run saved nothing.**"
             echo ">"
-            echo "> The changes were worked out correctly but the commit failed."
-            echo "> \`$DATABASE\` and \`$SNAPSHOT\` on \`$BASE_BRANCH\` are unchanged. The"
-            echo "> next run redoes the same work, so a one-off failure clears itself."
+            echo "> The changes in the report above were worked out correctly, but the"
+            echo "> commit that stores them failed, so \`$DATABASE\` and \`$SNAPSHOT\` on"
+            echo "> \`$BASE_BRANCH\` are unchanged. The next run redoes the same work, so"
+            echo "> a one-off failure clears itself."
             echo ">"
             echo "> Why: see the step with a red cross in this run's log. Usually a"
             echo "> repository setting -- Actions write permission, or a branch"
