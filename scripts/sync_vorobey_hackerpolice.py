@@ -15,9 +15,9 @@ database. Pull-request mode proposes both together; manual direct-commit mode
 publishes both together on the default branch.
 
 The snapshot is deliberately NOT advanced when the removals it found could
-not be applied -- demotion disabled (``--demote`` missing), vetoed by the
-mass-demotion guard, or ambiguous because the current list has unusable rows --
-because advancing it would forget those removals.
+not be applied -- demotion disabled (``--demote`` missing) or vetoed by the
+mass-demotion guard -- because advancing it would forget those removals.
+Unusable rows upstream are reported in the pull request, never used to veto.
 
 The report (pull request body / job summary) lists every SteamID that
 disappeared from the upstream list since the previous snapshot, as a
