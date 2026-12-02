@@ -115,18 +115,6 @@ class MassDemotionGuardTests(unittest.TestCase):
         self.assertFalse(sync_module._looks_like_mass_removal(40, 5574, 0, 0))
         self.assertTrue(sync_module._looks_like_mass_removal(2000, 5574, 0, 0))
 
-    def test_the_guard_reports_how_much_of_the_database_is_at_stake(self):
-        self.assertIn("26% of the 108 cheaters", sync_module._demotion_scale(28, 108))
-        self.assertIn("no tracked cheaters", sync_module._demotion_scale(9, 0))
-        # Never claim more than the whole database.
-        self.assertIn("100%", sync_module._demotion_scale(500, 108))
-
-    def test_the_guard_says_cheater_not_cheaters_for_a_single_entry(self):
-        # This note is published in the pull request body, so it uses the same
-        # plural helper as the rest of the report instead of writing "cheater(s)".
-        self.assertIn("100% of the 1 cheater this database could lose", sync_module._demotion_scale(1, 1))
-        self.assertIn("50% of the 2 cheaters this database could lose", sync_module._demotion_scale(1, 2))
-
     def test_removals_beyond_the_demotable_count_are_still_measured(self):
         # More removals than demotable entries cannot happen in a real run (sync
         # drops IDs upstream still lists), but the guard must not under-report.

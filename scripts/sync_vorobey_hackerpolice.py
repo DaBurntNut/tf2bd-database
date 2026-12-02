@@ -589,14 +589,6 @@ def _looks_like_mass_removal(removed: int, baseline: int, to_demote: int, at_ris
     )
 
 
-def _demotion_scale(to_demote: int, at_risk: int) -> str:
-    """Describe the removal against the database when it is the tighter bound."""
-    if at_risk <= 0:
-        return "no tracked cheaters to compare against"
-    share = min(to_demote, at_risk) / at_risk
-    return f"{share:.0%} of the {at_risk:,} {plural(at_risk, 'cheater', 'cheaters')} this database could lose"
-
-
 def _plan_demotion(
     args: argparse.Namespace,
     previous_index: HackerpoliceIndex | None,
