@@ -16,7 +16,7 @@ import re
 import stat
 import unicodedata
 import urllib.parse
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypedDict, cast
@@ -41,12 +41,38 @@ def size_limit_message(subject: str, limit_bytes: int) -> str:
     return f"{subject} is larger than the {limit_bytes // _BYTES_PER_MIB} MiB safety limit"
 
 
+def read_error_message(subject: str, reason: str) -> str:
+    """The one phrasing for "this input could not be read".
+
+    Six call sites in four modules spelled out this sentence, each one
+    free to drift into "Cannot read", "could not read" or a different
+    separator -- and the bot would then describe the same failure three
+    ways depending on which file hit it first. One sentence, tested once.
+    """
+    return f"cannot read {subject}: {reason}"
+
+
+def write_error_message(subject: str, reason: str) -> str:
+    """The same, for output. ``subject`` carries any extra words.
+
+    Callers that name what they were writing pass it in the subject --
+    "report <path>", "the GitHub step outputs at <path>" -- so the
+    sentence around them stays in one place.
+    """
+    return f"cannot write {subject}: {reason}"
+
+
 CANONICAL_PREFIX = "[U:1:"
 CANONICAL_SUFFIX = "]"
 
 # TF2BD v3 attributes, ordered as written.
 ATTRIBUTE_ORDER: tuple[str, ...] = ("cheater", "suspicious", "exploiter", "racist")
 KNOWN_ATTRIBUTES = frozenset(ATTRIBUTE_ORDER)
+
+# A pair this database does not allow on one SteamID: an account is either a
+# confirmed cheater or a suspected one. Either may be combined with the rest
+# (cheater + racist, suspicious + racist) -- just not with each other.
+CONTRADICTORY_ATTRIBUTES = frozenset({"cheater", "suspicious"})
 
 # SteamID digits are ASCII-only; Unicode digit checks accept extra characters.
 _ACCOUNT_ID_RE = re.compile(r"[0-9]+")
@@ -77,6 +103,10 @@ MAX_VALIDATION_MESSAGES = 100
 # Bound how many unexpected key names one warning spells out. Anything past
 # this is counted rather than listed -- see _unexpected_keys.
 _MAX_SHOWN_KEYS = 3
+# Bound how many SteamIDs the 'cheater' + 'suspicious' warning spells out.
+# That warning names every offender in one sentence instead of repeating
+# itself once per entry, and a hand-broken file could hold hundreds.
+MAX_CONTRADICTION_IDS = 20
 
 # CPython refuses to build an int from more than 4,300 digits by default; cap
 # the text before ``int()`` so the limit is ours and not a version-dependent
@@ -102,6 +132,12 @@ SCHEMA_ENTRY_KEYS = frozenset({"attributes", "last_seen", "proof", "steamid"})
 SCHEMA_TOP_LEVEL_KEYS = frozenset({"$schema", "file_info", "players"})
 SCHEMA_FILE_INFO_KEYS = frozenset({"authors", "description", "title", "update_url"})
 
+# What replaces a secret once one is found. Every redactor in this repository
+# writes this exact word -- the reader learns one marker, and a search for it
+# finds every place a value was withheld -- so it is named once here rather
+# than re-typed at each of the ten substitution sites that produce it.
+REDACTED = "REDACTED"
+
 # Substrings that make a field or query-parameter name look like a credential.
 #
 # This is the single vocabulary both redactors share: ``sources`` applies it to
@@ -119,6 +155,26 @@ CREDENTIAL_NAME_MARKERS = (
     r"token|secret|pass|pwd|auth|credential|session|sid|cookie|csrf|xsrf|code|sig|key|"
     r"jwt|bearer|hmac|nonce|state|ticket|otp|mfa|assertion|saml|x-amz|x-goog"
 )
+
+# Two more patterns both redactors need, shared here for the same reason as the
+# vocabulary above: each module compiles its own object with its own flags, but
+# a second hand-written copy of the SOURCE is a place to drift. The scheme one
+# counts repeated encoding layers (``%3a``, ``%253a``, ``%25253a``...), so a
+# copy that learns about a new layer alone would leave the other redactor blind.
+PERCENT_ESCAPE_PATTERN = r"%[0-9a-f]{2}"
+ENCODED_HTTP_SCHEME_PATTERN = r"https?(?:%(?:25)*3a|:(?:%(?:25)*2f))"
+
+# What the bot prints when a value stayed encoded after the inspection limit.
+# Both redactors reach this verdict, and the sentence is published -- it goes
+# into a public Actions log and the pull request body -- so it is written out
+# once. Two copies could be reworded apart and the bot would then describe the
+# same refusal two different ways.
+NESTED_URL_TOO_DEEP = "[nested URL omitted: too deep to inspect safely]"
+
+# The strerror behind the EINVAL both writers raise when a path turns out
+# not to be a regular file. It reaches the operator through error_reason(),
+# so it is one sentence for the same reason as the verdicts above.
+NOT_A_REGULAR_FILE = "not a regular file"
 
 # Diagnostics can contain free-form values, not just URLs. Redact common
 # credential fields and authorization headers even when they appear in prose.
@@ -153,9 +209,8 @@ _SPLIT_USERINFO_IN_DIAGNOSTIC = re.compile(
     re.IGNORECASE | re.ASCII,
 )
 # Identify nested percent-encoded URL schemes before they are clipped out of view.
-_ENCODED_HTTP_SCHEME = re.compile(r"https?(?:%(?:25)*3a|:(?:%(?:25)*2f))", re.IGNORECASE | re.ASCII)
-_PERCENT_ESCAPE_IN_TEXT = re.compile(r"%[0-9a-f]{2}", re.IGNORECASE | re.ASCII)
-_PERCENT_ESCAPE = re.compile(r"%[0-9a-f]{2}", re.IGNORECASE | re.ASCII)
+ENCODED_HTTP_SCHEME_RE = re.compile(ENCODED_HTTP_SCHEME_PATTERN, re.IGNORECASE | re.ASCII)
+PERCENT_ESCAPE_RE = re.compile(PERCENT_ESCAPE_PATTERN, re.IGNORECASE | re.ASCII)
 # Field names keep plain characters plus percent escapes and HTML references.
 _FIELD_NAME_CHARS = re.compile(r"[A-Za-z0-9_.%-]+", re.ASCII)
 # A query-style pair anywhere in free text: find the name, then its value.
@@ -223,8 +278,8 @@ def _is_secret_field_name(name: str) -> bool:
 def _names_a_secret_before(value: str, separator: int) -> bool:
     """True when the field name ending at ``separator`` is a credential name.
 
-    Reads backwards over any blanks, one optional quote, then the run of
-    characters a field name may use, so ``"api_key" : x`` is recognised as
+    Reads backward over any blanks, one optional quote, then the run of
+    characters a field name may use, so ``"api_key" : x`` is recognized as
     readily as ``api_key=x``.
     """
     key_end = separator
@@ -247,7 +302,7 @@ def _unquoted_value_end(value: str, start: int) -> int:
 
 
 def _quoted_value_end(value: str, start: int, quote: str) -> int:
-    """Index just past a quoted value, honouring backslash escapes."""
+    """Index just past a quoted value, honoring backslash escapes."""
     end = start + 1
     escaped = False
     while end < len(value):
@@ -306,7 +361,7 @@ def _redact_diagnostic_secret_pairs(value: str) -> str:
             if unpunctuated:
                 trailing = raw_value[len(unpunctuated) :]
 
-        parts.extend((value[copied_through:value_start], "REDACTED", trailing))
+        parts.extend((value[copied_through:value_start], REDACTED, trailing))
         copied_through = value_end
         separator = value_end
 
@@ -319,7 +374,7 @@ def _redact_diagnostic_secret_pairs(value: str) -> str:
 def _redact_encoded_query_pairs(value: str) -> str:
     """Redact the value of a query pair whose NAME only looks sensitive when decoded.
 
-    ``_redact_diagnostic_secret_pairs`` finds a name by reading backwards over
+    ``_redact_diagnostic_secret_pairs`` finds a name by reading backward over
     plain field characters, so ``?to%0Aken=SECRET`` does not look like a pair
     at all. This pass decodes each name and follows its ``=`` to the value.
     """
@@ -331,7 +386,7 @@ def _redact_encoded_query_pairs(value: str) -> str:
             continue  # Plain names were already redacted by the scanner above.
         if not _is_secret_field_name(name):
             continue
-        parts.extend((value[copied_through : match.start("value")], "REDACTED"))
+        parts.extend((value[copied_through : match.start("value")], REDACTED))
         copied_through = match.end("value")
     if not parts:
         return value
@@ -371,16 +426,16 @@ def _redact_bearer_match(match: re.Match[str]) -> str:
     token = match.group("credential")
     if not _looks_like_credential(token, match.group("separator")):
         return match.group(0)
-    return f"{match.group('scheme')} REDACTED"
+    return f"{match.group('scheme')} {REDACTED}"
 
 
 def _redact_literal_diagnostic_text(value: str) -> str:
     """Redact the text exactly as written, without decoding any spelling of it."""
-    value = _AUTHORIZATION_HEADER.sub(r"\g<header>REDACTED", value)
+    value = _AUTHORIZATION_HEADER.sub(rf"\g<header>{REDACTED}", value)
     value = _BEARER_CREDENTIAL.sub(_redact_bearer_match, value)
     # Drop a blank-split userinfo span whole before the single-token pattern runs.
-    value = _SPLIT_USERINFO_IN_DIAGNOSTIC.sub(r"\g<prefix>REDACTED@", value)
-    value = _URL_USERINFO_IN_TEXT.sub(r"\g<prefix>REDACTED@", value)
+    value = _SPLIT_USERINFO_IN_DIAGNOSTIC.sub(rf"\g<prefix>{REDACTED}@", value)
+    value = _URL_USERINFO_IN_TEXT.sub(rf"\g<prefix>{REDACTED}@", value)
     return _redact_encoded_query_pairs(_redact_diagnostic_secret_pairs(value))
 
 
@@ -419,8 +474,8 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
         if url_prefix is not None and value.find("@", url_prefix.start()) >= len(preview):
             return "[credential-bearing URL omitted: too long to inspect safely]"
 
-    encoded_scheme = _ENCODED_HTTP_SCHEME.search(preview)
-    encoded_component = _PERCENT_ESCAPE_IN_TEXT.search(preview)
+    encoded_scheme = ENCODED_HTTP_SCHEME_RE.search(preview)
+    encoded_component = PERCENT_ESCAPE_RE.search(preview)
     has_url_prefix = _URL_USERINFO_PREFIX.search(preview) is not None
     inspect_encoded_url = encoded_scheme is not None or (encoded_component is not None and has_url_prefix)
     if inspect_encoded_url:
@@ -434,13 +489,13 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
         shown = redact_diagnostic_text(candidate)
         redacted = shown != candidate
         for _ in range(_MAX_DIAGNOSTIC_DECODE_DEPTH):
-            if _PERCENT_ESCAPE_IN_TEXT.search(candidate) is None:
+            if PERCENT_ESCAPE_RE.search(candidate) is None:
                 break
             candidate = urllib.parse.unquote(shown)
             shown = redact_diagnostic_text(candidate)
             redacted = redacted or shown != candidate
-        if _PERCENT_ESCAPE_IN_TEXT.search(candidate):
-            return "[nested URL omitted: too deep to inspect safely]"
+        if PERCENT_ESCAPE_RE.search(candidate):
+            return NESTED_URL_TOO_DEEP
         if redacted:
             # Only prefer the decoded spelling when it is what hid the credential;
             # a benign encoded path is shown exactly as the operator wrote it.
@@ -452,7 +507,7 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
 def _shown(value: Any) -> str:
     """A bounded, quoted preview so one bad entry cannot flood the log or RAM.
 
-    Strings are sliced before ``repr``: clipping its result afterwards still
+    Strings are sliced before ``repr``: clipping its result afterward still
     allocated an escaped copy of an attacker-supplied 64 MiB value. JSON
     arrays/objects are summarized by shape rather than fully rendered for the
     same reason. ``repr`` rather than ``str`` keeps short scalar values safe: a
@@ -489,6 +544,13 @@ def _unexpected_keys(keys: list[str]) -> str:
     return f"{label}: {listed}"
 
 
+def join_with_and(parts: Sequence[str]) -> str:
+    """``a``, ``a & b``, ``a, b & c`` -- a list a person reads, not a dump."""
+    if len(parts) <= 1:
+        return "".join(parts)
+    return f"{', '.join(parts[:-1])} & {parts[-1]}"
+
+
 # Bound paths included in diagnostics.
 MAX_SHOWN_PATH_CHARS = 200
 
@@ -510,15 +572,19 @@ def display_raw(value: Any) -> str:
     parts: list[str] = []
     length = 0
     for char in preview:
-        if char.isprintable() and char not in "\u2028\u2029":
-            piece = char
-        else:
-            piece = char.encode("unicode_escape").decode("ascii")
+        # ``isprintable()`` is false for every category this needs escaped,
+        # including the line and paragraph separators U+2028/U+2029 (Zl/Zp),
+        # which a renderer would otherwise break a line on. They do not need
+        # naming separately here.
+        piece = char if char.isprintable() else char.encode("unicode_escape").decode("ascii")
         if length + len(piece) > MAX_SHOWN_PATH_CHARS:
             return "".join(parts) + "…"
         parts.append(piece)
         length += len(piece)
-    return "".join(parts) + ("…" if len(raw) > MAX_SHOWN_PATH_CHARS else "")
+    # Reaching here means nothing was clipped: ``preview`` holds one character
+    # more than the cap, and every character costs at least one, so anything
+    # longer than the cap has already returned above with its "…".
+    return "".join(parts)
 
 
 def display_path(path: Any) -> str:
@@ -564,13 +630,13 @@ def read_bounded_regular_file(path: Path, max_bytes: int) -> bytes:
         pass
     else:
         if not stat.S_ISREG(path_status.st_mode):
-            raise OSError(errno.EINVAL, "not a regular file", os.fspath(path))
+            raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(path))
 
     flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
     fd = os.open(path, flags)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(errno.EINVAL, "not a regular file", os.fspath(path))
+            raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(path))
         with os.fdopen(fd, "rb") as handle:
             fd = -1
             return handle.read(max_bytes + 1)
@@ -882,18 +948,22 @@ def load(path: Path) -> tuple[PlayerList, str]:
         raw = read_bounded_regular_file(path, MAX_FILE_BYTES)
     except (OSError, ValueError) as exc:
         # ValueError also covers paths the OS cannot encode (for example, NUL).
-        raise PlayerListError(f"cannot read {display_path(path)}: {error_reason(exc)}") from exc
+        raise PlayerListError(read_error_message(display_path(path), error_reason(exc))) from exc
     if len(raw) > MAX_FILE_BYTES:
         raise PlayerListError(size_limit_message(display_path(path), MAX_FILE_BYTES))
     try:
         # utf-8-sig accepts UTF-8 files with or without a BOM.
         original = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise PlayerListError(f"cannot read {display_path(path)}: {error_reason(exc)}") from exc
+        raise PlayerListError(read_error_message(display_path(path), error_reason(exc))) from exc
     try:
         database = strict_json_loads(original)
-    except (json.JSONDecodeError, RecursionError, ValueError) as exc:
-        # ValueError also covers Python's integer digit limit.
+    except (RecursionError, ValueError) as exc:
+        # ValueError is the whole JSON failure surface: json.JSONDecodeError
+        # subclasses it, and so does Python's integer digit limit. Naming
+        # JSONDecodeError as well would catch nothing extra and would suggest
+        # ValueError could safely be dropped -- it cannot. RecursionError is
+        # a RuntimeError, not a ValueError, so it does need naming.
         raise PlayerListError(f"{display_path(path)} is not valid JSON: {exc}") from exc
     if not isinstance(database, dict):
         raise PlayerListError(f"{display_path(path)} does not contain a JSON object")
@@ -914,6 +984,11 @@ class ValidationResult:
     warnings: list[str] = field(default_factory=list)
     errors_omitted: int = 0
     warnings_omitted: int = 0
+    # Problems named inside a message that were not given a message of their
+    # own. One warning can speak for several entries -- the 'cheater' +
+    # 'suspicious' one lists every offender -- and the published count says
+    # how many entries need fixing, not how many lines say so.
+    warnings_folded: int = 0
 
     def add_error(self, message: str) -> None:
         """Record an error, counting rather than keeping it past the cap."""
@@ -922,12 +997,17 @@ class ValidationResult:
         else:
             self.errors_omitted += 1
 
-    def add_warning(self, message: str) -> None:
-        """Record a warning, counting rather than keeping it past the cap."""
+    def add_warning(self, message: str, *, problems: int = 1) -> None:
+        """Record a warning, counting rather than keeping it past the cap.
+
+        ``problems`` is how many entries the message speaks for, so a message
+        that names several of them still counts as several.
+        """
         if len(self.warnings) < MAX_VALIDATION_MESSAGES:
             self.warnings.append(message)
+            self.warnings_folded += problems - 1
         else:
-            self.warnings_omitted += 1
+            self.warnings_omitted += problems
 
     @property
     def error_count(self) -> int:
@@ -936,15 +1016,11 @@ class ValidationResult:
 
     @property
     def warning_count(self) -> int:
-        """Every warning seen, including those dropped at the cap."""
-        return len(self.warnings) + self.warnings_omitted
-
-    def __bool__(self) -> bool:
-        """True when nothing blocked the file from being used."""
-        return not self.errors and self.errors_omitted == 0
+        """Every warned-about entry, including those no message names."""
+        return len(self.warnings) + self.warnings_folded + self.warnings_omitted
 
 
-def _check_declared_schema(result: ValidationResult, position: int, shown: str, player: Player) -> None:
+def _check_declared_schema(result: ValidationResult, shown: str, player: Player) -> None:
     """Warn about shapes the declared TF2BD schema rejects but this tool tolerates.
 
     These are warnings on purpose. None of them stops a sync - the tool reads a
@@ -962,33 +1038,28 @@ def _check_declared_schema(result: ValidationResult, position: int, shown: str, 
         # canonical id, so reusing it here prints the same value twice --
         # "([U:1:500]) ... expected [U:1:500]" -- which tells the maintainer
         # nothing about what to change.
-        result.add_warning(
-            f"players[{position}] ({_shown(steamid)}) stores a steamid the declared schema rejects, "
-            f"expected {canonical}"
-        )
+        result.add_warning(f"{_shown(steamid)} stores a steamid the declared schema rejects, expected {canonical}")
 
     unexpected_entry = sorted(set(player) - SCHEMA_ENTRY_KEYS)
     if unexpected_entry:
-        result.add_warning(f"players[{position}] ({shown}) has unexpected {_unexpected_keys(unexpected_entry)}")
+        result.add_warning(f"{shown} has unexpected {_unexpected_keys(unexpected_entry)}")
 
     if "last_seen" not in player:
         return
     last_seen = player.get("last_seen")
     if not isinstance(last_seen, dict):
-        result.add_warning(f"players[{position}] ({shown}) has a 'last_seen' that is not an object")
+        result.add_warning(f"{shown} has a 'last_seen' that is not an object")
         return
     moment = last_seen.get("time")
     # bool is an int subclass; "time": true is not a timestamp.
     if isinstance(moment, bool) or not isinstance(moment, int):
-        result.add_warning(
-            f"players[{position}] ({shown}) has a 'last_seen' without an integer 'time', which the schema requires"
-        )
+        result.add_warning(f"{shown} has a 'last_seen' without an integer 'time', which the schema requires")
     name = last_seen.get("player_name")
     if "player_name" in last_seen and not isinstance(name, str):
-        result.add_warning(f"players[{position}] ({shown}) has a non-string 'last_seen.player_name'")
+        result.add_warning(f"{shown} has a non-string 'last_seen.player_name'")
     unexpected = sorted(set(last_seen) - SCHEMA_LAST_SEEN_KEYS)
     if unexpected:
-        result.add_warning(f"players[{position}] ({shown}) has unexpected 'last_seen' {_unexpected_keys(unexpected)}")
+        result.add_warning(f"{shown} has unexpected 'last_seen' {_unexpected_keys(unexpected)}")
 
 
 def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> None:
@@ -1008,7 +1079,7 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
     a partial database -- every fixture in the suite is one -- and the schema's
     required "$schema" is something a human deletes rather than a bot drops,
     which the editor reports plainly the moment the file loads. An extra key is
-    the one that is easy to add and invisible afterwards.
+    the one that is easy to add and invisible afterward.
     """
     unexpected_top = sorted(set(database) - SCHEMA_TOP_LEVEL_KEYS)
     if unexpected_top:
@@ -1028,6 +1099,29 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
         result.add_warning("'file_info.authors' must be a non-empty array, which the declared schema requires")
 
 
+def _warn_contradictory(result: ValidationResult, steamids: list[str]) -> None:
+    """Report every ``cheater`` + ``suspicious`` entry in a single sentence.
+
+    One warning per entry repeated the same two sentences of explanation down
+    the page -- in the log, and again as a bullet each in the pull request --
+    while the only part that differed was the SteamID. The IDs are what the
+    reader acts on, so they are listed together and the explanation is said
+    once.
+    """
+    if not steamids:
+        return
+    shown = steamids[:MAX_CONTRADICTION_IDS]
+    hidden = len(steamids) - len(shown)
+    # Past the cap the list stops reading as a sentence, so it drops the
+    # "&" and counts the rest rather than pretending it named them all.
+    listed = f"{', '.join(shown)}, ...and {hidden:,} more" if hidden else join_with_and(shown)
+    result.add_warning(
+        f"{listed} {'is' if len(steamids) == 1 else 'are'} marked both 'cheater' and 'suspicious'. "
+        f"A SteamID can have one or the other, never both. Delete whichever is wrong.",
+        problems=len(steamids),
+    )
+
+
 def validate(database: PlayerList) -> ValidationResult:
     """Check the invariants this tool relies on (unique, usable SteamIDs)."""
     result = ValidationResult()
@@ -1039,9 +1133,17 @@ def validate(database: PlayerList) -> ValidationResult:
         return result
 
     seen: set[str] = set()
+    contradictory: list[str] = []
+    # Messages name the SteamID rather than the position. A position is only a
+    # locator until the file is sorted, and the bot sorts before it reports, so
+    # the number in a published message need not match the file the reader has
+    # open. Neither message below has a usable SteamID to name, so each quotes
+    # something the reader can search the file for -- the last known name, or
+    # failing that the unreadable value itself. The position is kept as a last
+    # resort because counting entries by hand is the only way to use it.
     for position, player in enumerate(players):
         if not isinstance(player, dict):
-            result.add_error(f"players[{position}] is not an object")
+            result.add_error(f"entry {position + 1} is not an object: {_shown(player)}")
             continue
 
         steamid = player.get("steamid")
@@ -1050,7 +1152,9 @@ def validate(database: PlayerList) -> ValidationResult:
             # Quote and bound untrusted values before logging. Build the preview once:
             # it redacts and escapes a value that can be as long as the file allows.
             shown = _shown(steamid)
-            result.add_error(f"players[{position}] has an unusable steamid: {shown}")
+            name = player_name(player)
+            where = f"the entry named {_shown(name)}" if name else f"entry {position + 1}"
+            result.add_error(f"{where} has an unusable steamid: {shown}")
         else:
             shown = canonical
             if canonical in seen:
@@ -1060,23 +1164,35 @@ def validate(database: PlayerList) -> ValidationResult:
 
         attributes = player.get("attributes")
         if not isinstance(attributes, list) or not attributes:
-            result.add_error(f"players[{position}] ({shown}) has no attributes")
+            result.add_error(f"{shown} has no attributes")
             continue
         if not all(isinstance(attribute, str) for attribute in attributes):
             # Keep unhashable values out of set().
-            result.add_error(f"players[{position}] ({shown}) has a non-string attribute")
+            result.add_error(f"{shown} has a non-string attribute")
             continue
         if len(set(attributes)) != len(attributes):
-            result.add_error(f"players[{position}] ({shown}) has duplicate attributes")
+            result.add_error(f"{shown} has duplicate attributes")
         for attribute in attributes:
             if attribute not in KNOWN_ATTRIBUTES:
-                result.add_warning(f"players[{position}] ({shown}) uses unknown attribute {_shown(attribute)}")
+                result.add_warning(f"{shown} uses unknown attribute {_shown(attribute)}")
+
+        if {*attributes} >= CONTRADICTORY_ATTRIBUTES:
+            # An account is either a confirmed cheater or a suspected one, never
+            # both. The sync cannot produce this -- promotion always drops
+            # 'suspicious' as it adds 'cheater' -- so it means a hand edit, and
+            # nothing downstream would ever clear it: promotion skips an entry
+            # that already has 'cheater'. A warning, not an error, because the
+            # entry is still usable and refusing to run would stop the daily
+            # sync over a tag that needs a human to pick a side. Collected
+            # here and reported once below, naming every offender.
+            contradictory.append(shown)
 
         # Demotion filters proof values, so present entries must be lists of strings.
         proof = player.get("proof")
         if "proof" in player and (not isinstance(proof, list) or not all(isinstance(item, str) for item in proof)):
-            result.add_error(f"players[{position}] ({shown}) has a malformed 'proof' (must be an array of strings)")
+            result.add_error(f"{shown} has a malformed 'proof' (must be an array of strings)")
 
-        _check_declared_schema(result, position, shown, player)
+        _check_declared_schema(result, shown, player)
 
+    _warn_contradictory(result, contradictory)
     return result

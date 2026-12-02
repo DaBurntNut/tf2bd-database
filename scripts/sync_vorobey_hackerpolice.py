@@ -51,14 +51,17 @@ from typing import TextIO
 
 import playerlist
 from playerlist import (
+    NOT_A_REGULAR_FILE,
     PlayerList,
     PlayerListError,
     ValidationResult,
+    display_path,
     dumps,
     error_reason,
     load,
     normalize_steamid,
     validate,
+    write_error_message,
 )
 from policy import Change, sync
 from report import RunInfo, plural, render_report
@@ -81,6 +84,10 @@ LOGGER = logging.getLogger("sync_vorobey_hackerpolice")
 DEFAULT_DATABASE = "playerlist.garou3299.json"
 DEFAULT_SNAPSHOT = "snapshot/playerlist.vorobey-hackerpolice.json"
 
+# Enough detail on a failed run's summary page to act on, without reprinting a
+# broken file. validate() stops collecting at its own cap well before this.
+MAX_SUMMARY_DETAILS = 20
+
 # Veto demotion if removals exceed both the minimum count and fraction thresholds.
 MASS_DEMOTION_MIN_IDS = 50
 MASS_DEMOTION_MAX_FRACTION = 0.2
@@ -91,11 +98,6 @@ MASS_DEMOTION_MAX_FRACTION = 0.2
 # figures are quoted here: both files grow every run, so any would go stale.
 MASS_DEMOTION_MAX_DATABASE_FRACTION = 0.25
 MASS_DEMOTION_MIN_DATABASE_IDS = 5
-
-
-def display_path(path: Path | str) -> str:
-    """A path for a log line: redacted, one line, bounded (one shared helper)."""
-    return playerlist.display_path(path)
 
 
 def _one_line_message(value: str) -> str:
@@ -168,7 +170,7 @@ def _open_github_output(path: str) -> TextIO:
         pass
     else:
         if not stat.S_ISREG(existing.st_mode):
-            raise OSError(errno.EINVAL, "not a regular file", os.fspath(target))
+            raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(target))
 
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
     flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
@@ -176,13 +178,39 @@ def _open_github_output(path: str) -> TextIO:
     try:
         # Recheck after open to avoid races and non-blocking FIFO hangs.
         if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(errno.EINVAL, "not a regular file", os.fspath(target))
+            raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(target))
         handle = os.fdopen(fd, "a", encoding="utf-8")
         fd = -1  # The text handle now owns the descriptor.
         return handle
     finally:
         if fd >= 0:
             os.close(fd)
+
+
+def _write_failure_summary(message: str, details: Sequence[str] = ()) -> None:
+    """Put the reason a blocked run stopped on the run's summary page.
+
+    The summary step only prints a report, and a run that stops never writes
+    one, so a maintainer clicking the failed run lands on a blank page with
+    the reason buried in the raw step log.
+
+    Never raises. This runs while the process is already failing, and a
+    second failure here would replace a precise diagnostic with a worse one.
+    """
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not path:
+        return
+    # The message can quote the database, so bound it and keep it to one line.
+    lines = ["> [!CAUTION]", "> **The sync stopped. Nothing was written.**", ">", f"> {_one_line_message(message)}"]
+    if details:
+        lines.append(">")
+        # Bounded: a broken file can produce one of these per entry.
+        lines.extend(f"> - {_one_line_message(detail)}" for detail in list(details)[:MAX_SUMMARY_DETAILS])
+        hidden = len(details) - MAX_SUMMARY_DETAILS
+        if hidden > 0:
+            lines.append(f"> - ...and {hidden:,} more")
+    with contextlib.suppress(OSError, ValueError), _open_github_output(path) as handle:
+        handle.write("\n".join(lines) + "\n")
 
 
 def _write_github_outputs(**outputs: str | int | bool) -> None:
@@ -200,7 +228,9 @@ def _write_github_outputs(**outputs: str | int | bool) -> None:
             handle.write("\n".join(lines) + "\n")
     except (OSError, ValueError) as exc:
         # Report the output path without exposing an oversized raw path.
-        raise SyncError(f"cannot write the GitHub step outputs at {display_path(path)}: {error_reason(exc)}") from exc
+        raise SyncError(
+            write_error_message(f"the GitHub step outputs at {display_path(path)}", error_reason(exc))
+        ) from exc
 
 
 def _check_github_output() -> None:
@@ -219,7 +249,9 @@ def _check_github_output() -> None:
         with _open_github_output(path):
             pass
     except (OSError, ValueError) as exc:
-        raise SyncError(f"cannot write the GitHub step outputs at {display_path(path)}: {error_reason(exc)}") from exc
+        raise SyncError(
+            write_error_message(f"the GitHub step outputs at {display_path(path)}", error_reason(exc))
+        ) from exc
 
 
 def _log_validation(result: ValidationResult, context: str) -> None:
@@ -268,7 +300,8 @@ def load_database(path: Path) -> tuple[PlayerList, str]:
     if result.error_count:
         raise SyncError(
             f"{display_path(path)} has {result.error_count} "
-            f"{plural(result.error_count, 'problem', 'problems')}, nothing was written"
+            f"{plural(result.error_count, 'problem', 'problems')}, nothing was written",
+            details=result.errors,
         )
     return database, original
 
@@ -317,7 +350,7 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             existing_mode = None
         else:
             if not stat.S_ISREG(existing.st_mode):
-                raise OSError(errno.EINVAL, "not a regular file", os.fspath(path))
+                raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(path))
             existing_mode = stat.S_IMODE(existing.st_mode)
         if existing_mode is None:
             mask = os.umask(0)
@@ -333,37 +366,36 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def write_database(path: Path, rendered: str, original: str, *, dry_run: bool) -> bool:
-    """Write the serialized playerlist if it changed; returns whether it changed.
+def write_database(path: Path, rendered: str, *, modified: bool, dry_run: bool) -> None:
+    """Write the serialized playerlist, if the caller decided it changed.
 
     ``rendered`` is the text the caller already produced to decide what
     changed, so the database is never serialized twice and what was compared
-    is exactly what is written.
+    is exactly what is written. The comparison itself stays with the caller:
+    the report, the log line and the workflow's step output all read its
+    answer, and a second copy here could disagree with all three.
     """
-    modified = rendered != original
     if modified and not dry_run:
         try:
             _atomic_write_bytes(path, rendered.encode("utf-8"))
         except (OSError, ValueError) as exc:
             # Name the requested output path, not the temp file; ValueError also covers unencodable paths.
-            raise SyncError(f"cannot write {display_path(path)}: {error_reason(exc)}") from exc
-    return modified
+            raise SyncError(write_error_message(display_path(path), error_reason(exc))) from exc
 
 
-def write_snapshot(path: Path, raw: bytes, original: bytes | None, *, dry_run: bool) -> bool:
-    """Overwrite the snapshot with the source's RAW bytes; returns whether it changed.
+def write_snapshot(path: Path, raw: bytes, *, changed: bool, dry_run: bool) -> None:
+    """Overwrite the snapshot with the source's RAW bytes, if it changed.
 
     The bytes are written verbatim -- never decoded, parsed or
     re-serialized -- so after an update the snapshot is an exact replica of
-    the original upstream file, byte for byte.
+    the original upstream file, byte for byte. As above, whether it changed
+    is the caller's answer, not a second opinion formed here.
     """
-    changed = raw != original
     if changed and not dry_run:
         try:
             _atomic_write_bytes(path, raw)
         except (OSError, ValueError) as exc:
-            raise SyncError(f"cannot write {display_path(path)}: {error_reason(exc)}") from exc
-    return changed
+            raise SyncError(write_error_message(display_path(path), error_reason(exc))) from exc
 
 
 def _log_outcome(changes: list[Change], path: Path, *, modified: bool, dry_run: bool) -> None:
@@ -486,7 +518,12 @@ def _load_index(args: argparse.Namespace) -> tuple[HackerpoliceIndex, str, bytes
     """Fetch the upstream list and index it, refusing an empty result."""
     source_document, source, source_bytes = load_first_available_raw(args.source or DEFAULT_SOURCES)
     index = HackerpoliceIndex.build(source_document)
-    LOGGER.info("Indexed %d Vorobey hackerpolice SteamIDs (%d unusable).", len(index.by_steamid), index.skipped)
+    LOGGER.info(
+        "Indexed %d Vorobey hackerpolice %s (%d unusable).",
+        len(index.by_steamid),
+        plural(len(index.by_steamid), "SteamID", "SteamIDs"),
+        index.skipped,
+    )
     if not index.by_steamid:
         # Reject empty indexes; an unusable fetch must not drive policy or overwrite the snapshot.
         raise SyncError("the Vorobey hackerpolice list contains no usable SteamIDs, nothing was written")
@@ -552,28 +589,24 @@ def _looks_like_mass_removal(removed: int, baseline: int, to_demote: int, at_ris
     )
 
 
-def _demotion_scale(to_demote: int, at_risk: int) -> str:
-    """Describe the removal against the database when it is the tighter bound."""
-    if at_risk <= 0:
-        return "no tracked cheaters to compare against"
-    share = min(to_demote, at_risk) / at_risk
-    return f"{share:.0%} of the {at_risk:,} {plural(at_risk, 'cheater', 'cheaters')} this database could lose"
-
-
 def _plan_demotion(
     args: argparse.Namespace,
     previous_index: HackerpoliceIndex | None,
     removed_upstream: set[str],
     snapshot_path: Path,
     *,
-    source_skipped: int = 0,
     demotion_impact: tuple[int, int] = (0, 0),
 ) -> tuple[set[str], bool, str | None, str | None]:
     """Decide what may be demoted, and whether the baseline may advance.
 
-    Returns ``(removed, update_snapshot, demotion_note, snapshot_note)``. The
-    snapshot is held back whenever removals could not be applied, so a
+    Returns ``(removed, update_snapshot, demotion_note, snapshot_note)``.
+    The snapshot is held back whenever removals could not be applied, so a
     skipped removal is never silently forgotten.
+
+    Demotion is decided by SteamID alone: a SteamID that is in the snapshot
+    and not in today's list has been withdrawn, and the owner's rule is that
+    it is demoted. Rows upstream whose SteamID cannot be read are reported
+    in the pull request, never used to veto an unrelated removal.
 
     ``demotion_impact`` is ``(to_demote, at_risk)`` for this database (see
     :func:`_demotion_impact`). It is a separate guard from the snapshot-relative
@@ -594,36 +627,48 @@ def _plan_demotion(
         else:
             removed = set(removed_upstream)
             LOGGER.info(
-                "%d SteamIDs removed upstream since the snapshot (%d SteamIDs).",
+                "%d %s removed upstream since the snapshot (%d %s).",
                 len(removed),
+                plural(len(removed), "SteamID", "SteamIDs"),
                 len(previous_index.by_steamid),
+                plural(len(previous_index.by_steamid), "SteamID", "SteamIDs"),
             )
-            if removed and source_skipped:
-                demotion_note = (
-                    f"skipped - the current list contains {source_skipped:,} unusable "
-                    f"SteamID {plural(source_skipped, 'entry', 'entries')}, so its upstream removals "
-                    "cannot be confirmed safely"
-                )
-                LOGGER.warning("Demotion %s.", demotion_note)
-                removed = set()
-                update_snapshot = False
-                snapshot_note = (
-                    "**not refreshed** - the current list is incomplete, so these removals stay "
-                    "demotion candidates until a clean list can confirm them"
-                )
-            elif not args.allow_mass_demotion and _looks_like_mass_removal(
-                len(removed), len(previous_index.by_steamid), *demotion_impact
+            if (
+                removed
+                and not args.allow_mass_demotion
+                and _looks_like_mass_removal(len(removed), len(previous_index.by_steamid), *demotion_impact)
             ):
                 demotion_note = (
-                    f"skipped - {len(removed):,} of {len(previous_index.by_steamid):,} snapshot SteamIDs "
-                    f"disappeared upstream at once ({_demotion_scale(*demotion_impact)}), which looks "
-                    "like an upstream problem, not real removals "
-                    "(re-run with --allow-mass-demotion to force)"
+                    # No count, and no percentage. Both are measured against a
+                    # snapshot deliberately frozen while demotions are paused,
+                    # so they only ever climb. Replayed 1,100 then 1,300 then
+                    # 400 missing on three nights: the third night lost the
+                    # fewest yet announced "1,700 ... 39%", up from "1,300 ...
+                    # 36%", reading as an escalation on the night the fault
+                    # began to settle. The two lines above give the figures
+                    # against a named baseline, where they cannot mislead.
+                    "skipped - SteamIDs have gone missing from the Vorobey hackerpolice list "
+                    "in bulk, which looks like a fault in that list, not real removals "
+                    # Name the control a maintainer can actually reach. This line
+                    # is read on a run page by someone who has never typed a
+                    # command, and "--allow-mass-demotion" is a dead end there:
+                    # the workflow offers the same thing as a tickbox, so say so
+                    # and keep the flag for anyone running it by hand.
+                    '(to demote anyway: start this workflow again with "Allow mass demotion" '
+                    "ticked, or pass --allow-mass-demotion by hand)"
                 )
                 LOGGER.warning("Demotion %s.", demotion_note)
                 removed = set()
                 update_snapshot = False
-                snapshot_note = "**not refreshed** - demotion was skipped, so these removals stay demotion candidates"
+                # Name the version the baseline is stuck at, right beside
+                # "not refreshed", which is where a reader asks "since when?".
+                # Dropped entirely when upstream does not stamp its file: a
+                # sentence that silently loses five words beats one that
+                # prints a guess, and the stamp is their claim, not ours.
+                frozen_at = f" (still Vorobey's {previous_index.stamp} version)" if previous_index.stamp else ""
+                snapshot_note = (
+                    f"**not refreshed**{frozen_at} - demotion was skipped, so these removals stay demotion candidates"
+                )
 
     if not args.demote and removed_upstream:
         # Keep the old baseline while removals cannot be applied.
@@ -658,11 +703,13 @@ def run(args: argparse.Namespace) -> int:
         removed_upstream = removed_steamids(previous_index, index)
         removed_count = len(removed_upstream)
         LOGGER.info(
-            "Snapshot diff vs. previous snapshot: %d SteamIDs added, %d removed (%d -> %d SteamIDs).",
+            "Snapshot diff vs. previous snapshot: %d %s added, %d removed (%d -> %d %s).",
             added_count,
+            plural(added_count, "SteamID", "SteamIDs"),
             removed_count,
             len(previous_index.by_steamid),
             len(index.by_steamid),
+            plural(len(index.by_steamid), "SteamID", "SteamIDs"),
         )
 
     demotion_impact = (0, 0) if previous_index is None else _demotion_impact(database, removed_upstream, previous_index)
@@ -671,7 +718,6 @@ def run(args: argparse.Namespace) -> int:
         previous_index,
         removed_upstream,
         snapshot_path,
-        source_skipped=index.skipped,
         demotion_impact=demotion_impact,
     )
     changes = sync(database, index, enable_demote=args.demote, removed_ids=removed)
@@ -679,7 +725,7 @@ def run(args: argparse.Namespace) -> int:
     result = validate(database)
     _log_validation(result, "refusing to write an invalid database")
     if result.error_count:
-        raise SyncError("the synced playerlist is invalid, nothing was written")
+        raise SyncError("the synced playerlist is invalid, nothing was written", details=result.errors)
 
     # Render first; output or report failures must not advance the database or snapshot.
     rendered = dumps(database)
@@ -692,6 +738,7 @@ def run(args: argparse.Namespace) -> int:
             source=source,
             source_total=index.total,
             source_skipped=index.skipped,
+            source_skipped_examples=index.skipped_examples,
             dry_run=args.dry_run,
             changes=tuple(changes),
             previous_source_total=previous_index.total if previous_index is not None else None,
@@ -705,6 +752,11 @@ def run(args: argparse.Namespace) -> int:
             snapshot_changed=snapshot_changed,
             database_changed=modified,
             snapshot_path=snapshot_path,
+            # Taken from the post-sync check, so the report describes the file
+            # as it is being written rather than as it was found.
+            database_warnings=tuple(result.warnings),
+            database_warnings_omitted=result.warnings_omitted,
+            database_warning_count=result.warning_count,
         )
     )
     # Use exactly one trailing newline for both the report file and stdout.
@@ -719,6 +771,12 @@ def run(args: argparse.Namespace) -> int:
         snapshot_changed=snapshot_changed,
         snapshot_added=added_count,
         snapshot_removed=removed_count,
+        # A blocked demotion is a refusal, not a failure: the run is correct
+        # and exits 0. But on a day with no promotions it also produces no
+        # changes, and the workflow would then announce "nothing to do" --
+        # which is the one thing that did not happen. Publish the state so the
+        # run can say what it actually did.
+        demotion_blocked=bool(demotion_note and demotion_note.startswith("skipped")),
     )
 
     # Print before the report file is written. Showing the summary cannot fail in a way
@@ -738,14 +796,14 @@ def run(args: argparse.Namespace) -> int:
         try:
             _atomic_write_bytes(Path(args.report), body.encode("utf-8"))
         except (OSError, ValueError) as exc:
-            raise SyncError(f"cannot write report {display_path(args.report)}: {error_reason(exc)}") from exc
+            raise SyncError(write_error_message(f"report {display_path(args.report)}", error_reason(exc))) from exc
 
     # Write the database before advancing the snapshot; skipped demotions remain candidates.
     # Safe snapshot-only changes still refresh the baseline.
-    write_database(database_path, rendered, original, dry_run=args.dry_run)
+    write_database(database_path, rendered, modified=modified, dry_run=args.dry_run)
     _log_outcome(changes, database_path, modified=modified, dry_run=args.dry_run)
     if update_snapshot:
-        write_snapshot(snapshot_path, source_bytes, previous_bytes, dry_run=args.dry_run)
+        write_snapshot(snapshot_path, source_bytes, changed=snapshot_changed, dry_run=args.dry_run)
         if snapshot_changed:
             LOGGER.info("%s snapshot %s.", "Would update" if args.dry_run else "Updated", display_path(snapshot_path))
 
@@ -753,9 +811,9 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _force_plain_output() -> None:
-    """Keep the interpreter from inspecting stdout to decide about colour.
+    """Keep the interpreter from inspecting stdout to decide about color.
 
-    Python 3.14 colourizes argparse's help and error text, and it works out
+    Python 3.14 colorizes argparse's help and error text, and it works out
     whether to by calling ``os.isatty(sys.stdout.fileno())`` -- from inside
     ``ArgumentParser.__init__``. On a stdout that cannot answer, that raises
     while the first exception is still being handled, and the run dies in
@@ -804,12 +862,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         return run(args)
     except SyncError as exc:
         LOGGER.error("error: %s", exc)
+        _write_failure_summary(str(exc), exc.details)
         return 2
     except OSError as exc:
         # Anything that reaches here escaped a handler that already names its file, so
         # the useful half is ``strerror`` -- ``str(OSError)`` would repeat the path.
         # It is still free-form text: redact it, flatten it, bound it before logging.
-        LOGGER.error("error: %s", _one_line_message(error_reason(exc)))
+        reason = error_reason(exc)
+        LOGGER.error("error: %s", _one_line_message(reason))
+        # Raw, not the logged form: the summary flattens it itself, and
+        # flattening twice would depend on that step being idempotent.
+        _write_failure_summary(reason)
         return 2
     except KeyboardInterrupt:
         # Return 128 + SIGINT for Ctrl-C; atomic writes clean up temporary files.

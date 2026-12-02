@@ -30,7 +30,10 @@ on:
         type: boolean
         default: false
       allow_mass_demotion:
-        description: "Demote even if a large share of the snapshot disappeared upstream (e.g. after a long absence)"
+        # The skipped-demotion note tells a maintainer to tick "Allow mass
+        # demotion"; GitHub shows this description as the label, so the two
+        # have to start with the same words or the instruction points nowhere.
+        description: "Allow mass demotion: demote even if a large share of the snapshot disappeared upstream"
         type: boolean
         default: false
 
@@ -200,6 +203,35 @@ jobs:
             $ALLOW_MASS_DEMOTION \
             --demote
 
+      - name: Flag a demotion the brake refused to apply
+        # Runs before the report so the box lands at the top of the page, which
+        # is the only part read by someone checking whether anything needs them.
+        # Not a failure: the run is correct, promotions still happened, and the
+        # refusal clears itself when upstream recovers. But with no promotions
+        # that day the run publishes nothing and would otherwise report
+        # "nothing to do" -- while removals quietly stay unapplied indefinitely.
+        if: steps.sync.outcome == 'success' && steps.sync.outputs.demotion_blocked == 'true'
+        run: |
+          set -euo pipefail
+          # No count here on purpose. It is cumulative -- the saved snapshot is
+          # frozen while demotions are paused -- so a figure printed day after
+          # day climbs without the fault getting worse, and reads as though it
+          # did. The decision this box asks for is the same whether 1,300 or
+          # 3,900 are missing, and the exact figures are in the report below.
+          echo "::warning::No entry was demoted: SteamIDs are missing from the Vorobey hackerpolice list in bulk."
+          {
+            echo "> [!WARNING]"
+            echo "> **Demotions paused. Promotions unaffected.**"
+            echo ">"
+            echo "> SteamIDs have gone missing from the Vorobey hackerpolice list in bulk,"
+            echo "> which usually means a fault in that list, so nothing in \`$DATABASE\`"
+            echo "> was demoted."
+            echo ">"
+            echo "> This repeats until they come back. To demote anyway, re-run this"
+            echo "> workflow with \"Allow mass demotion\" ticked."
+            echo ""
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Show report in the job summary
         if: always()
         run: |
@@ -244,7 +276,13 @@ jobs:
           # Check the worktree, not only the branch ref; the action may already have committed changes.
           if [ -n "$(git status --porcelain -- "$DATABASE" "$SNAPSHOT")" ]; then
             git checkout -B "$BOT_BRANCH"
-            git add -- "$DATABASE" "$SNAPSHOT"
+            # --force survives an ignore rule the maintainer added for their
+            # own reasons. Such a rule never applies to these two files --
+            # both are tracked -- but a pathspec that merely looks ignored
+            # still exits non-zero, and set -e would end the job right here
+            # with the changes staged and uncommitted. The pathspec stays
+            # these two files, so --force cannot widen what is staged.
+            git add --force -- "$DATABASE" "$SNAPSHOT"
             git commit -m "Sync the Vorobey hackerpolice matches"
           fi
           if ! git rev-parse --verify --quiet "refs/heads/$BOT_BRANCH" > /dev/null; then
@@ -284,7 +322,8 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- "$DATABASE" "$SNAPSHOT"
+          # --force for the reason given on the same command in the step above.
+          git add --force -- "$DATABASE" "$SNAPSHOT"
           git commit -m "Sync the Vorobey hackerpolice matches"
           git push
 
@@ -308,3 +347,26 @@ jobs:
               --comment "Closing: the latest successful sync superseded this pull request. A new one is opened automatically the next time the list changes."
             echo "Closed stale bot pull request #$number." >> "$GITHUB_STEP_SUMMARY"
           done
+
+      - name: Correct the summary when the changes could not be saved
+        # The report is appended before anything publishes, and it states the
+        # new entries as fact: "updated", "attributes are changed". If a later
+        # step fails, that page is still the whole story a maintainer gets, and
+        # it reads exactly like a run that worked. A red cross elsewhere in the
+        # interface is not an answer for someone who came here to find out what
+        # happened. Last step in the job, so failure() can see every publisher.
+        if: failure() && steps.sync.outcome == 'success'
+        run: |
+          set -euo pipefail
+          {
+            echo ""
+            echo "> [!CAUTION]"
+            echo "> **This run saved nothing.**"
+            echo ">"
+            echo "> The changes in the report above were worked out correctly, but saving"
+            echo "> them failed: \`$DATABASE\` and \`$SNAPSHOT\` on \`$BASE_BRANCH\` are"
+            echo "> unchanged. The next run redoes the same work."
+            echo ">"
+            echo "> Why: see the step with a red cross in this run's log. Usually Actions"
+            echo "> write permission or a branch protection rule, not the player data."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -152,7 +152,7 @@ jobs:
         # absolute paths would make every comparison fail on filenames alone.
         #
         # --demote matches the scheduled job. A harness that drops the real
-        # flags stops exercising the behaviour it claims to be comparing.
+        # flags stops exercising the behavior it claims to be comparing.
         run: |
           mkdir -p "$RUNNER_TEMP/current"
           cp "$DATABASE" "$RUNNER_TEMP/current/database.json"

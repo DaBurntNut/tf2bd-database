@@ -46,7 +46,13 @@ from pathlib import Path
 
 import sources
 import sync_vorobey_hackerpolice as sync
-from playerlist import display_path, error_reason, strict_json_loads
+from playerlist import (
+    display_path,
+    error_reason,
+    read_error_message,
+    strict_json_loads,
+    write_error_message,
+)
 from sources import SyncError
 
 LOGGER = logging.getLogger("python_version_check")
@@ -228,11 +234,13 @@ def _decode_json(raw: bytes, url: str) -> object:
         # strict_json_loads, not json.loads: it rejects NaN/Infinity, duplicate
         # keys and unbounded integers, which are remote inputs here like any other.
         return strict_json_loads(raw.decode("utf-8"))
-    except (UnicodeDecodeError, RecursionError, ValueError) as exc:
+    except (RecursionError, ValueError) as exc:
         # RecursionError, like the two callers of strict_json_loads in
         # sources.py and playerlist.py: a deeply nested body is bad input from
         # the network, and bad input is an exit code with a message, never a
         # traceback. It is not a ValueError, so it needs naming here.
+        # UnicodeDecodeError is one, so it does not: .decode() and every error
+        # strict_json_loads raises both land in ValueError.
         raise SyncError(f"{sources.redact_url(url)} did not return readable JSON: {exc}") from exc
 
 
@@ -264,8 +272,16 @@ def fetch_manifest(fetch: Fetch) -> object:
     return document
 
 
-def gather(workflow_text: str, config_text: str, fetch: Fetch = _default_fetch) -> Decision:
-    """Run the whole check: read the pins, ask the network, decide."""
+def gather(workflow_text: str, config_text: str, fetch: Fetch) -> Decision:
+    """Run the whole check: read the pins, ask the network, decide.
+
+    ``fetch`` is required even though ``run()`` defaults it, and for two
+    reasons. A default here would be a second copy of run()'s, free to
+    drift from it; and because the default would be the real network
+    fetcher, a test that forgot to pass a stub would quietly call
+    api.github.com instead of failing. Every call site that means to run
+    already passes one.
+    """
     current = current_series(workflow_text)
     tools = pinned_tools(config_text)
     releases = newest_releases(fetch_manifest(fetch))
@@ -428,7 +444,7 @@ def _read(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
     except OSError as exc:
-        raise SyncError(f"cannot read {display_path(path)}: {error_reason(exc)}") from exc
+        raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
 
 
 def run_comparison(args: argparse.Namespace) -> int:
@@ -457,14 +473,14 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
         try:
             args.workflow.write_text(updated, encoding="utf-8")
         except OSError as exc:
-            raise SyncError(f"cannot write {display_path(args.workflow)}: {error_reason(exc)}") from exc
+            raise SyncError(write_error_message(display_path(args.workflow), error_reason(exc))) from exc
         LOGGER.info("Pinned %s in %s.", decision.target, display_path(args.workflow))
 
     if args.report:
         try:
             args.report.write_text(report, encoding="utf-8")
         except OSError as exc:
-            raise SyncError(f"cannot write {display_path(args.report)}: {error_reason(exc)}") from exc
+            raise SyncError(write_error_message(display_path(args.report), error_reason(exc))) from exc
     # The summary has already been written to --report, which is what the
     # workflow publishes; a stdout that cannot take it is not worth the run.
     with contextlib.suppress(OSError, ValueError):

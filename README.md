@@ -27,7 +27,10 @@ UTC**, about an hour late, while the upstream repository — running the
 identical cron line — started between **12:19 and 16:13 UTC**, a median of
 **8.5 hours** late. Read it as "once a day"; nothing in the bot depends on
 the time of day. Scheduled runs do not change the
-default branch until you merge that pull request. A manual run from the default
+default branch until you merge that pull request. The bot rebuilds its pull
+request branch from the default branch every time it has something to publish,
+so a commit pushed onto that branch is replaced by the next run: correct the
+entry on the default branch, or merge first and then edit. A manual run from the default
 branch (**Actions → Run workflow**) can instead open a pull request, commit
 directly, or only report a dry run; a dispatch from another branch runs the
 read-only checks but never the write-capable sync.
@@ -49,16 +52,17 @@ happened to have on the player (that is why a lone `racist` becomes
 | Gone from Vorobey's list | Result |
 | --- | --- |
 | `cheater`, and it was in the previous snapshot | entry removed |
-| `cheater` + `racist` | `racist` kept; `cheater` removed, and with it every proof that is not an `[auto] automatically marked: Racist \| reason: "…"` line |
+| `cheater` + `racist` | `racist` kept; `cheater` removed, and with it every proof that does not start with `[auto] automatically marked: Racist \| reason: ` |
 | `cheater` + any other tag | entry removed |
 
 The bot only ever edits entries that are already in the database: a SteamID that
 is on Vorobey's list but missing here is **not** added.
 
 When a `cheater` + `racist` entry is demoted, only proofs that start with
-`[auto] automatically marked: Racist | reason: "` survive — that is the machine record
-that justifies the remaining `racist` tag. A video link, a hand-written note, or a
-half-written auto line goes with the cheater tag it was collected for.
+`[auto] automatically marked: Racist | reason: ` survive — that is the machine record
+that justifies the remaining `racist` tag. What follows the prefix is chat text and
+is not inspected. A video link or a hand-written note goes with the cheater tag it
+was collected for.
 
 Those auto lines are written by TF2BD itself when its chat filter fires, using
 the rule in [`rules.garou3299.json`](rules.garou3299.json) (`chatmsg_text_match`,
@@ -202,7 +206,7 @@ months is exactly the case where it would bite, and the symptom looks like a
 broken bot rather than a paused one.
 
 So if the syncs have gone missing, check **Actions** before reading any code:
-a workflow switched off this way is greyed out there, and one click re-enables
+a workflow switched off this way is grayed out there, and one click re-enables
 it (`gh workflow enable "Sync Vorobey hackerpolice"` does the same). Filtering
 the run list by the `schedule` event shows when the last automatic run was.
 

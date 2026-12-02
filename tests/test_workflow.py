@@ -4,21 +4,28 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import fnmatch
+import importlib
+import inspect
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 
 from _support import (
     player,
     run_sync_and_read_outputs,
 )
 
+import playerlist
 import policy
+import sources
 import sync_vorobey_hackerpolice as sync_module
 from playerlist import (
     dumps,
@@ -29,6 +36,19 @@ from policy import is_racist_proof
 from sources import (
     load_snapshot,
 )
+
+# The monthly Python-version check is a separate tool: the daily sync never
+# imports it, and a maintainer may reasonably keep the sync without it. A plain
+# import made this whole module fail to load in that case, taking all of its
+# tests -- the ones that guard the sync itself -- down with a feature the sync
+# does not use. One test below needs it; everything else here does not.
+try:
+    import python_version_check as checker
+except ImportError:
+    checker = None
+
+_HAS_CHECKER = checker is not None
+_NEEDS_CHECKER = "needs scripts/python_version_check.py, which the daily sync never imports"
 
 
 class WorkflowContractTests(unittest.TestCase):
@@ -47,29 +67,83 @@ class WorkflowContractTests(unittest.TestCase):
     def setUpClass(cls):
         cls.workflow = cls.workflow_path.read_text(encoding="utf-8")
 
-    def workflow_files(self) -> list[Path]:
-        """Every workflow in the repository, newest rules applied to all of them.
+    #: The workflows this bot owns. The rules below are ours -- SHA-pinned
+    #: actions, no blanket permissions, nothing untrusted reaching a shell --
+    #: and they apply to these two files.
+    OWN_WORKFLOWS: ClassVar[tuple[str, ...]] = (
+        "python-version-check.yml",
+        "sync-vorobey-hackerpolice.yml",
+    )
 
-        Returning the list from one place keeps a new workflow from inheriting
-        none of the rules below, and the assertion means a glob that stops
-        matching fails loudly instead of turning every caller into a test that
-        scans nothing and passes.
+    #: A workflow that runs one of these is running this bot, whatever it is
+    #: called, so it must be listed above and held to the same rules.
+    OWN_ENTRY_POINTS: ClassVar[tuple[str, ...]] = (
+        "scripts/sync_vorobey_hackerpolice.py",
+        "scripts/python_version_check.py",
+    )
+
+    def workflow_files(self) -> list[Path]:
+        """The bot's own workflows, by name, with the rules below applied to all.
+
+        Deliberately NOT a glob of the directory. A glob applied this suite's
+        security rules to every workflow in the repository, including any the
+        maintainer adds for their own purposes -- and an ordinary one fails
+        six of them at once: actions/checkout@v4 is not a SHA, permissions are
+        not {}, a continue-on-error step has no handler, a commit message
+        reaches a shell. The checks gate the scheduled sync, so adding a
+        perfectly normal workflow of their own would have stopped the bot.
+
+        That is the rule in test_a_change_to_any_file_the_suite_reads_runs_the
+        _checks, and the glob broke it in a self-reinforcing way: reading
+        every workflow made every workflow a file the suite reads, which then
+        required every workflow to sit in the sync's paths filter too.
+
+        Naming the files cannot let one of OUR new workflows escape the rules
+        either -- test_no_workflow_of_ours_escapes_these_rules fails if a
+        workflow runs the bot without being listed here.
         """
-        paths = sorted((self.root / ".github" / "workflows").glob("*.yml"))
+        directory = self.root / ".github" / "workflows"
+        paths = [directory / name for name in self.OWN_WORKFLOWS if (directory / name).is_file()]
         self.assertGreaterEqual(len(paths), 2, "expected the sync and the version check")
         return paths
+
+    def test_no_workflow_of_ours_escapes_these_rules(self):
+        """A workflow that runs the bot must be on the list above.
+
+        The list is what keeps the rules off the maintainer's workflows; this
+        is what keeps ours from slipping out of them. Ownership is decided by
+        what a workflow RUNS, not by its name, so renaming one changes
+        nothing. A file that merely sits in the directory is read here and
+        nowhere else, and is never held to any rule -- undecodable bytes and
+        unreadable files included, both of which are skipped rather than
+        raised.
+        """
+        directory = self.root / ".github" / "workflows"
+        runs_the_bot = []
+        for path in sorted(directory.glob("*.y*ml")):
+            try:
+                text = path.read_bytes().decode("utf-8", "ignore")
+            except OSError:
+                continue
+            if any(entry in text for entry in self.OWN_ENTRY_POINTS):
+                runs_the_bot.append(path.name)
+        self.assertEqual(
+            runs_the_bot,
+            sorted(self.OWN_WORKFLOWS),
+            "a workflow runs this bot without being listed in OWN_WORKFLOWS, so the rules above skip it",
+        )
 
     def jobs(self) -> dict[str, str]:
         """Split the jobs: mapping into one string per job."""
         _, _, body = self.workflow.partition("\njobs:\n")
         self.assertTrue(body, "the workflow must declare jobs")
-        parts = re.split(r"^  ([a-z][a-z-]*):$", body, flags=re.M)
+        parts = re.split(r"^  ([a-z][a-z-]*):$", body, flags=re.MULTILINE)
         return {parts[index]: parts[index + 1] for index in range(1, len(parts) - 1, 2)}
 
     def python_version(self) -> str:
         """The single Python version the workflow pins, read from its one home."""
         header, _, _ = self.workflow.partition("\njobs:\n")
-        match = re.search(r'^  PYTHON_VERSION: "([^"]+)"$', header, flags=re.M)
+        match = re.search(r'^  PYTHON_VERSION: "([^"]+)"$', header, flags=re.MULTILINE)
         self.assertIsNotNone(match, "the workflow must declare PYTHON_VERSION above jobs:")
         return match[1]
 
@@ -91,6 +165,35 @@ class WorkflowContractTests(unittest.TestCase):
         # Check option flags embedded in the DRY_RUN and ALLOW_MASS_DEMOTION shell variables too.
         for hidden in re.findall(r"'(--[a-z][a-z-]*)'", self.workflow):
             self.assertIn(hidden, options)
+
+    def test_every_optional_flag_it_declares_is_actually_passed(self):
+        """A tickbox wired to nothing is worse than no tickbox at all.
+
+        Each optional flag travels in two halves: an ``env:`` entry that turns
+        the input into a flag or an empty string, and a ``$VAR`` on the sync
+        command line that spends it. Every existing check guards the first
+        half -- the input stays boolean, the expression stays conditional, the
+        flag names a real option -- and nothing guards the second.
+
+        Delete either ``$VAR`` line and the whole suite still passes while the
+        control silently stops working. For ``allow_mass_demotion`` that kills
+        the one escape hatch every paused-demotion message tells a maintainer
+        to use. For ``dry_run`` it is worse than silence: someone ticks "report
+        the changes without updating the database" and the bot writes anyway.
+        """
+        invocation = self.sync_invocation()
+        declared = re.findall(
+            r"^\s*([A-Z][A-Z0-9_]*): \$\{\{ inputs\.[a-z_]+ && '(--[a-z][a-z-]*)' \|\| '' \}\}$",
+            self.workflow,
+            re.MULTILINE,
+        )
+        self.assertTrue(declared, "the sync step should declare its optional flags through the environment")
+        for name, flag in declared:
+            self.assertIn(
+                f"${name}",
+                invocation,
+                f"{name} carries {flag} but the sync command never spends it, so the input does nothing",
+            )
 
     def test_it_always_demotes(self):
         """Without --demote the bot never applies a single demotion."""
@@ -127,6 +230,151 @@ class WorkflowContractTests(unittest.TestCase):
         for block in blocks:
             self.assertIn("steps.sync.outcome == 'success'", block, "publishing must not run after a failed sync")
             self.assertIn("steps.sync.outputs.changed == 'true'", block)
+
+    def test_a_refused_removal_is_announced_above_the_report(self):
+        """ "Nothing to do" is the one thing a blocked demotion does not mean.
+
+        The brake keeps every player in place when too much of the upstream
+        list vanishes at once. Promotions still run, so on most days a pull
+        request carries the explanation. On a day with no promotions nothing
+        is published at all, and the run then looks exactly like a quiet day
+        while removals stay unapplied indefinitely -- a state that persists
+        until a person decides, and that nothing else on the page announces.
+
+        It stays green deliberately: the refusal is correct, it is the safe
+        direction to fail in, and a daily red cross for a self-healing
+        condition teaches a maintainer to ignore red. So the run says it in
+        words instead, above the report, where someone checking whether they
+        are needed will actually see it.
+        """
+        steps = [step for step in self.workflow.split("\n      - ") if step.startswith("name: ")]
+        names = [step.split("\n", 1)[0].removeprefix("name: ").strip() for step in steps]
+        flag = next((step for step in steps if step.startswith("name: Flag a demotion")), None)
+        self.assertIsNotNone(flag, "no step announces a refused removal")
+        self.assertLess(
+            names.index("Flag a demotion the brake refused to apply"),
+            names.index("Show report in the job summary"),
+            "the warning must be written before the report or it lands below it",
+        )
+        condition = next(line for line in flag.splitlines() if line.strip().startswith("if:"))
+        self.assertIn("steps.sync.outputs.demotion_blocked == 'true'", condition)
+        self.assertIn("steps.sync.outcome == 'success'", condition)
+        self.assertIn("[!WARNING]", flag, "the box has to read as a warning, not as a detail")
+        self.assertIn("::warning::", flag, "a run annotation puts it in the run's own list")
+        self.assertNotIn("exit 1", flag, "a correct refusal must not turn the run red")
+        quoted = [
+            line.split('echo "', 1)[1].rsplit('"', 1)[0]
+            for line in flag.splitlines()
+            if line.strip().startswith('echo "') and "::warning::" not in line
+        ]
+        self.assertTrue(
+            all(line.startswith(">") for line in quoted if line),
+            f"every line must stay inside the callout: {quoted}",
+        )
+        box = "\n".join(quoted)
+        # Name what a reader would otherwise have to guess: which list lost the
+        # entries, and which file was left alone.
+        self.assertIn("Vorobey hackerpolice list", box, "name the list that lost the entries")
+        self.assertIn("$DATABASE", box, "name the file whose entries were left alone")
+        # But no count. It is measured against a snapshot deliberately frozen
+        # while demotions are paused, so the same unchanged fault prints a
+        # bigger number every run -- 1,300, then 2,600, then 3,900 -- and reads
+        # like an escalation. The override decision does not depend on the
+        # figure, and the report printed directly below carries the exact one.
+        self.assertNotIn("snapshot_removed", flag, "a cumulative count reads as a daily one")
+        self.assertNotRegex(box, r"\d", f"no digits in the box; the report below has the figures: {box}")
+        # This box is written before anything is saved, so it cannot report a
+        # save as done. It once opened "Promotions applied as normal", which a
+        # failed commit turned into a lie in bold at the top of the page --
+        # retracted only by the CAUTION box far below. Claims about the
+        # database are only safe here when they are negative ("was demoted"),
+        # because a refusal stays a refusal whether or not the run saves.
+        saving = [
+            index
+            for index, name in enumerate(names)
+            if name
+            in {
+                "Open or update pull request",
+                "Push branch and link a manual pull request",
+                "Commit directly to the default branch",
+            }
+        ]
+        self.assertLess(
+            names.index("Flag a demotion the brake refused to apply"),
+            min(saving),
+            "the box is written before any save, so it must not describe one",
+        )
+        self.assertNotRegex(
+            box,
+            r"\b(applied|saved|committed|published|written)\b",
+            f"the box cannot claim a save it runs too early to know about: {box}",
+        )
+
+    def test_the_blocked_demotion_note_names_a_control_that_exists(self):
+        """Advice that names a thing the reader cannot find is worse than none.
+
+        When the brake stops a mass demotion, the note is the only guidance
+        anyone gets, and it is read on a run page by someone who has never
+        typed a command. It therefore names the tickbox on the Run workflow
+        dialog -- where GitHub shows an input's description as its label. The
+        quoted words and that description have to agree, or the instruction
+        sends a maintainer looking for a control that is labelled something
+        else entirely.
+        """
+        source = inspect.getsource(sync_module._plan_demotion)
+        quoted = re.search(r'again with "([^"]+)" ', source)
+        self.assertIsNotNone(quoted, "the skipped-demotion note must name the option to tick")
+        label = quoted.group(1)
+        description = re.search(r"allow_mass_demotion:\n(?:\s*#[^\n]*\n)*\s*description: \"([^\"]+)\"", self.workflow)
+        self.assertIsNotNone(description, "the workflow must offer the override as an input")
+        self.assertTrue(
+            description.group(1).lower().startswith(label.lower()),
+            f"the note says to tick {label!r}, the dialog shows {description.group(1)!r}",
+        )
+        self.assertIn("--allow-mass-demotion", source, "keep the flag for anyone running it by hand")
+
+    def test_a_run_that_could_not_save_says_so_on_the_page_it_already_wrote(self):
+        """A red cross is not an explanation; the page has to retract itself.
+
+        The report is appended to the summary before anything publishes, and
+        it states the outcome as fact -- "updated", "attributes are changed".
+        Let the push fail afterward and that page survives unchanged as the
+        only readable account of the run, describing work that was discarded
+        with the runner. The maintainer this is written for has said they
+        would not know where else to look, so the retraction has to land on
+        the same page, and it has to be the last step in the job or failure()
+        cannot have seen the publisher that failed.
+        """
+        steps = [step for step in self.workflow.split("\n      - ") if step.startswith("name: ")]
+        self.assertGreaterEqual(len(steps), 8, "the workflow stopped parsing into steps")
+        retraction = steps[-1]
+        self.assertTrue(
+            retraction.startswith("name: Correct the summary"),
+            f"the retraction must be the last step, found: {retraction.splitlines()[0]}",
+        )
+        condition = next(line for line in retraction.splitlines() if line.strip().startswith("if:"))
+        self.assertIn("failure()", condition)
+        self.assertIn("steps.sync.outcome == 'success'", condition, "a failed sync writes its own caution")
+        self.assertIn('>> "$GITHUB_STEP_SUMMARY"', retraction, "the retraction must reach the summary page")
+        quoted = [
+            line.split('echo "', 1)[1].rsplit('"', 1)[0]
+            for line in retraction.splitlines()
+            if line.strip().startswith('echo "')
+        ]
+        self.assertIn("> [!CAUTION]", quoted)
+        self.assertTrue(
+            all(line.startswith(">") for line in quoted if line),
+            f"every line must stay inside the callout: {quoted}",
+        )
+        self.assertTrue(
+            any("not" in line.lower() and "saved" in line.lower() for line in quoted),
+            f"the retraction must say the changes were not saved: {quoted}",
+        )
+        # "the player list is unchanged" leaves a reader working out which file
+        # on which branch that means, while they are already lost enough to be
+        # reading a failure notice. Name all three.
+        for named in ("$DATABASE", "$SNAPSHOT", "$BASE_BRANCH"):
+            self.assertIn(named, retraction, f"say exactly what was left untouched: {named}")
 
     def test_the_pull_request_carries_both_files_and_uses_the_report_as_its_body(self):
         block = self.workflow[self.workflow.index("add-paths:") :]
@@ -255,9 +503,79 @@ class WorkflowContractTests(unittest.TestCase):
                         f"or say in a comment directly above continue-on-error why best-effort is correct",
                     )
 
+    def test_a_fallback_keyed_on_a_failure_needs_that_failure_to_be_survivable(self):
+        """The test above reads the pairing one way. This reads it the other.
+
+        A step guarded by ``steps.X.outcome == 'failure'`` can only ever run
+        because X is marked ``continue-on-error``. Without it the job stops at
+        X, so the fallback is skipped, and a recovery path written precisely
+        for that failure never executes.
+
+        Deleting that one line from the pull request step leaves the whole
+        suite green while the manual-branch fallback becomes unreachable: an
+        automatic pull request that fails on permissions would no longer push
+        the branch for a human to open by hand, and the comment above it
+        promising the failure is "handled by the fallback step below" would be
+        false.
+        """
+        for path in self.workflow_files():
+            text = path.read_text(encoding="utf-8")
+            lines = text.splitlines()
+            relied_on = set(re.findall(r"steps\.(\w+)\.outcome == 'failure'", text))
+            for identifier in sorted(relied_on):
+                declaration = next(
+                    (index for index, line in enumerate(lines) if line.strip() == f"id: {identifier}"),
+                    None,
+                )
+                with self.subTest(workflow=path.name, step=identifier):
+                    self.assertIsNotNone(declaration, f"no step declares id: {identifier}")
+                    assert declaration is not None
+                    name, _ = self._enclosing_step(lines, declaration)
+                    step = self._step_text(lines, declaration)
+                    self.assertIn(
+                        "continue-on-error: true",
+                        step,
+                        f"a later step runs only when {identifier} fails, but {name!r} is fatal, "
+                        f"so the job stops there and that step never runs",
+                    )
+
+    def test_the_report_is_shown_even_when_the_run_is_already_failing(self):
+        """The summary step is the one place a red run explains itself.
+
+        Default step conditions mean "only if everything so far worked", which
+        is the opposite of what a report is for. Drop ``always()`` and a run
+        that fails before it -- an unreachable list, an unreadable snapshot --
+        shows a bare red cross with no report, exactly when someone needs to
+        read one. The body already guards on the file existing, so running it
+        on a failed run is safe.
+        """
+        lines = self.workflow.splitlines()
+        index = next(
+            (i for i, line in enumerate(lines) if line.strip() == "- name: Show report in the job summary"),
+            None,
+        )
+        self.assertIsNotNone(index, "no step shows the report")
+        assert index is not None
+        self.assertIn(
+            "if: always()",
+            self._step_text(lines, index),
+            "the report must be written even when an earlier step failed",
+        )
+
+    @staticmethod
+    def _step_text(lines: list[str], index: int) -> str:
+        """The whole step containing ``lines[index]``, from its name to the next step."""
+        start = index
+        while start > 0 and not lines[start].strip().startswith("- name:"):
+            start -= 1
+        end = start + 1
+        while end < len(lines) and not lines[end].strip().startswith("- name:"):
+            end += 1
+        return "\n".join(lines[start:end])
+
     @staticmethod
     def _enclosing_step(lines: list[str], index: int) -> tuple[str, str | None]:
-        """Name and id of the step containing ``lines[index]``, scanning upwards."""
+        """Name and id of the step containing ``lines[index]``, scanning upward."""
         name, identifier = "(unnamed)", None
         for cursor in range(index, -1, -1):
             stripped = lines[cursor].strip()
@@ -322,21 +640,23 @@ class WorkflowContractTests(unittest.TestCase):
         here will object, because a test that fails over one of them would
         take the bot offline over a file the bot never reads.
 
-        Both workflows are on the list. The security assertions above read
-        every file in .github/workflows, so a second workflow arriving made
-        it a file the suite reads -- and the rule in this docstring applies
-        to it the moment that became true.
+        Both of OUR workflows are on the list, because the assertions above
+        read them. A workflow the maintainer adds is not: nothing here reads
+        it, so by the rule in this docstring it must not be able to fail a
+        check. That is why workflow_files() names our two rather than globbing
+        the directory -- globbing made every workflow a file the suite reads,
+        which dragged the maintainer's into this list too.
         """
         block = self.workflow.split("  pull_request:\n", 1)[1].split("\npermissions:", 1)[0]
-        patterns = re.findall(r'^\s+- "([^"]+)"', block, re.M)
+        patterns = re.findall(r'^\s+- "([^"]+)"', block, re.MULTILINE)
         self.assertTrue(patterns, "the pull_request trigger has no paths at all")
 
         def covered(name: str) -> bool:
             return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
 
-        # Derived, not listed: the assertions above glob this directory, so a
-        # third workflow is covered the day it is added rather than the day
-        # somebody remembers to extend a literal list.
+        # Derived from OWN_WORKFLOWS, so a workflow of ours is covered as soon
+        # as it is listed there -- and one the maintainer adds never is,
+        # because no assertion here reads it.
         workflows = [f".github/workflows/{path.name}" for path in self.workflow_files()]
         self.assertGreaterEqual(len(workflows), 2)
         for name in (
@@ -358,7 +678,7 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_the_paths_it_names_exist(self):
         for key in ("DATABASE", "SNAPSHOT"):
-            match = re.search(rf"^\s*{key}:\s*(\S+)$", self.workflow, re.M)
+            match = re.search(rf"^\s*{key}:\s*(\S+)$", self.workflow, re.MULTILINE)
             self.assertIsNotNone(match, f"{key} is not defined")
             self.assertTrue((self.root / match.group(1)).is_file(), match.group(1))
 
@@ -568,6 +888,22 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn(watched, self.workflow)
 
 
+# Two tests below ask git itself what it would do with the shipped files:
+# whether a leftover temp file stays unstaged, and whether the JSON data keeps
+# its exact bytes. Both are real checks in CI, which always checks the
+# repository out, so this is True there and they always run. Unpacked from a
+# source archive instead, or on a machine without git, they used to fail with a
+# bare exit 128 -- which reads like the repository is broken rather than like
+# the question cannot be asked. Skipping says that plainly and costs CI nothing.
+#
+# Deliberately not a ``git rev-parse`` call: that needs a handler for both a
+# missing binary and a timeout, and at py314 the formatter writes such a
+# handler as PEP 758's ``except A, B:``, which would stop this file parsing on
+# the older interpreters the skip exists to accommodate.
+_GIT_CHECKOUT = bool(shutil.which("git")) and (Path(__file__).resolve().parents[1] / ".git").exists()
+_NEEDS_GIT = "needs a git checkout: this asks git what it would do with the shipped files"
+
+
 class RepositoryDataTests(unittest.TestCase):
     """The data files this repository ships must be exactly what the bot expects."""
 
@@ -590,6 +926,88 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertGreater(len(auto), 100, "the fixture this guards has disappeared")
         self.assertEqual([line for line in auto if not is_racist_proof(line)], [])
 
+    #: British spellings this project writes the US way, mapped to the US form.
+    #: Checked against every text file the repository ships, so a stray one in
+    #: a docstring cannot drift back in unnoticed.
+    BRITISH_SPELLINGS: ClassVar[dict[str, str]] = {
+        "afterwards": "afterward",
+        "backwards": "backward",
+        "behaviour": "behavior",
+        "cancelled": "canceled",
+        "colour": "color",
+        "colourizes": "colorizes",
+        "defence": "defense",
+        "greyed": "grayed",
+        "honouring": "honoring",
+        "honours": "honors",
+        "initialise": "initialize",
+        "licence": "license",
+        "normalise": "normalize",
+        "organise": "organize",
+        "recognise": "recognize",
+        "recognised": "recognized",
+        "recognises": "recognizes",
+        "serialised": "serialized",
+        "summarise": "summarize",
+        "towards": "toward",
+        "upwards": "upward",
+        "whilst": "while",
+    }
+
+    #: Where this bot's own prose lives: the code, and the workflows that run
+    #: it. Read as a fixed list rather than by walking the repository, so that
+    #: a file this tool does not own cannot reach the guard below.
+    OWN_SOURCES: ClassVar[tuple[tuple[str, str], ...]] = (
+        ("scripts", "*.py"),
+        ("tests", "*.py"),
+        (".github/workflows", "*.yml"),
+        (".github/workflows", "*.yaml"),
+    )
+
+    def test_the_project_is_written_in_us_english(self):
+        """Every file this bot owns uses US spellings.
+
+        The owner asked for US English. Prose rots silently, so this reads the
+        real files rather than trusting a note: comments and docstrings count,
+        because they are what a contributor copies the next sentence from.
+
+        Scoped to the paths above, NOT the whole repository, for the reason
+        given at test_no_test_reads_a_file_the_bot_does_not_need: a check that
+        can fail over a file the sync never reads is an off-switch for the
+        sync. That rule is enforced by searching the tests for the names of
+        maintainer-owned files, and a walk of the tree slipped past it by
+        naming nothing -- it reached README.md, pyproject.toml and the
+        Dependabot config anyway, the three the rule exists to exclude.
+
+        So this repository can carry anything else: a vendored library, notes,
+        an image, a game binary, a file that is not even UTF-8. None of it is
+        opened here, none of it can turn the bot off, and none of it has to be
+        present either -- every path below is matched only if it exists.
+        """
+        paths = sorted(
+            path
+            for directory, pattern in self.OWN_SOURCES
+            for path in (self.ROOT / directory).glob(pattern)
+            if path.is_file()
+        )
+        self.assertGreater(len(paths), 10, "the files this guards have disappeared")
+
+        # The table above spells every British word once, by necessity. Skip
+        # exactly those source lines so the guard cannot flag its own keys.
+        own_entries = {f'"{british}": "{american}",' for british, american in self.BRITISH_SPELLINGS.items()}
+
+        offenders = []
+        for path in paths:
+            text = path.read_text(encoding="utf-8")
+            for number, line in enumerate(text.splitlines(), 1):
+                if line.strip() in own_entries:
+                    continue
+                for word in re.findall(r"[A-Za-z]+", line):
+                    american = self.BRITISH_SPELLINGS.get(word.casefold())
+                    if american is not None:
+                        offenders.append(f"{path.relative_to(self.ROOT)}:{number}: {word} -> {american}")
+        self.assertEqual(offenders, [], "British spellings found; this project writes US English")
+
     def test_shipped_database_is_valid_and_canonically_formatted(self):
         database, original = load(self.ROOT / "playerlist.garou3299.json")
         self.assertEqual(validate(database).errors, [])
@@ -604,6 +1022,153 @@ class RepositoryDataTests(unittest.TestCase):
     # so that edit would silently take the bot offline. The same reasoning keeps
     # README.md, pyproject.toml and the Dependabot config out of this suite.
 
+    # Text more than one place needs: redaction patterns, and the sentences the
+    # bot publishes when it refuses to show a value. Each must appear exactly
+    # ONCE in scripts/ -- in the named constant every user reads it from.
+    SHARED_SOURCE_LITERALS = (
+        (
+            "CREDENTIAL_NAME_MARKERS",
+            r"token|secret|pass|pwd|auth|credential|session|sid|cookie|csrf|xsrf|code|sig|key|",
+        ),
+        ("PERCENT_ESCAPE_PATTERN", r"%[0-9a-f]{2}"),
+        ("ENCODED_HTTP_SCHEME_PATTERN", r"https?(?:%(?:25)*3a|:(?:%(?:25)*2f))"),
+        ("NESTED_URL_TOO_DEEP", "[nested URL omitted: too deep to inspect safely]"),
+        ("_MALFORMED_URL", "[malformed URL omitted]"),
+        ("_URL_TOO_DEEPLY_ENCODED", "[URL omitted: too deeply encoded to inspect safely]"),
+        ("NOT_A_REGULAR_FILE", "not a regular file"),
+        # Counted in its quoted form: the bare name is an identifier every
+        # substitution site reads, and only a re-typed literal is the bug.
+        ("REDACTED", '"REDACTED"'),
+    )
+
+    def test_a_shared_literal_is_written_down_only_once(self):
+        """A hand-copied regex or sentence is the bug, and runtime cannot see it.
+
+        ``playerlist`` and ``sources`` redact the same hostile text from
+        opposite ends, so these have to stay in lockstep. The patterns cannot
+        be pinned by comparing the compiled objects: ``re.compile`` caches on
+        (pattern, flags), so a second module spelling out the identical literal
+        gets handed back the FIRST module's compiled object and every identity
+        check passes while two copies sit in the source. Planted copies proved
+        exactly that. Counting the literal in the text is what actually bites.
+
+        The sentences are here for a plainer reason: they are published to a
+        public Actions log and into the pull request body, and two copies can
+        be reworded apart until the bot describes one refusal two ways.
+        """
+        sources_text = "\n".join(
+            path.read_text(encoding="utf-8") for path in sorted((self.ROOT / "scripts").glob("*.py"))
+        )
+        for name, literal in self.SHARED_SOURCE_LITERALS:
+            with self.subTest(constant=name):
+                self.assertEqual(
+                    sources_text.count(literal),
+                    1,
+                    f"{literal!r} is written more than once; use {name} instead of re-typing it",
+                )
+
+    def test_a_read_or_write_failure_is_phrased_in_exactly_one_place(self):
+        """The sentence, not the literal: a re-typed f-string is the bug here.
+
+        ``cannot read X: Y`` was spelled out at six call sites across four
+        modules and ``cannot write X: Y`` at four more, every one of them free
+        to drift into "Cannot read" or "could not write" on its own. They are
+        published to a public Actions log and into the pull request body, so
+        the drift is visible to anyone reading a failed run.
+
+        The shared-literal table above cannot catch this: ``cannot read`` also
+        appears in prose and in one genuinely different sentence about pin
+        syntax, so a raw substring count would never equal one. This walks the
+        syntax tree instead and counts only real string literals, skipping
+        docstrings, which is what makes "exactly one builder each" checkable.
+        """
+        builders = {"cannot read ": 0, "cannot write ": 0}
+        for path in sorted((self.ROOT / "scripts").glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            docstrings = {
+                node.body[0].value
+                for node in ast.walk(tree)
+                if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and node.body
+                and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)
+            }
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+                    continue
+                if node in docstrings:
+                    continue
+                for phrase in builders:
+                    if node.value.startswith(phrase):
+                        builders[phrase] += 1
+
+        # "cannot read " has a second, legitimate owner: the pin parser refuses
+        # an entry that is not ``name==version``, which is a different failure
+        # with a different ending and must keep its own words.
+        self.assertEqual(
+            builders["cannot read "],
+            2,
+            "a read failure is phrased somewhere new; call read_error_message instead",
+        )
+        self.assertEqual(
+            builders["cannot write "],
+            1,
+            "a write failure is phrased somewhere new; call write_error_message instead",
+        )
+
+    def test_no_except_clause_names_an_exception_twice(self):
+        """``except (JSONDecodeError, ValueError)`` is one thing written twice.
+
+        JSONDecodeError IS a ValueError, so the first name catches nothing the
+        second would miss. Four clauses read that way and the harm was not the
+        extra word: a reader cannot tell which names are load-bearing, and the
+        obvious tidy-up -- drop the vague ValueError, keep the specific one --
+        silently stops catching Python's integer digit limit, which has its own
+        test. One clause even argued the point in its own comment ("It is not a
+        ValueError, so it needs naming here") while naming a ValueError.
+
+        Every name is resolved to a real class, so this cannot pass by failing
+        to look one up.
+        """
+
+        def resolve(dotted):
+            head, *rest = dotted.split(".")
+            found = getattr(builtins, head, None)
+            if found is None and not rest:
+                found = getattr(playerlist, head, None) or getattr(sources, head, None)
+            if found is None:
+                found = importlib.import_module(head)
+            for part in rest:
+                found = getattr(found, part, None)
+                if found is None:
+                    return None
+            return found if isinstance(found, type) and issubclass(found, BaseException) else None
+
+        covered, unresolved = [], []
+        for path in sorted((self.ROOT / "scripts").glob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.ExceptHandler) or node.type is None:
+                    continue
+                parts = node.type.elts if isinstance(node.type, ast.Tuple) else [node.type]
+                names = [ast.unparse(part) for part in parts]
+                classes = [resolve(name) for name in names]
+                unresolved += [
+                    f"{path.name}:{node.lineno} {name}"
+                    for name, found in zip(names, classes, strict=True)
+                    if found is None
+                ]
+                covered += [
+                    f"{path.name}:{node.lineno} catches {names[i]}, which is already a {names[j]}"
+                    for i, inner in enumerate(classes)
+                    for j, outer in enumerate(classes)
+                    if i != j and inner and outer and inner is not outer and issubclass(inner, outer)
+                ]
+
+        self.assertEqual(unresolved, [], "add the module to resolve() so this guard keeps checking that name")
+        self.assertEqual(covered, [], "delete the narrower name, and say in a comment what lands in the wider one")
+
+    @unittest.skipUnless(_GIT_CHECKOUT, _NEEDS_GIT)
     def test_atomic_write_temporaries_are_ignored_by_git(self):
         """A SIGTERM/SIGKILL can leave a temp file that must not be staged."""
         command = ["git", "check-ignore", "-q", "--no-index", "--"]
@@ -620,6 +1185,7 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertEqual(generated.returncode, 0, "atomic-write leftovers must stay out of commits")
         self.assertEqual(unrelated.returncode, 1, "the temporary-file rule must not hide unrelated dotfiles")
 
+    @unittest.skipUnless(_GIT_CHECKOUT, _NEEDS_GIT)
     def test_git_does_not_apply_line_ending_conversion_to_json_data(self):
         """The snapshot must remain the exact upstream byte sequence.
 
@@ -664,11 +1230,20 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertIn("timeout-minutes:", sync_block)  # Bound the job so a stalled fetch cannot run indefinitely.
 
     def test_publishing_steps_stage_only_the_two_data_files(self):
-        """`git add -A` would publish whatever else happens to be in the workspace."""
+        """`git add -A` would publish whatever else happens to be in the workspace.
+
+        --force is required on both, and widens nothing: the pathspec is still
+        these two files. It is there because an ignore rule the maintainer
+        added for their own reasons -- "snapshot/" is enough -- makes the
+        command exit non-zero even though both files are tracked and stage
+        correctly. Under set -e that ends the publishing step, so an unrelated
+        line in .gitignore would stop the bot publishing anything.
+        """
         workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
         self.assertNotIn("git add -A", workflow)
         self.assertNotIn("git add .", workflow)
-        self.assertEqual(workflow.count('git add -- "$DATABASE" "$SNAPSHOT"'), 2)
+        self.assertNotIn('git add -- "$DATABASE"', workflow)  # The unforced form; see above.
+        self.assertEqual(workflow.count('git add --force -- "$DATABASE" "$SNAPSHOT"'), 2)
         self.assertIn("compare/$BASE_BRANCH...$BOT_BRANCH?expand=1", workflow)
 
     def test_fallback_fetch_populates_the_remote_tracking_ref_before_a_leased_push(self):
@@ -694,7 +1269,7 @@ class RepositoryDataTests(unittest.TestCase):
         )
         lease_script = "\n".join(line.strip() for line in fallback_lines[lease_start : lease_end + 1])
         fetch = next(line for line in lease_script.splitlines() if line.startswith("if git fetch --quiet origin"))
-        branch_match = re.search(r"^\s*BOT_BRANCH:\s*(\S+)", workflow, re.M)
+        branch_match = re.search(r"^\s*BOT_BRANCH:\s*(\S+)", workflow, re.MULTILINE)
         self.assertIsNotNone(branch_match)
         branch = branch_match.group(1)
         self.assertIn("+refs/heads/$BOT_BRANCH:refs/remotes/origin/$BOT_BRANCH", fetch)
@@ -731,15 +1306,34 @@ class RepositoryDataTests(unittest.TestCase):
             )
             self.assertEqual(result.returncode, 0, f"{result.stdout}\n{result.stderr}")
 
+        def set_identity(directory: Path) -> None:
+            git(directory, "config", "user.name", "test")
+            git(directory, "config", "user.email", "test@example.invalid")
+
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             remote = root / "remote.git"
             source = root / "source"
             checkout = root / "checkout"
+
+            def clone_from_remote(directory: Path) -> None:
+                """A checkout wired to the remote the way the workflow's is.
+
+                Only ``main`` is in the fetch refspec, so the bot branch has no
+                remote-tracking ref until the workflow fetches one -- which is
+                the thing under test.
+                """
+                git(root, "init", str(directory))
+                git(directory, "remote", "add", "origin", str(remote))
+                git(directory, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
+                git(directory, "fetch", "origin", "main")
+                set_identity(directory)
+                git(directory, "checkout", "-B", "main", "origin/main")
+                git(directory, "checkout", "-B", branch)
+
             git(root, "init", "--bare", str(remote))
             git(root, "init", str(source))
-            git(source, "config", "user.name", "test")
-            git(source, "config", "user.email", "test@example.invalid")
+            set_identity(source)
             (source / "file.txt").write_text("base\n", encoding="utf-8")
             git(source, "add", "file.txt")
             git(source, "commit", "-m", "base")
@@ -747,19 +1341,8 @@ class RepositoryDataTests(unittest.TestCase):
             git(source, "push", "origin", f"HEAD:refs/heads/{branch}")
             git(source, "push", "origin", "HEAD:refs/heads/main")
 
-            git(root, "init", str(checkout))
-            git(checkout, "remote", "add", "origin", str(remote))
-            git(
-                checkout,
-                "config",
-                "remote.origin.fetch",
-                "+refs/heads/main:refs/remotes/origin/main",
-            )
-            git(checkout, "fetch", "origin", "main")
-            git(checkout, "config", "user.name", "test")
-            git(checkout, "config", "user.email", "test@example.invalid")
-            git(checkout, "checkout", "-B", "main", "origin/main")
-            git(checkout, "checkout", "-B", branch)  # The local fallback branch has no configured upstream.
+            # The local fallback branch has no configured upstream.
+            clone_from_remote(checkout)
             upstream = subprocess.run(
                 ["git", "rev-parse", "--verify", "--abbrev-ref", "@{upstream}"],
                 cwd=checkout,
@@ -783,14 +1366,7 @@ class RepositoryDataTests(unittest.TestCase):
             # authorizes overwriting an existing remote ref.
             git(source, "push", "origin", "--delete", branch)
             fresh = root / "fresh-checkout"
-            git(root, "init", str(fresh))
-            git(fresh, "remote", "add", "origin", str(remote))
-            git(fresh, "config", "remote.origin.fetch", "+refs/heads/main:refs/remotes/origin/main")
-            git(fresh, "fetch", "origin", "main")
-            git(fresh, "config", "user.name", "test")
-            git(fresh, "config", "user.email", "test@example.invalid")
-            git(fresh, "checkout", "-B", "main", "origin/main")
-            git(fresh, "checkout", "-B", branch)
+            clone_from_remote(fresh)
             (fresh / "file.txt").write_text("first bot run\n", encoding="utf-8")
             git(fresh, "add", "file.txt")
             git(fresh, "commit", "-m", "first bot run")
@@ -850,6 +1426,7 @@ class RepositoryDataTests(unittest.TestCase):
             self.assertEqual(len(condition), 1, f"{name} must have exactly one condition")
             self.assertIn("steps.sync.outcome == 'success'", condition[0], f"{name} can run after a failed sync")
 
+    @unittest.skipUnless(_HAS_CHECKER, _NEEDS_CHECKER)
     def test_the_shell_and_the_checker_are_equally_strict_about_PYTHON_VERSION(self):
         """Two parsers read the same line; the looser one runs first.
 
@@ -860,8 +1437,6 @@ class RepositoryDataTests(unittest.TestCase):
         fail obscurely, before the checker could report the real problem.
         Same input, same verdict, whichever parser sees it first.
         """
-        import python_version_check as checker
-
         two = 'on:\n  schedule: []\n\nenv:\n  PYTHON_VERSION: "3.14"\n  PYTHON_VERSION: "3.15"\n\njobs: {}\n'
         with self.assertRaises(sync_module.SyncError):
             checker.current_series(two)

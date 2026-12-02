@@ -11,9 +11,11 @@ malformed metadata -- and checks it stays there.
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
 import contextlib
 import dataclasses
+import inspect
 import io
 import json
 import logging
@@ -28,6 +30,7 @@ from unittest import mock
 import _support  # noqa: F401  (puts scripts/ on sys.path and isolates GITHUB_OUTPUT)
 
 import python_version_check as checker
+import report
 from sources import SyncError
 
 MANIFEST_URL = checker.MANIFEST_URL
@@ -208,7 +211,7 @@ class BadInputTests(unittest.TestCase):
 
     def test_unreadable_json_names_the_source(self):
         with self.assertRaises(SyncError) as caught:
-            checker.gather(WORKFLOW, PINS, lambda url: b"<html>not json</html>")
+            checker.gather(WORKFLOW, PINS, lambda _url: b"<html>not json</html>")
         self.assertIn("readable JSON", str(caught.exception))
 
     def test_a_parser_recursion_error_is_an_error_and_not_a_traceback(self):
@@ -231,7 +234,7 @@ class BadInputTests(unittest.TestCase):
         """
         original = checker.strict_json_loads
 
-        def refuse(raw: str | bytes) -> object:
+        def refuse(_raw: str | bytes) -> object:
             raise RecursionError("maximum recursion depth exceeded while decoding a JSON array")
 
         checker.strict_json_loads = refuse
@@ -243,24 +246,73 @@ class BadInputTests(unittest.TestCase):
         self.assertIn("readable JSON", str(caught.exception))
         self.assertIsInstance(caught.exception.__cause__, RecursionError)
 
+    def test_gather_cannot_be_called_without_saying_how_to_fetch(self):
+        """A forgotten stub must fail here, not reach api.github.com.
+
+        gather() used to default ``fetch`` to the real network fetcher. No
+        caller has ever used that default -- every call site that means to
+        run passes a fetcher -- so the only thing it could do was catch a
+        test that forgot one and send
+        it to the live internet, where it would pass locally, pass in review,
+        and fail on a runner with no outbound network or a rate limit.
+
+        Keeping ``fetch`` required also keeps the default in one place:
+        run() has one, and run() is the only caller that needs one.
+        """
+        with self.assertRaises(TypeError):
+            checker.gather(WORKFLOW, PINS)  # type: ignore[call-arg]
+
+        signature = inspect.signature(checker.gather)
+        self.assertIs(signature.parameters["fetch"].default, inspect.Parameter.empty)
+        self.assertIs(
+            inspect.signature(checker.run).parameters["fetch"].default,
+            checker._default_fetch,
+            "run() is the one place that decides the default fetcher",
+        )
+
     def test_every_strict_json_caller_in_the_repository_catches_the_same_errors(self):
         """The three call sites must agree, because they fail the same way.
 
         Named rather than inferred: a fourth caller is the likely future, and
         a reader comparing them should find the list in one place.
+
+        This used to search each module for the word ``RecursionError`` and
+        passed if it appeared anywhere -- including in a comment explaining
+        why it has to be caught. Deleting the name from a real ``except``
+        clause while a comment still mentioned it left the guard green and the
+        module unprotected, which is exactly the hole it was written to close.
+        So match the clause itself: find the ``try`` that wraps the parse, and
+        read what its handlers actually catch.
         """
         root = Path(__file__).resolve().parent.parent / "scripts"
-        sources_ = {path: path.read_text(encoding="utf-8") for path in sorted(root.glob("*.py"))}
-        callers = {path: text for path, text in sources_.items() if "strict_json_loads(" in text}
-        self.assertGreaterEqual(len(callers), 3)
-        for path, text in callers.items():
-            with self.subTest(module=path.name):
-                # assertTrue, not assertIn: assertIn prints the haystack, and
-                # the haystack here is a thousand-line module.
-                self.assertTrue(
-                    "RecursionError" in text,
-                    f"{path.name} parses JSON without catching RecursionError",
+        guarded = {}
+        for path in sorted(root.glob("*.py")):
+            for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+                if not isinstance(node, ast.Try):
+                    continue
+                parses = any(
+                    isinstance(call, ast.Call)
+                    and "strict_json_loads" in (getattr(call.func, "id", ""), getattr(call.func, "attr", ""))
+                    for statement in node.body
+                    for call in ast.walk(statement)
                 )
+                if parses:
+                    guarded[f"{path.name}:{node.lineno}"] = {
+                        ast.unparse(entry)
+                        for handler in node.handlers
+                        if handler.type is not None
+                        for entry in (handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type])
+                    }
+
+        self.assertGreaterEqual(len(guarded), 3, f"a strict_json_loads call lost its try block: {guarded}")
+        for where, caught in guarded.items():
+            with self.subTest(site=where):
+                # RecursionError is a RuntimeError: a deeply nested document
+                # escapes a ValueError-only clause as a traceback. ValueError
+                # is the rest of the surface -- syntax, NaN, duplicate keys and
+                # the integer digit limit all arrive as one.
+                self.assertIn("RecursionError", caught, f"{where} parses JSON without catching RecursionError")
+                self.assertIn("ValueError", caught, f"{where} parses JSON without catching ValueError")
 
     def test_pypi_metadata_without_info_is_an_error(self):
         with self.assertRaises(SyncError):
@@ -339,20 +391,20 @@ class BadInputTests(unittest.TestCase):
 
     def test_an_envelope_the_check_cannot_open_is_an_error(self):
         with self.assertRaises(SyncError) as caught:
-            checker.fetch_manifest(lambda url: b'{"encoding": "none"}')
+            checker.fetch_manifest(lambda _url: b'{"encoding": "none"}')
         self.assertIn("cannot read", str(caught.exception))
 
     def test_a_github_error_object_is_reported_with_its_message(self):
         """A 404 body is an object too; saying "envelope" would send the reader
         looking for a decoding problem that is not there."""
         with self.assertRaises(SyncError) as caught:
-            checker.fetch_manifest(lambda url: b'{"message": "Not Found"}')
+            checker.fetch_manifest(lambda _url: b'{"message": "Not Found"}')
         self.assertIn("Not Found", str(caught.exception))
 
     def test_a_base64_envelope_is_unwrapped(self):
         payload = base64.b64encode(manifest("3.14.10")).decode()
         body = json.dumps({"encoding": "base64", "content": payload}).encode()
-        self.assertEqual(checker.newest_releases(checker.fetch_manifest(lambda url: body)), {"3.14": "3.14.10"})
+        self.assertEqual(checker.newest_releases(checker.fetch_manifest(lambda _url: body)), {"3.14": "3.14.10"})
 
 
 class WorkflowEditTests(unittest.TestCase):
@@ -434,6 +486,20 @@ class ComparisonTests(unittest.TestCase):
         big = self.REPORT + "".join(f"- line {index}\n" for index in range(5000))
         diff = checker.compare_reports(self.REPORT, big)
         self.assertLessEqual(len(diff), checker.MAX_DIFF_LINES)
+
+    def test_the_two_caps_are_the_documented_numbers(self):
+        """Pin the sizes themselves, not just that the cap is obeyed.
+
+        Both tests above build their input from the constant -- ``MAX_TOOLS``
+        pins and 5,000 diff lines -- so they prove the comparison is exact and
+        cannot see the number move. Both survived being replaced by a
+        neighboring value while the whole suite stayed green.
+        """
+        # Dependency pins read out of pyproject before the checker gives up on
+        # a file that is clearly not a pin list, and lines of a report diff
+        # printed before the rest is cut off.
+        self.assertEqual(checker.MAX_TOOLS, 50)
+        self.assertEqual(checker.MAX_DIFF_LINES, 200)
 
     def test_a_difference_a_line_diff_cannot_show_is_still_reported(self):
         """Regression. This check reported "identical" for differing files.
@@ -840,12 +906,25 @@ class RealRepositoryTests(unittest.TestCase):
         workflow = (self.root / checker.DEFAULT_WORKFLOW).read_text(encoding="utf-8")
         self.assertRegex(checker.current_series(workflow), r"^\d+\.\d+$")
 
-    def test_the_default_paths_exist(self):
-        self.assertTrue((self.root / checker.DEFAULT_WORKFLOW).is_file())
-        self.assertTrue((self.root / checker.DEFAULT_PYPROJECT).is_file())
+    #: The pins file belongs to the maintainer: the daily sync never reads it,
+    #: only this monthly check does. test_no_test_reads_a_file_the_bot_does_not
+    #: _need in test_workflow.py bars tests from depending on such a file --
+    #: the checks gate the scheduled run, so anything that can go red over a
+    #: maintainer's file is an off-switch for the bot. That rule is enforced by
+    #: searching the tests for the file's NAME, and the two tests below reach
+    #: it through checker.DEFAULT_PYPROJECT instead, which is how they slipped
+    #: past. Gated on its presence now: in CI the file is there and both run
+    #: exactly as before, and a missing one can no longer stop the sync.
+    _PINS = root / checker.DEFAULT_PYPROJECT
+    _NEEDS_PINS = "needs the pins file, which belongs to the maintainer and the sync never reads"
 
+    def test_the_default_workflow_path_exists(self):
+        """The workflow the monthly check edits is the bot's own file."""
+        self.assertTrue((self.root / checker.DEFAULT_WORKFLOW).is_file())
+
+    @unittest.skipUnless(_PINS.is_file(), _NEEDS_PINS)
     def test_every_pinned_tool_is_a_name_and_an_exact_version(self):
-        pins = checker.pinned_tools((self.root / checker.DEFAULT_PYPROJECT).read_text(encoding="utf-8"))
+        pins = checker.pinned_tools(self._PINS.read_text(encoding="utf-8"))
         self.assertGreaterEqual(len(pins), 5)
         for name, version in pins.items():
             with self.subTest(tool=name):
@@ -866,8 +945,6 @@ class RealRepositoryTests(unittest.TestCase):
 
     def test_the_masked_line_matches_what_the_report_actually_writes(self):
         """If report.py restyles its timestamp, this fails here, not in CI at 06:00."""
-        import report
-
         source = Path(report.__file__).read_text(encoding="utf-8")
         self.assertIn("f\"- Run at: {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}\"", source)
 

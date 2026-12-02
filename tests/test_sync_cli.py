@@ -10,6 +10,7 @@ import io
 import json
 import os
 import random
+import re
 import runpy
 import stat
 import subprocess
@@ -25,6 +26,7 @@ from _support import (
     SOURCE_API_URL,
     SOURCE_BODY,
     SOURCE_URL,
+    TempDirTestCase,
     _FakeResponse,
     hackerpolice_entry,
     index_of,
@@ -48,45 +50,44 @@ from sources import (
 from sync_vorobey_hackerpolice import DEFAULT_SNAPSHOT, build_parser, main
 
 
-class WriteSnapshotTests(unittest.TestCase):
-    """write_snapshot()'s return value becomes the workflow's step output."""
+class WriteSnapshotTests(TempDirTestCase):
+    """What reaches disk, which is the only thing this function decides.
+
+    It used to return "did it change" and these tests asserted on that bool.
+    Nothing in the bot ever read it: the report, the log line and the
+    workflow's step output all come from the caller's own comparison, which
+    this function now takes as an argument instead of forming a second
+    opinion. So the contract worth testing is the file itself.
+    """
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.path = Path(self.tmp.name) / "snapshot.json"
+        super().setUp()
+        self.path = self.root / "snapshot.json"
 
-    def test_returns_true_and_writes_when_the_bytes_differ(self):
-        changed = sync_module.write_snapshot(self.path, b"new\n", b"old\n", dry_run=False)
-        self.assertTrue(changed)
+    def test_the_bytes_land_verbatim_when_the_caller_says_they_changed(self):
+        sync_module.write_snapshot(self.path, b"new\n", changed=True, dry_run=False)
         self.assertEqual(self.path.read_bytes(), b"new\n")
 
-    def test_returns_false_and_leaves_the_file_alone_when_identical(self):
-        changed = sync_module.write_snapshot(self.path, b"same\n", b"same\n", dry_run=False)
-        self.assertFalse(changed)
+    def test_nothing_is_written_when_the_caller_says_nothing_changed(self):
+        sync_module.write_snapshot(self.path, b"same\n", changed=False, dry_run=False)
         self.assertFalse(self.path.exists())  # No file is written when the snapshot already matches.
 
-    def test_dry_run_reports_the_change_without_writing(self):
-        changed = sync_module.write_snapshot(self.path, b"new\n", b"old\n", dry_run=True)
-        self.assertTrue(changed)
+    def test_a_dry_run_writes_nothing_even_though_it_changed(self):
+        sync_module.write_snapshot(self.path, b"new\n", changed=True, dry_run=True)
         self.assertFalse(self.path.exists())
 
-    def test_a_first_snapshot_counts_as_a_change(self):
-        self.assertTrue(sync_module.write_snapshot(self.path, b"first\n", None, dry_run=False))
+    def test_an_existing_snapshot_is_replaced_not_appended_to(self):
+        self.path.write_bytes(b"old\n")
+        sync_module.write_snapshot(self.path, b"first\n", changed=True, dry_run=False)
         self.assertEqual(self.path.read_bytes(), b"first\n")
 
 
-class UntouchedPathTests(unittest.TestCase):
+class UntouchedPathTests(TempDirTestCase):
     """The branches nothing reached yet: error handling that protects the files.
 
     Each of these is a guard that only fires when something goes wrong, which
     is exactly the kind of code that rots silently without a test.
     """
-
-    def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
 
     def test_oversize_body_is_rejected_then_the_next_source_is_used(self):
         # Reject a body over the download limit rather than writing it to disk.
@@ -370,7 +371,7 @@ class UntouchedPathTests(unittest.TestCase):
         link = self.root / "loop.json"
         link.symlink_to(link)
         with self.assertRaises(SyncError) as caught:
-            sync_module.write_snapshot(link, b"new\n", None, dry_run=False)
+            sync_module.write_snapshot(link, b"new\n", changed=True, dry_run=False)
         self.assertIn("too many levels of symbolic links", str(caught.exception).lower())
         self.assertTrue(link.is_symlink())
 
@@ -388,7 +389,7 @@ class UntouchedPathTests(unittest.TestCase):
             mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop from 'loop.json'")),
             self.assertRaises(SyncError) as caught,
         ):
-            sync_module.write_snapshot(link, b"new\n", None, dry_run=False)
+            sync_module.write_snapshot(link, b"new\n", changed=True, dry_run=False)
         self.assertIn("too many levels of symbolic links", str(caught.exception).lower())
         self.assertIn("loop.json", str(caught.exception))
         self.assertTrue(link.is_symlink())
@@ -411,7 +412,7 @@ class UntouchedPathTests(unittest.TestCase):
             mock.patch.object(Path, "replace", side_effect=OSError("disk full")),
             self.assertRaises(SyncError) as caught,
         ):
-            sync_module.write_database(target, dumps({"players": []}), "different", dry_run=False)
+            sync_module.write_database(target, dumps({"players": []}), modified=True, dry_run=False)
         message = str(caught.exception)
         self.assertIn(str(target), message)
         self.assertIn("disk full", message)
@@ -423,7 +424,7 @@ class UntouchedPathTests(unittest.TestCase):
             mock.patch.object(Path, "replace", side_effect=OSError("disk full")),
             self.assertRaises(SyncError) as caught,
         ):
-            sync_module.write_snapshot(target, b"new\n", b"old\n", dry_run=False)
+            sync_module.write_snapshot(target, b"new\n", changed=True, dry_run=False)
         message = str(caught.exception)
         self.assertIn(str(target), message)
         self.assertIn("disk full", message)
@@ -609,6 +610,22 @@ class ValidationLoggingTests(unittest.TestCase):
         self.assertIn("example.invalid", output)
         self.assertIn("REDACTED", output)
 
+    def test_the_context_a_validation_error_is_logged_under_is_redacted_too(self):
+        """The context is a file path, and a path can carry a credential.
+
+        Every other test here passes a clean context, so nothing noticed when
+        a planted change logged it raw.
+        """
+        secret = "LOG_CONTEXT_SECRET"
+        result = playerlist_module.ValidationResult(errors=["entry 1 is unusable"])
+
+        with self.assertLogs(sync_module.LOGGER, level="ERROR") as captured:
+            sync_module._log_validation(result, f"lists?access_token={secret}/db.json is not a usable playerlist")
+
+        output = "\n".join(captured.output)
+        self.assertNotIn(secret, output)
+        self.assertIn("REDACTED", output)
+
     def test_omitted_validation_messages_are_summarized(self):
         result = playerlist_module.ValidationResult(
             errors=["invalid entry"],
@@ -771,7 +788,7 @@ class UnusableStdoutTests(unittest.TestCase):
     def test_the_parser_is_built_without_consulting_stdout(self):
         """Python 3.14 reads stdout inside ArgumentParser.__init__.
 
-        It colourizes help and error text, and decides whether to by calling
+        It colorizes help and error text, and decides whether to by calling
         ``os.isatty(sys.stdout.fileno())``. A stdout that cannot answer raises
         there -- in ``build_parser()``, upstream of the suppressed ``print``
         that is supposed to make a dead stdout survivable, and upstream of
@@ -786,7 +803,7 @@ class UnusableStdoutTests(unittest.TestCase):
         body = source[source.index("\ndef main(") :]
         guard = body.index("_force_plain_output()")
         parser = body.index("build_parser()")
-        self.assertLess(guard, parser, "the colour guard must run before the parser is built")
+        self.assertLess(guard, parser, "the color guard must run before the parser is built")
 
     def test_a_closed_stdout_still_lets_the_database_and_report_be_written(self):
         stdout = io.StringIO()
@@ -933,6 +950,195 @@ class StepOutputTests(unittest.TestCase):
         self.assertEqual(values["changed"], "false")
 
 
+class FailureSummaryTests(unittest.TestCase):
+    """A blocked run has to say why on the page the maintainer lands on.
+
+    The summary step only prints the report, and a run that stops never
+    writes one, so the summary page was blank and the reason lived in the
+    raw step log.
+    """
+
+    def summary_for(self, *players):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database = root / "list.json"
+            database.write_text(dumps({"$schema": "x", "file_info": {}, "players": list(players)}), encoding="utf-8")
+            source = root / "up.json"
+            source.write_text(
+                dumps({"$schema": "x", "file_info": {}, "players": [hackerpolice_entry("[U:1:1]")]}),
+                encoding="utf-8",
+            )
+            summary = root / "summary.md"
+            argv = [
+                "--database",
+                str(database),
+                "--source",
+                str(source),
+                "--snapshot",
+                str(root / "snap.json"),
+                "--report",
+                str(root / "r.md"),
+                "-q",
+            ]
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                code = main(argv)
+            return code, summary.read_text(encoding="utf-8") if summary.exists() else ""
+
+    def test_a_blocked_run_names_the_entries_that_blocked_it(self):
+        code, summary = self.summary_for(
+            {"steamid": "[U:1:100]", "attributes": []},
+            {"steamid": "[U:1:200]", "attributes": ["cheater", "cheater"]},
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("[!CAUTION]", summary)
+        self.assertIn("The sync stopped. Nothing was written.", summary)
+        self.assertIn("has 2 problems, nothing was written", summary)
+        self.assertIn("- [U:1:100] has no attributes", summary)
+        self.assertIn("- [U:1:200] has duplicate attributes", summary)
+
+    def test_the_reason_a_fetch_failed_is_listed_rather_than_flattened(self):
+        """The one page a maintainer lands on must not show them a literal backslash-n.
+
+        "cannot load" has one reason per source it tried. Those used to be
+        newlines inside the message, and the summary flattens a message to a
+        single line deliberately -- see the quote-block test below -- so the
+        page read "...list:\\n  cannot read...". Mid-sentence, in the only
+        sentence explaining why nothing happened, to a reader who is there
+        precisely because they do not know what went wrong. Carrying them as
+        details instead renders them as the list they always were, and
+        leaves the flattening guard alone rather than weakening it.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database = root / "list.json"
+            database.write_text(
+                dumps({"$schema": "x", "file_info": {}, "players": [player("[U:1:1]", ["suspicious"])]}),
+                encoding="utf-8",
+            )
+            summary = root / "summary.md"
+            argv = ["--database", str(database), "--source", str(root / "absent.json"), "-q"]
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(main(argv), 2)
+            written = summary.read_text(encoding="utf-8")
+        self.assertNotIn("\\n", written)  # The defect: an escaped newline shown as text.
+        self.assertIn("> cannot load the Vorobey hackerpolice list\n", written)
+        self.assertIn("> - cannot read ", written)
+        self.assertTrue(all(line.startswith(">") for line in written.splitlines() if line))
+
+    def test_a_successful_run_writes_no_failure_summary(self):
+        code, summary = self.summary_for({"steamid": "[U:1:1]", "attributes": ["suspicious"]})
+        self.assertEqual(code, 0)
+        self.assertEqual(summary, "")
+
+    def test_the_detail_list_is_bounded_and_counts_the_rest(self):
+        over = sync_module.MAX_SUMMARY_DETAILS + 3
+        code, summary = self.summary_for(*({"steamid": f"[U:1:{n + 1}]", "attributes": []} for n in range(over)))
+        self.assertEqual(code, 2)
+        self.assertEqual(summary.count("\n> - "), sync_module.MAX_SUMMARY_DETAILS + 1)
+        self.assertIn("...and 3 more", summary)
+
+    def test_exactly_the_detail_limit_adds_no_count_of_the_rest(self):
+        """Every detail shown means there is no remainder to announce.
+
+        The count is a subtraction, so reading the boundary one place out
+        prints "...and 0 more" under a list that is already complete.
+        """
+        exact = sync_module.MAX_SUMMARY_DETAILS
+        code, summary = self.summary_for(*({"steamid": f"[U:1:{n + 1}]", "attributes": []} for n in range(exact)))
+        self.assertEqual(code, 2)
+        self.assertEqual(summary.count("\n> - "), exact)
+        self.assertNotIn("...and", summary)
+
+    def test_a_newline_cannot_break_out_of_the_quote_block(self):
+        """Every line must start with '>' or it stops being part of the block.
+
+        Validation messages quote the database through repr(), which escapes
+        a newline today, so this guards the flattening rather than a reachable
+        input: the day a message interpolates a raw value, the summary must
+        not grow a line that escapes the callout.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                sync_module._write_failure_summary(
+                    "first line\nsecond line", ("detail one\ndetail two", "plain detail")
+                )
+            body = [line for line in summary.read_text(encoding="utf-8").splitlines() if line]
+        self.assertTrue(all(line.startswith(">") for line in body), body)
+        # display_raw escapes the newline into a visible two-character "\\n" rather
+        # than dropping it: the break stays legible without becoming a real line.
+        carrying = [line for line in body if "first line" in line]
+        self.assertEqual(len(carrying), 1, body)
+        self.assertIn("second line", carrying[0], "the newline must not start a second line")
+        detail = [line for line in body if "detail one" in line]
+        self.assertEqual(len(detail), 1, body)
+        self.assertIn("detail two", detail[0])
+
+    def test_an_unwritable_summary_never_replaces_the_real_error(self):
+        """This runs while the process is already failing; it must not add a
+        second failure on top of a precise diagnostic."""
+        with tempfile.TemporaryDirectory() as tmp:
+            unwritable = Path(tmp) / "a-directory"
+            unwritable.mkdir()
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(unwritable)}):
+                sync_module._write_failure_summary("the original problem", ("detail",))
+            # Returning quietly is the whole contract, so say so: the directory
+            # is untouched and no stray file was written beside it.
+            self.assertTrue(unwritable.is_dir())
+            self.assertEqual(list(unwritable.iterdir()), [])
+            self.assertEqual(list(Path(tmp).iterdir()), [unwritable])
+
+    def test_a_failure_with_no_detail_lines_still_says_why(self):
+        """Not every stop comes from validation: an unreadable file, a bad
+        path, a refused source all arrive with a message and nothing to list.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                sync_module._write_failure_summary("the source could not be read")
+            body = summary.read_text(encoding="utf-8")
+        self.assertIn("> the source could not be read", body)
+        self.assertNotIn("> - ", body, "no detail list when there are no details")
+
+    def test_an_unexpected_os_error_also_lands_on_the_summary_page(self):
+        """Two exits report a stop, not one.
+
+        A SyncError is the planned refusal; an OSError that escapes its own
+        handler is the unplanned one, and it leaves exactly the same blank
+        page if only the first is wired up.
+        """
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            summary = root / "summary.md"
+            with (
+                mock.patch.object(sync_module, "run", side_effect=OSError(13, "permission denied")),
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                code = main(["--database", str(root / "db.json"), "--snapshot", str(root / "s.json")])
+            body = summary.read_text(encoding="utf-8")
+        self.assertEqual(code, 2)
+        self.assertIn("The sync stopped. Nothing was written.", body)
+        self.assertIn("permission denied", body)
+
+    def test_no_github_environment_means_no_file(self):
+        """Off a runner there is nowhere to publish, so nothing is opened."""
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(sync_module, "_open_github_output") as opener,
+        ):
+            sync_module._write_failure_summary("nothing should happen here")
+        opener.assert_not_called()
+
+
 class GithubOutputTests(unittest.TestCase):
     """Step outputs stay one line each, so a value can never add an output."""
 
@@ -1007,11 +1213,9 @@ class GithubOutputTests(unittest.TestCase):
             self.assertFalse(target.exists())
 
 
-class CliTests(unittest.TestCase):
+class CliTests(TempDirTestCase):
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        super().setUp()
         self.database = self.root / "list.json"
         self.database.write_text(
             dumps(
@@ -1045,6 +1249,35 @@ class CliTests(unittest.TestCase):
         snapshot_file = self.root / "snapshot.json"
         snapshot_file.write_text(dumps({"$schema": "x", "file_info": {}, "players": list(entries)}), encoding="utf-8")
         return snapshot_file
+
+    def test_a_run_with_nothing_to_do_does_not_rewrite_either_file(self):
+        """Identical bytes are not the same thing as an untouched file.
+
+        Every existing check compares contents, which a pointless rewrite
+        passes: the bot would replace both files with byte-for-byte copies of
+        themselves and no assertion would notice. The atomic write swaps a
+        temporary file into place, so a rewrite always lands on a new inode
+        and a new mtime -- that is what makes "did not touch it" checkable.
+
+        It matters beyond tidiness. Nothing here is the common case: the list
+        changes on perhaps one run in three, and the other two should leave
+        the worktree alone rather than churn two files, one of them a
+        megabyte of snapshot, on every scheduled run.
+        """
+        snapshot = self.root / "snapshot.json"
+        first, _, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
+        self.assertEqual(first, 0)
+        self.assertTrue(snapshot.exists())
+
+        def fingerprint(path):
+            info = path.stat()
+            return (info.st_ino, info.st_mtime_ns, info.st_size)
+
+        before = {path: fingerprint(path) for path in (self.database, snapshot)}
+        second, _, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
+        self.assertEqual(second, 0)
+        for path, expected in before.items():
+            self.assertEqual(fingerprint(path), expected, f"{path.name} was rewritten with no change to make")
 
     def test_an_unusable_step_output_file_changes_nothing(self):
         """A directory output path must fail before any report or data write."""
@@ -1173,13 +1406,37 @@ class CliTests(unittest.TestCase):
         # Use a temporary snapshot path so tests never touch the repository file.
         argv = ["--database", str(self.database), "--snapshot", str(self.root / "snapshot.json"), *extra]
         stdout, stderr = io.StringIO(), io.StringIO()
+        # A runner sets GITHUB_STEP_SUMMARY and GITHUB_OUTPUT on every step.
+        # Inheriting them would make these tests take a different path on CI
+        # than on a laptop -- and write into the real job summary -- so the
+        # whole GITHUB_ namespace is dropped and each test opts in via ``env``.
+        environment = {key: value for key, value in os.environ.items() if not key.startswith("GITHUB_")}
+        environment.update(env or {})
         with (
-            mock.patch.dict(os.environ, env or {}, clear=False),
+            mock.patch.dict(os.environ, environment, clear=True),
             contextlib.redirect_stdout(stdout),
             contextlib.redirect_stderr(stderr),
         ):
             code = main(argv)
         return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_a_runners_github_environment_does_not_leak_into_a_cli_test(self):
+        """These tests must not behave differently inside GitHub Actions.
+
+        A runner exports GITHUB_STEP_SUMMARY and GITHUB_OUTPUT to every step.
+        Inheriting them made a CLI test take a path on CI that it never took
+        locally, and write into the real job summary while doing it.
+        """
+        leaked = self.root / "ambient-summary.md"
+        ambient = {
+            "GITHUB_STEP_SUMMARY": str(leaked),
+            "GITHUB_OUTPUT": str(self.root / "ambient-output.txt"),
+        }
+        with mock.patch.dict(os.environ, ambient, clear=False):
+            code, _, _ = self.run_cli("--database", str(self.root / "missing.json"))
+        self.assertEqual(code, 2)
+        self.assertFalse(leaked.exists(), "the ambient step summary was written to")
+        self.assertFalse((self.root / "ambient-output.txt").exists())
 
     def test_the_log_says_would_update_on_a_dry_run_and_updated_for_real(self):
         """Two different words for the same run, and nothing pinned which one
@@ -1268,6 +1525,74 @@ class CliTests(unittest.TestCase):
         }
         self.assertEqual(players["[U:1:100]"], ["cheater"])
         self.assertEqual(players["[U:1:200]"], ["cheater", "racist"])
+
+    def test_the_closing_line_names_every_entry_the_run_really_changed(self):
+        """ "nothing else is modified" is a promise, and only the written file can check it.
+
+        Twenty-five tests pin that sentence and every one of them hands the
+        renderer a summary built for the occasion, so they agree with each
+        other by construction. None opens the database the run wrote. A
+        change applied without reaching that summary keeps all of them
+        passing while the sentence quietly under-reports -- and the sentence
+        is exactly what a reviewer leans on to believe the diff holds no
+        surprises. Compare the two ends instead: what is on disk afterward,
+        against what the closing line admits to.
+        """
+        changing = [player(f"[U:1:{n}]", ["suspicious"]) for n in range(300, 312)]
+        settled = [
+            player("[U:1:900]", ["cheater"]),  # On the upstream list and already correct.
+            player("[U:1:901]", ["suspicious"]),  # Not on the upstream list at all.
+        ]
+        self.database.write_text(
+            dumps({"$schema": "x", "file_info": {}, "players": [*changing, *settled]}), encoding="utf-8"
+        )
+        self.source.write_text(
+            dumps(
+                {
+                    "$schema": "x",
+                    "file_info": {},
+                    "players": [hackerpolice_entry(f"[U:1:{n}]") for n in (*range(300, 309), 900)],
+                }
+            ),
+            encoding="utf-8",
+        )
+        snapshot = {
+            p["steamid"]: json.dumps(p, sort_keys=True) for p in json.loads(self.database.read_text("utf-8"))["players"]
+        }
+        report_file = self.root / "report.md"
+        code, _, _ = self.run_cli("--source", str(self.source), "--report", str(report_file))
+        self.assertEqual(code, 0)
+        written = {
+            p["steamid"]: json.dumps(p, sort_keys=True) for p in json.loads(self.database.read_text("utf-8"))["players"]
+        }
+        really_changed = {key for key, value in snapshot.items() if value != written.get(key)}
+        self.assertEqual(len(really_changed), 9)  # Vacuous unless the run actually changed something.
+        closing = next(
+            line for line in report_file.read_text(encoding="utf-8").splitlines() if "nothing else is modified" in line
+        )
+        self.assertEqual(set(re.findall(r"\[U:1:\d+\]", closing)), really_changed)
+
+    def test_an_entry_written_as_a_steamid64_is_still_matched(self):
+        """Someone pasting from a Steam profile writes 76561197960265828, not [U:1:100].
+
+        Both name the same account and the schema allows either, so an
+        upstream list naming the short form has to reach this entry.
+        Matching on the text as written would miss it in silence: the person
+        stays suspicious run after run, no table says why, and nothing fails.
+        A bare number is checked beside the string because JSON allows both
+        and a pasted ID arrives unquoted as often as not.
+        """
+        for written in ("76561197960265828", 76561197960265828):
+            with self.subTest(written=written):
+                self.database.write_text(
+                    dumps({"$schema": "x", "file_info": {}, "players": [player(written, ["suspicious"])]}),
+                    encoding="utf-8",
+                )
+                code, _, _ = self.run_cli("--source", str(self.source))
+                self.assertEqual(code, 0)
+                players = json.loads(self.database.read_text(encoding="utf-8"))["players"]
+                self.assertEqual(len(players), 1)  # Matched in place, not added again alongside the short form.
+                self.assertEqual(players[0]["attributes"], ["cheater"])
 
     def test_second_run_reports_no_changes(self):
         self.run_cli("--source", str(self.source))
@@ -1383,7 +1708,7 @@ class CliTests(unittest.TestCase):
         snapshot_fixture = self.write_snapshot_fixture(*[hackerpolice_entry(f"[U:1:{n}]") for n in range(400, 461)])
         code, stdout, _ = self.run_cli("--source", str(self.source), "--demote")
         self.assertEqual(code, 0)
-        self.assertIn("looks like an upstream problem", stdout)
+        self.assertIn("looks like a fault in that list", stdout)
         self.assertIn("**61 SteamIDs removed from the Vorobey hackerpolice list", stdout)
         self.assertIn("**not refreshed**", stdout)
         # Demotion was skipped, so the snapshot baseline did not advance.
@@ -1392,8 +1717,13 @@ class CliTests(unittest.TestCase):
             {f"[U:1:{n}]" for n in range(400, 461)},
         )
 
-    def test_unusable_upstream_entries_hold_back_demotion_and_snapshot_refresh(self):
-        """A malformed row makes any missing ID ambiguous, even below the mass guard."""
+    def test_a_malformed_upstream_row_does_not_stop_a_real_removal(self):
+        """Rule 3, end to end: gone from the list means the entry goes.
+
+        A malformed row elsewhere in the list used to veto the whole day's
+        demotions. The run now reports the unreadable value and applies the
+        removal, and the snapshot stays a 1-to-1 copy (rule 5).
+        """
         self.database.write_text(
             dumps({"$schema": "x", "file_info": {}, "players": [player("[U:1:400]", ["cheater"])]}),
             encoding="utf-8",
@@ -1415,10 +1745,11 @@ class CliTests(unittest.TestCase):
         code, stdout, _ = self.run_cli("--source", str(self.source), "--demote")
         self.assertEqual(code, 0)
         self.assertIn("1 unusable", stdout)
-        self.assertIn("cannot be confirmed safely", stdout)
-        self.assertIn("demotion candidates", stdout)
-        self.assertEqual(self.database.read_bytes(), database_before)
-        self.assertEqual(snapshot_fixture.read_bytes(), snapshot_before)
+        self.assertIn("Unusable ID in Vorobey hackerpolice: `not-a-steamid`", stdout)
+        self.assertNotIn("Demotion: **skipped", stdout)
+        self.assertNotEqual(self.database.read_bytes(), database_before, "the withdrawn entry must go")
+        self.assertNotIn("[U:1:400]", self.database.read_text(encoding="utf-8"))
+        self.assertNotEqual(snapshot_fixture.read_bytes(), snapshot_before, "rule 5: the snapshot follows upstream")
 
     def test_snapshot_is_frozen_when_demotion_is_disabled(self):
         """A run without --demote must not advance the baseline past removals
@@ -1477,7 +1808,7 @@ class CliTests(unittest.TestCase):
         self.assertEqual(code, 0)
         players = json.loads(self.database.read_text(encoding="utf-8"))["players"]
         self.assertEqual(players[0]["attributes"], ["cheater"])
-        self.assertIn("looks like an upstream problem", stdout)
+        self.assertIn("looks like a fault in that list", stdout)
         # Do not advance the snapshot past unapplied removals; they would no
         # longer be available as demotion candidates.
         self.assertEqual(snapshot_fixture.read_bytes(), snapshot_before)
@@ -1490,7 +1821,7 @@ class CliTests(unittest.TestCase):
         self.write_snapshot_fixture(*[hackerpolice_entry(f"[U:1:{n}]") for n in range(400, 461)])
         code, stdout, _ = self.run_cli("--source", str(self.source), "--demote", "--allow-mass-demotion")
         self.assertEqual(code, 0)
-        self.assertNotIn("looks like an upstream problem", stdout)
+        self.assertNotIn("looks like a fault in that list", stdout)
         self.assertEqual(json.loads(self.database.read_text(encoding="utf-8"))["players"], [])
 
     def test_empty_upstream_list_is_an_error_and_writes_nothing(self):
@@ -1752,6 +2083,89 @@ class CliTests(unittest.TestCase):
         code, _, stderr = self.run_cli("--source", str(self.source), "--dry-run", "-v")
         self.assertEqual(code, 0)
         self.assertIn("Indexed 2 Vorobey hackerpolice SteamIDs", stderr)
+
+    def test_a_database_problem_reaches_the_pull_request(self):
+        """The whole point of the warning is that a human sees it.
+
+        validate() warnings went to the Actions log and nowhere else, and on
+        a day upstream has not changed the bot opens no pull request at all,
+        so nobody would ever look. Rendering the section is tested in
+        test_report; this pins the wiring that carries the warnings to it.
+        """
+        self.database.write_text(
+            dumps(
+                {
+                    "$schema": "x",
+                    "file_info": {},
+                    "players": [player("[U:1:100]", ["cheater", "suspicious"])],
+                }
+            ),
+            encoding="utf-8",
+        )
+        code, report, _ = self.run_cli("--source", str(self.source), "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("[!WARNING]", report)
+        self.assertIn("1 problem found in", report)
+        self.assertIn("is marked both 'cheater' and 'suspicious'", report)
+
+    def test_a_clean_database_adds_no_warning_section(self):
+        code, report, _ = self.run_cli("--source", str(self.source), "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertNotIn("[!WARNING]", report)
+
+    def test_the_count_includes_warnings_validate_never_kept(self):
+        """validate() stops collecting at its own cap and counts the rest.
+
+        Forwarding only the kept list would under-report the total, so the
+        pull request would say 100 problems when the file has more.
+        """
+        over_cap = playerlist_module.MAX_VALIDATION_MESSAGES + 1
+        self.database.write_text(
+            dumps(
+                {
+                    "$schema": "x",
+                    "file_info": {},
+                    "players": [player(f"[U:1:{n + 1}]", ["cheater", "suspicious"]) for n in range(over_cap)],
+                }
+            ),
+            encoding="utf-8",
+        )
+        code, report, _ = self.run_cli("--source", str(self.source), "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn(f"{over_cap} problems found in", report)
+
+    def test_a_count_of_one_reads_as_one(self):
+        """Every count in these lines agrees with its noun.
+
+        Each was written with the plural spelled into the format string, so a
+        single removal logged '1 SteamIDs'. They are the lines a maintainer
+        reads in the Actions log to see what the bot just did.
+        """
+        single = self.root / "one.json"
+        single.write_text(
+            dumps({"$schema": "x", "file_info": {}, "players": [hackerpolice_entry("[U:1:100]")]}),
+            encoding="utf-8",
+        )
+        snapshot = self.write_snapshot_fixture(
+            hackerpolice_entry("[U:1:100]"),
+            hackerpolice_entry("[U:1:200]"),
+        )
+        code, _, stderr = self.run_cli(
+            "--source", str(single), "--snapshot", str(snapshot), "--demote", "--dry-run", "-v"
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("Indexed 1 Vorobey hackerpolice SteamID (0 unusable).", stderr)
+        self.assertIn("1 SteamID removed upstream since the snapshot (2 SteamIDs).", stderr)
+        self.assertIn("0 SteamIDs added, 1 removed (2 -> 1 SteamID).", stderr)
+        self.assertNotIn("1 SteamIDs", stderr)
+
+        # The added count needs its own run: it was 0 above, which is plural
+        # either way and so cannot tell a fixed noun from a counted one.
+        one_behind = self.write_snapshot_fixture(hackerpolice_entry("[U:1:100]"))
+        code, _, stderr = self.run_cli("--source", str(self.source), "--snapshot", str(one_behind), "--dry-run", "-v")
+        self.assertEqual(code, 0)
+        self.assertIn("1 SteamID added, 0 removed (1 -> 2 SteamIDs).", stderr)
+        self.assertNotIn("1 SteamIDs", stderr)
 
     def test_snapshot_must_not_be_the_database(self):
         code, _, stderr = self.run_cli("--snapshot", str(self.database))
@@ -2045,7 +2459,7 @@ class CliTests(unittest.TestCase):
         self.assertIn("2 entries promoted", stdout)
 
 
-class UnpublishableJsonTests(unittest.TestCase):
+class UnpublishableJsonTests(TempDirTestCase):
     """Files this tool must refuse rather than rewrite into something broken.
 
     Python's json accepts NaN/Infinity (not JSON) and silently keeps the last
@@ -2056,9 +2470,7 @@ class UnpublishableJsonTests(unittest.TestCase):
     UPSTREAM = '{"players":[{"steamid":"[U:1:100]","attributes":["cheater"]}]}'
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        super().setUp()
         self.database = dumps({"players": [player("[U:1:100]", ["suspicious"])]})
 
     def write(self, name, body):
@@ -2141,13 +2553,11 @@ class UnpublishableJsonTests(unittest.TestCase):
         self.assertIn("duplicate key", message)
 
 
-class LifecycleTests(unittest.TestCase):
+class LifecycleTests(TempDirTestCase):
     """Run -> merge -> upstream moves -> run -> idle, plus closed-PR re-proposal."""
 
     def setUp(self):
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-        self.root = Path(self.tmp.name)
+        super().setUp()
         (self.root / "snapshot").mkdir()
         self.db = self.root / "db.json"
         self.bak = self.root / "snapshot" / "snap.json"
@@ -2293,8 +2703,8 @@ class DocumentedLimitsTests(unittest.TestCase):
     def test_the_remaining_limits_that_no_other_test_pins(self):
         """The last caps a full mutation run could still move unnoticed.
 
-        Each of these survived being replaced by a neighboring value while all
-        658 tests stayed green, for the reason this class exists: the tests
+        Each of these survived being replaced by a neighboring value while the
+        whole suite stayed green, for the reason this class exists: the tests
         around them derive their sizes FROM the constant, so they prove the
         comparison is exact and cannot see the number itself drift.
         """
@@ -2317,6 +2727,30 @@ class DocumentedLimitsTests(unittest.TestCase):
         # How many layers of encoding a nested URL is unwrapped through before
         # the redactor fails closed. Raising it costs time on hostile input.
         self.assertEqual(sources._MAX_NESTED_URL_DEPTH, 8)
+
+    def test_the_list_lengths_that_decide_how_much_a_reader_sees(self):
+        """How long each truncated list is before it says "...and N more".
+
+        These five are the same blind spot as the caps above, found the same
+        way: every test that exercises them builds its input as ``LIMIT + 3``
+        or ``LIMIT`` itself, so the list length and the assertion move together
+        and neither can notice the number drifting. Each of the five survived
+        being replaced by a neighboring value with the whole suite green.
+
+        They are all reader-facing budgets rather than safety limits, so a
+        drift breaks nothing -- it quietly shows less than the documentation
+        promises, which is exactly the kind of change no failure announces.
+        """
+        # SteamIDs named in one contradiction warning, and problems listed in
+        # the report's warning callout, before the rest become a count.
+        self.assertEqual(playerlist_module.MAX_CONTRADICTION_IDS, 20)
+        self.assertEqual(report_module.MAX_DATABASE_WARNINGS, 20)
+        # Unusable upstream values quoted as examples, and how much of each.
+        self.assertEqual(sources.MAX_SKIPPED_EXAMPLES, 5)
+        self.assertEqual(sources.MAX_SKIPPED_EXAMPLES_CHARS, 60)
+        # Bullet points inside the job-summary callout written when a run
+        # stops. Exactly this many add no "...and N more" line.
+        self.assertEqual(sync_module.MAX_SUMMARY_DETAILS, 20)
 
     def test_the_records_passed_between_stages_cannot_be_edited_in_place(self):
         """Each stage hands the next a fact, not a mutable buffer.

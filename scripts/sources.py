@@ -13,11 +13,9 @@ could be dropped, ...). JSON parsing accepts bytes directly.
 from __future__ import annotations
 
 import base64
-import binascii
 import contextlib
 import html
 import http.client
-import json
 import logging
 import re
 import time
@@ -25,26 +23,39 @@ import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
 
 from playerlist import (
     CREDENTIAL_NAME_MARKERS,
+    ENCODED_HTTP_SCHEME_RE,
     MAX_FILE_BYTES,
+    NESTED_URL_TOO_DEEP,
+    PERCENT_ESCAPE_RE,
+    REDACTED,
     SURROGATE_RE,
+    _shown,
     display_path,
     error_reason,
     fold_name_for_matching,
     normalize_steamid,
     read_bounded_regular_file,
+    read_error_message,
     redact_diagnostic_text,
     size_limit_message,
     strict_json_loads,
 )
 
 SOURCE_REPO_URL = "https://github.com/Nocrex/Tom/blob/main/playerlist.vorobey-hackerpolice.json"
+
+# Enough unreadable values to recognize a pattern, not a second copy of a
+# broken file. The count beside them is always the true total.
+MAX_SKIPPED_EXAMPLES = 5
+# Longer than any real SteamID; past it the escaped preview is the honest form.
+MAX_SKIPPED_EXAMPLES_CHARS = 60
+
 
 # Try sources in order; the first URL serves the original file's raw bytes.
 DEFAULT_SOURCES: tuple[str, ...] = (
@@ -70,7 +81,6 @@ MAX_SOURCE_BYTES = MAX_FILE_BYTES
 __all__ = [
     "DEFAULT_SOURCES",
     "MAX_URL_DISPLAY_CHARS",
-    "REDACTED",
     "SOURCE_REPO_URL",
     "HackerpoliceIndex",
     "SyncError",
@@ -83,7 +93,17 @@ __all__ = [
 
 
 class SyncError(Exception):
-    """A user-facing failure (bad input, unreachable source) rather than a bug."""
+    """A user-facing failure (bad input, unreachable source) rather than a bug.
+
+    ``details`` carries the specific lines behind a summarising message --
+    "the file has 3 problems" is not actionable without knowing which three.
+    The caller that knows them attaches them; the top-level handler prints
+    them where a maintainer will see them.
+    """
+
+    def __init__(self, *args: object, details: Sequence[str] = ()) -> None:
+        super().__init__(*args)
+        self.details = tuple(details)
 
 
 # Debug fetch details only in verbose mode; redact source URLs in every message.
@@ -205,6 +225,38 @@ def _declared_length(response: object) -> int | None:
     return None
 
 
+def _unusable_preview(value: Any) -> str:
+    """How an unusable steamid is shown to a reader.
+
+    A plain printable string is shown as written -- ``[U:1:-836357311]`` is
+    what the reader will search the file for, and quoting it as a Python
+    repr only gets in the way. Anything else (a number, an object, a value
+    carrying control or direction-changing characters) goes through the
+    bounded, escaped preview, which is also what keeps this safe.
+    """
+    if isinstance(value, str) and value.isprintable() and len(value) <= MAX_SKIPPED_EXAMPLES_CHARS:
+        return value
+    return _shown(value)
+
+
+_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _document_stamp(document: dict[str, Any]) -> str:
+    """The build date a hackerpolice document claims for itself, or "".
+
+    Upstream writes its own build time into ``file_info.title``, e.g.
+    ``vorobey-hackerpolice - 2026-11-22 15:10:00``. Every shape that is not
+    exactly that yields "", because this is their text and not ours: a
+    missing key, a renamed field or a reformatted title must leave the
+    sentence that reports it simply saying nothing, never guessing a date.
+    """
+    file_info = document.get("file_info")
+    title = file_info.get("title") if isinstance(file_info, dict) else None
+    match = _STAMP.search(title) if isinstance(title, str) else None
+    return match.group(0) if match else ""
+
+
 @dataclass(frozen=True)
 class HackerpoliceIndex:
     """Vorobey entries keyed by canonical SteamID.
@@ -221,6 +273,18 @@ class HackerpoliceIndex:
     by_steamid: dict[str, dict[str, Any]]
     total: int
     skipped: int
+    # Previews of the values that could not be read. A reader comparing one
+    # of these against the removed list can see at a glance that a row was
+    # mistyped rather than withdrawn -- which is the whole question when
+    # demotion is held back.
+    skipped_examples: tuple[str, ...] = ()
+    # The day the list says it was built, as ``YYYY-MM-DD``, or "" when the
+    # document does not say. Upstream stamps every version it publishes, and
+    # the snapshot stores those bytes verbatim, so the stamp on a snapshot
+    # names the version the bot is comparing against. It is upstream's claim
+    # rather than a measurement of ours, so it is only ever reported, never
+    # used to decide anything.
+    stamp: str = ""
 
     @classmethod
     def build(cls, document: dict[str, Any], *, what: str = "the Vorobey hackerpolice list") -> HackerpoliceIndex:
@@ -237,13 +301,22 @@ class HackerpoliceIndex:
 
         index: dict[str, dict[str, Any]] = {}
         skipped = 0
+        examples: list[str] = []
         for entry in entries:
             canonical = normalize_steamid(entry.get("steamid")) if isinstance(entry, dict) else None
             if canonical is None:
                 skipped += 1
+                if len(examples) < MAX_SKIPPED_EXAMPLES:
+                    examples.append(_unusable_preview(entry.get("steamid") if isinstance(entry, dict) else entry))
                 continue
             index.setdefault(canonical, entry)
-        return cls(by_steamid=index, total=len(entries), skipped=skipped)
+        return cls(
+            by_steamid=index,
+            total=len(entries),
+            skipped=skipped,
+            skipped_examples=tuple(examples),
+            stamp=_document_stamp(document),
+        )
 
 
 def added_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) -> set[str]:
@@ -276,18 +349,18 @@ def _parse_document(raw: bytes, source: str) -> dict[str, Any]:
         raise SyncError(f"{_redact_source(source)} is not valid UTF-8: {exc.reason} at byte {exc.start:,}") from exc
     try:
         document = strict_json_loads(text)
-    except (json.JSONDecodeError, RecursionError, ValueError) as exc:
-        # ValueError also covers Python's integer digit limit; duplicate-key errors may include untrusted keys.
+    except (RecursionError, ValueError) as exc:
+        # ValueError is the whole JSON failure surface: json.JSONDecodeError
+        # subclasses it, and so does Python's integer digit limit. Naming
+        # JSONDecodeError as well would catch nothing extra and would suggest
+        # ValueError could safely be dropped -- it cannot. RecursionError is
+        # a RuntimeError, not a ValueError, so it does need naming.
+        # Duplicate-key errors may quote untrusted keys, so redact the detail.
         detail = _one_line(_no_surrogates(redact_urls_in_text(str(exc))))
         raise SyncError(f"{_redact_source(source)} is not valid JSON: {detail}") from exc
     if not isinstance(document, dict):
         raise SyncError(f"{_redact_source(source)} does not contain a JSON object")
     return document
-
-
-def _display_path(path: Path) -> str:
-    """Redact a path before clipping it for diagnostics."""
-    return display_path(path)
 
 
 def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
@@ -311,17 +384,17 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
     except UnicodeError:
         return None
     except RuntimeError as exc:
-        raise SyncError(f"cannot read {_display_path(path)}: symbolic link loop") from exc
+        raise SyncError(read_error_message(display_path(path), "symbolic link loop")) from exc
     except (OSError, ValueError) as exc:
-        raise SyncError(f"cannot read {_display_path(path)}: {error_reason(exc)}") from exc
+        raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
     try:
         raw = read_bounded_regular_file(path, MAX_FILE_BYTES)
     except (OSError, ValueError) as exc:
-        raise SyncError(f"cannot read {_display_path(path)}: {error_reason(exc)}") from exc
+        raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
     if len(raw) > MAX_FILE_BYTES:
-        raise SyncError(size_limit_message(_display_path(path), MAX_FILE_BYTES))
+        raise SyncError(size_limit_message(display_path(path), MAX_FILE_BYTES))
     document = _parse_document(raw, str(path))
-    return HackerpoliceIndex.build(document, what=f"the previous snapshot {_display_path(path)}"), raw
+    return HackerpoliceIndex.build(document, what=f"the previous snapshot {display_path(path)}"), raw
 
 
 # Match credential-like parameter names broadly; false positives are safer than
@@ -329,8 +402,12 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
 # drift apart: no case-folding limit here, because a query name reaches us
 # straight off the wire and ``KEY`` spelled with a Kelvin sign must still match.
 _SECRET_QUERY_PARAM = re.compile(CREDENTIAL_NAME_MARKERS, re.IGNORECASE)
-_PERCENT_ESCAPE = re.compile(r"%[0-9a-f]{2}", re.IGNORECASE | re.ASCII)
 _SAFE_QUERY_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
+
+# Two more published verdicts, each reached from several places in this file
+# and written out once for the same reason as NESTED_URL_TOO_DEEP above.
+_MALFORMED_URL = "[malformed URL omitted]"
+_URL_TOO_DEEPLY_ENCODED = "[URL omitted: too deeply encoded to inspect safely]"
 
 
 def _normalized_query_name(name: str) -> str | None:
@@ -350,7 +427,7 @@ def _normalized_query_name(name: str) -> str | None:
         if next_decoded == decoded:
             break
         decoded = next_decoded
-    if _PERCENT_ESCAPE.search(decoded):
+    if PERCENT_ESCAPE_RE.search(decoded):
         # Fail closed on unresolved escapes; another decoder could expose a credential key.
         return None
     return fold_name_for_matching(decoded)
@@ -360,9 +437,6 @@ def _has_sensitive_query_name(name: str) -> bool:
     """Fail closed if a parameter name is secret-looking or too encoded to inspect."""
     normalized = _normalized_query_name(name)
     return normalized is None or _SECRET_QUERY_PARAM.search(normalized) is not None
-
-
-REDACTED = "REDACTED"
 
 
 def _no_surrogates(value: str) -> str:
@@ -386,7 +460,6 @@ _URL_IN_TEXT = re.compile(r"(?:(?:[a-z][a-z0-9+.-]*:)?//)[^\s<>\"'`]+", re.IGNOR
 # A malformed HTTP URL can leave userinfo in its path instead of its authority.
 _HTTP_URL_WITH_AT_IN_TEXT = re.compile(r"https?:[^\s<>\"'`]*@[^\s<>\"'`]+", re.IGNORECASE | re.ASCII)
 # Find URL schemes whose colon (or colon and slashes) are percent-encoded, including repeated encoding layers.
-_ENCODED_HTTP_URL_MARKER = re.compile(r"https?(?:%(?:25)*3a|:(?:%(?:25)*2f))", re.IGNORECASE | re.ASCII)
 # Scan query parameters separately when malformed URLs split at whitespace or controls.
 _QUERY_PARAM_IN_TEXT = re.compile(
     r"(?P<separator>[?&#;])"
@@ -483,7 +556,7 @@ def _redact_nested_url(value: str, depth: int) -> str:
         for _ in range(_MAX_NESTED_URL_DEPTH):
             decoded = _html_unescape_bounded(urllib.parse.unquote(candidate))
             if decoded is None:
-                return "[nested URL omitted: too deep to inspect safely]"
+                return NESTED_URL_TOO_DEEP
             if decoded == candidate:
                 break
             candidate = decoded
@@ -491,13 +564,13 @@ def _redact_nested_url(value: str, depth: int) -> str:
                 break
 
     if not has_url_markers(candidate):
-        if _PERCENT_ESCAPE.search(candidate):
+        if PERCENT_ESCAPE_RE.search(candidate):
             # Omit nested values that remain encoded after the bounded inspection.
-            return "[nested URL omitted: too deep to inspect safely]"
+            return NESTED_URL_TOO_DEEP
         return value
     if depth >= _MAX_NESTED_URL_DEPTH:
         # Fail closed when nested URL depth exceeds the inspection limit.
-        return "[nested URL omitted: too deep to inspect safely]"
+        return NESTED_URL_TOO_DEEP
     safe = _redact_urls_in_text(candidate, depth + 1)
     # Preserve the caller's encoding unless inspecting the nested URL changed it.
     return value if safe == candidate else safe
@@ -517,7 +590,7 @@ def _sanitized_pairs(items: list[tuple[str, str]], depth: int) -> tuple[list[tup
     for name, value in items:
         sensitive = _has_sensitive_query_name(name)
         # Redact the whole parameter name when it contains an encoded delimiter or value.
-        safe_name = name if not sensitive or _SAFE_QUERY_NAME.fullmatch(name) else "REDACTED"
+        safe_name = name if not sensitive or _SAFE_QUERY_NAME.fullmatch(name) else REDACTED
         safe_name = _no_surrogates(safe_name)
         safe_value = REDACTED if sensitive else redact_diagnostic_text(_no_surrogates(_redact_nested_url(value, depth)))
         changed |= safe_name != name or safe_value != value
@@ -539,7 +612,7 @@ def _path_hides_userinfo(parts: urllib.parse.SplitResult) -> bool:
         return False
     if "@" in parts.path:
         return True
-    if not _PERCENT_ESCAPE.search(parts.path) or _ENCODED_HTTP_URL_MARKER.search(parts.path) is not None:
+    if not PERCENT_ESCAPE_RE.search(parts.path) or ENCODED_HTTP_SCHEME_RE.search(parts.path) is not None:
         return False
     candidate = parts.path
     for _ in range(_MAX_NESTED_URL_DEPTH):
@@ -550,7 +623,7 @@ def _path_hides_userinfo(parts: urllib.parse.SplitResult) -> bool:
         if "@" in candidate:
             return True
     # Still encoded after the inspection limit: it cannot be shown to be safe.
-    return _PERCENT_ESCAPE.search(candidate) is not None
+    return PERCENT_ESCAPE_RE.search(candidate) is not None
 
 
 def _netloc_without_encoded_userinfo(netloc: str) -> str | None:
@@ -570,7 +643,7 @@ def _netloc_without_encoded_userinfo(netloc: str) -> str | None:
             # A delimiter before the ``@`` means this is no longer one authority.
             return None if any(char in candidate[:at] for char in "/?#") else candidate[at + 1 :]
     # Omit a netloc that is still encoded after the inspection limit.
-    return None if _PERCENT_ESCAPE.search(candidate) else netloc
+    return None if PERCENT_ESCAPE_RE.search(candidate) else netloc
 
 
 def _authority_without_userinfo(parts: urllib.parse.SplitResult) -> str:
@@ -639,21 +712,21 @@ def _redact_url(url: str, depth: int) -> str:
     # Inspect a bounded HTML-decoded view, but preserve the original spelling if unchanged.
     decoded_url = _html_unescape_bounded(url)
     if decoded_url is None:
-        return "[URL omitted: too deeply encoded to inspect safely]"
+        return _URL_TOO_DEEPLY_ENCODED
     try:
         parts = urllib.parse.urlsplit(decoded_url)
     except ValueError:
         # Omit unparseable URLs rather than risk echoing credentials.
-        return "[malformed URL omitted]"
+        return _MALFORMED_URL
 
     if _path_hides_userinfo(parts):
-        return "[malformed URL omitted]"
+        return _MALFORMED_URL
 
     netloc = parts.netloc
-    if parts.username is None and _PERCENT_ESCAPE.search(netloc):
+    if parts.username is None and PERCENT_ESCAPE_RE.search(netloc):
         resolved = _netloc_without_encoded_userinfo(netloc)
         if resolved is None:
-            return "[malformed URL omitted]"
+            return _MALFORMED_URL
         netloc = resolved
     elif parts.username is not None:
         netloc = _authority_without_userinfo(parts)
@@ -706,7 +779,7 @@ def _redact_userinfo_span(match: re.Match[str]) -> str:
     Serves both the line-break and the quote/bracket cases: either way the
     span between ``//`` and ``@`` is dropped whole rather than parsed.
     """
-    return f"{match.group('prefix')}REDACTED@"
+    return f"{match.group('prefix')}{REDACTED}@"
 
 
 def _redact_text_query_parameter(match: re.Match[str], depth: int) -> str:
@@ -719,12 +792,12 @@ def _redact_text_query_parameter(match: re.Match[str], depth: int) -> str:
         return match.group() if safe_value == value else f"{match.group('separator')}{raw_name}={safe_value}"
 
     # Redact parameter names that contain an encoded delimiter or secret.
-    safe_name = raw_name if _SAFE_QUERY_NAME.fullmatch(raw_name) else "REDACTED"
+    safe_name = raw_name if _SAFE_QUERY_NAME.fullmatch(raw_name) else REDACTED
     # A semicolon separates parameters here, so it stays with the value. No test
     # can show the difference -- _QUERY_PARAM_IN_TEXT's value excludes ';', so one
     # never reaches this trim -- but the lists are kept apart to match the regex.
     end = _prose_tail_start(value, ".,:!?")
-    return f"{match.group('separator')}{safe_name}=REDACTED{value[end:]}"
+    return f"{match.group('separator')}{safe_name}={REDACTED}{value[end:]}"
 
 
 def _redacted_entity_view(text: str, depth: int) -> str | None:
@@ -736,7 +809,7 @@ def _redacted_entity_view(text: str, depth: int) -> str | None:
     """
     decoded = _html_unescape_bounded(text)
     if decoded is None:
-        return "[URL omitted: too deeply encoded to inspect safely]"
+        return _URL_TOO_DEEPLY_ENCODED
     if decoded == text:
         return None
     safe_decoded = _redact_urls_in_text(decoded, depth, decode_entities=False)
@@ -756,7 +829,7 @@ def _is_one_bare_url(text: str) -> bool:
 def _redacted_encoded_urls(text: str, depth: int) -> str | None:
     """Redact URLs whose scheme is percent-encoded, or ``None`` if none survive decoding."""
     if depth >= _MAX_NESTED_URL_DEPTH:
-        return "[nested URL omitted: too deep to inspect safely]"
+        return NESTED_URL_TOO_DEEP
     candidate = text
     safe_candidate: str | None = None
     inspected_url = False
@@ -771,8 +844,8 @@ def _redacted_encoded_urls(text: str, depth: int) -> str | None:
             if safe != candidate:
                 # Keep decoding the original view: another layer may reveal userinfo hidden beside a redacted query.
                 safe_candidate = safe
-    if _ENCODED_HTTP_URL_MARKER.search(candidate) or (inspected_url and _PERCENT_ESCAPE.search(candidate)):
-        return "[nested URL omitted: too deep to inspect safely]"
+    if ENCODED_HTTP_SCHEME_RE.search(candidate) or (inspected_url and PERCENT_ESCAPE_RE.search(candidate)):
+        return NESTED_URL_TOO_DEEP
     return safe_candidate
 
 
@@ -802,7 +875,7 @@ def _redact_urls_in_text(
     text = _QUERY_PARAM_IN_TEXT.sub(lambda match: _redact_text_query_parameter(match, depth), text)
 
     # Inspect percent-encoded URL schemes anywhere in prose or path text, not only in parsed query values.
-    if inspect_encoded_urls and _ENCODED_HTTP_URL_MARKER.search(text):
+    if inspect_encoded_urls and ENCODED_HTTP_SCHEME_RE.search(text):
         from_encoded = _redacted_encoded_urls(text, depth)
         if from_encoded is not None:
             return from_encoded
@@ -1006,7 +1079,7 @@ def _read_bytes(source: str) -> bytes:
         raw = read_bounded_regular_file(Path(source), MAX_SOURCE_BYTES)
     except (OSError, ValueError) as exc:
         # ValueError also covers paths the OS cannot encode (for example, NUL).
-        raise SyncError(f"cannot read {_redact_source(source)}: {error_reason(exc)}") from exc
+        raise SyncError(read_error_message(_redact_source(source), error_reason(exc))) from exc
     if len(raw) > MAX_SOURCE_BYTES:
         raise _too_large(source)
     return raw
@@ -1028,7 +1101,9 @@ def _unwrap_github_contents_envelope(document: dict[str, Any]) -> bytes | None:
         # Accept GitHub's MIME-style wrapping, but reject every non-Base64 character.
         compact = content.translate(str.maketrans("", "", " \t\r\n"))
         decoded = base64.b64decode(compact, validate=True)
-    except binascii.Error, ValueError:
+    except ValueError:
+        # binascii.Error, which b64decode raises for a non-Base64 character,
+        # subclasses ValueError; catching both would name one thing twice.
         return None
     # The Contents API omits large file content; try download_url or the Git Blob endpoint.
     return decoded or None
@@ -1194,4 +1269,12 @@ def load_first_available_raw(sources: Iterable[str]) -> tuple[dict[str, Any], st
             LOGGER.warning("Fell back to source %s.", _redact_source(source))
         return document, source, raw
 
-    raise SyncError("cannot load the Vorobey hackerpolice list:\n  " + "\n  ".join(failures))
+    # One line per source tried, carried as details rather than newlines inside
+    # the message. The summary page flattens a message to a single line on
+    # purpose -- a raw newline there could start a line outside the callout --
+    # so embedding them left a literal "\n" mid-sentence on the one page a
+    # maintainer reads after a failed run. Details are already rendered as a
+    # list, which is what these are.
+    for failure in failures:
+        LOGGER.error("  %s", failure)
+    raise SyncError("cannot load the Vorobey hackerpolice list", details=failures)

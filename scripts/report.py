@@ -34,7 +34,14 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from playerlist import SURROGATE_RE, account_id, display_path, steam_history_url, steam_profile_url
+from playerlist import (
+    SURROGATE_RE,
+    account_id,
+    display_path,
+    join_with_and,
+    steam_history_url,
+    steam_profile_url,
+)
 from policy import MAX_EVIDENCE_LINK_CHARS, MAX_EVIDENCE_LINKS, Change
 from sources import SOURCE_REPO_URL, redact_urls_in_text
 
@@ -44,6 +51,7 @@ __all__ = [
     "MAX_CHANGE_TABLE_ROWS",
     "MAX_CLOSING_STEAMIDS",
     "MAX_DATABASE_LABEL_CHARS",
+    "MAX_DATABASE_WARNINGS",
     "MAX_EVIDENCE_LINKS",
     "MAX_EVIDENCE_LINK_CHARS",
     "MAX_NAME_CHARS",
@@ -61,10 +69,22 @@ MAX_CHANGE_TABLE_ROWS = 150
 MAX_REMOVED_TABLE_ROWS = 300
 # Bound closing-sentence SteamID lists to keep the summary readable.
 MAX_CLOSING_STEAMIDS = 150
+# Show enough database warnings to act on without burying the actual changes.
+# validate() already stops collecting at MAX_VALIDATION_MESSAGES; this is the
+# narrower cap for the published report.
+MAX_DATABASE_WARNINGS = 20
 # Measure the shared report budget in UTF-8 bytes.
 MAX_REPORT_BYTES = 60_000
+# The last-resort cut says so rather than silently losing the tail. Named
+# because the tests that assert a report did NOT need cutting have to match
+# on something: five of them spelled this sentence out, and a reworded
+# sentence would have left all five passing while reporting nothing.
+_TRUNCATION_NOTE = "\n\n… report truncated to fit the pull request body limit."
 # Cap row counts and cell lengths so large values cannot crowd out closing details.
 MAX_NAME_CHARS = 80
+#: Rows in the "proof removed" table, and characters shown of each proof line.
+MAX_REMOVED_PROOF_ROWS = 100
+MAX_PROOF_CHARS = 200
 MAX_DATABASE_LABEL_CHARS = 80
 MAX_ATTRIBUTE_CHARS = 40
 MAX_ATTRIBUTE_CELLS = 8
@@ -130,6 +150,7 @@ _TABLE_CODE_ESCAPES = str.maketrans({"\\": "\\\\", "|": "\\|"})
 PROMOTION_HEADER = ("SteamID", "Last known name", "Before", "After", "Hackerpolice proof", "SteamHistory")
 DEMOTION_HEADER = ("SteamID", "Last known name", "Before", "After", "SteamHistory")
 REMOVED_HEADER = ("SteamID", "Profile Link", "SteamHistory")
+REMOVED_PROOF_HEADER = ("SteamID", "Proof line removed")
 
 # Fallback display label; callers should pass the actual snapshot path.
 DEFAULT_SNAPSHOT_LABEL = "snapshot/playerlist.vorobey-hackerpolice.json"
@@ -158,11 +179,6 @@ def _neutralize(value: str) -> str:
 def _safe(text: str) -> str:
     """Replace lone surrogates so the report is always UTF-8 encodable."""
     return SURROGATE_RE.sub("\ufffd", text)
-
-
-def _safe_display_path(path: Path) -> str:
-    """A path for the report: redaction and clipping live in one shared helper."""
-    return display_path(path)
 
 
 def _shorten(value: str, limit: int) -> str:
@@ -551,8 +567,13 @@ def _row(cells: Sequence[str]) -> str:
     return "| " + " | ".join(cells) + " |"
 
 
-def _table(header: Sequence[str], rows: Sequence[str], overflow_note: str | None = None) -> list[str]:
-    """Render a Markdown table, plus an optional overflow note underneath."""
+def _table(header: Sequence[str], rows: Sequence[str], overflow_note: str | None) -> list[str]:
+    """Render a Markdown table, plus an overflow note underneath, or None.
+
+    The note has no default: every caller has already worked out whether
+    its table overflowed, so a default would only let a new caller forget
+    to say and silently publish a truncated table as a complete one.
+    """
     lines = [
         "| " + " | ".join(header) + " |",
         "| " + " | ".join("---" for _ in header) + " |",
@@ -590,12 +611,12 @@ def _safe_steamid(steamid: str) -> str:
     return steamid if _CANONICAL_STEAMID.match(steamid) else _text(steamid)
 
 
-def _steamid_list(steamids: Sequence[str], limit: int = MAX_CLOSING_STEAMIDS) -> str:
-    """Comma-separated SteamIDs, shortened with ``and N more`` past ``limit``."""
+def _steamid_list(steamids: Sequence[str]) -> str:
+    """Comma-separated SteamIDs, shortened with ``and N more`` past the cap."""
     safe = [_safe_steamid(steamid) for steamid in steamids]
-    if len(safe) <= limit:
+    if len(safe) <= MAX_CLOSING_STEAMIDS:
         return ", ".join(safe)
-    return ", ".join(safe[:limit]) + f" and {_count(len(safe) - limit)} more"
+    return ", ".join(safe[:MAX_CLOSING_STEAMIDS]) + f" and {_count(len(safe) - MAX_CLOSING_STEAMIDS)} more"
 
 
 def _change_sort_key(change: Change) -> tuple[bool, int]:
@@ -653,8 +674,13 @@ def render_removed_table(steamids: Sequence[str], limit: int = MAX_REMOVED_TABLE
     ]
 
 
-def _with_removed_table(lines: list[str], steamids: Sequence[str], limit: int = MAX_REMOVED_TABLE_ROWS) -> list[str]:
-    """Append the removed table to an already rendered report body."""
+def _with_removed_table(lines: list[str], steamids: Sequence[str], limit: int) -> list[str]:
+    """Append the removed table to an already rendered report body.
+
+    ``limit`` is required: render_removed_table() below already defaults it
+    to MAX_REMOVED_TABLE_ROWS, and a second default here would be the same
+    number written twice, free to disagree with it. Both callers pass one.
+    """
     table = render_removed_table(steamids, limit)
     if not table:
         return lines
@@ -669,8 +695,9 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     With a database name the friendly label scopes the whole sentence and is
     named exactly once, up front::
 
-        In the Garou3299 database: attributes are changed for these SteamIDs:
-        ...; entry is removed for this SteamID: ...; nothing else is modified.
+        In the Garou3299 database: attribute is changed for this SteamID: ...;
+        non-racist proof is removed for this SteamID: ...; entry is removed
+        for this SteamID: ...; nothing else is modified.
 
     The label rather than the file name, because the table headlines use it too
     and the exact path is already named in the header bullet -- repeating a
@@ -682,9 +709,19 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     modified."
     """
     # Use the same numeric SteamID order as the tables above.
+    # Fixed clause order: attributes, then proof removal, then entry removal.
+    # A demoted entry that survives is named twice on purpose -- once because
+    # its attributes changed and once because proof went with them. Those are
+    # two different losses, and the proof clause is the only place the second
+    # one is stated.
     changed_steamids = _sorted_steamids(
         [change.steamid for change in changes if (change.kind == "promote") or change.after]
     )
+    # Demoting cheater+racist deletes every proof line that is not an automatic
+    # racist record. Those lines are hand-written, so saying only that an
+    # attribute changed would understate what the merge throws away.
+    proof_steamids = _sorted_steamids([change.steamid for change in changes if change.removed_proofs])
+    proof_count = sum(len(change.removed_proofs) for change in changes)
     removed_steamids = _sorted_steamids(
         [change.steamid for change in changes if (change.kind == "demote") and not change.after]
     )
@@ -695,22 +732,26 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
             head = head[:1].upper() + head[1:]
         return f"{head} for {target}: " + _steamid_list(steamids)
 
+    def these(steamids: list[str]) -> str:
+        return plural(len(steamids), "this SteamID", "these SteamIDs")
+
     parts: list[str] = []
     if changed_steamids:
-        one = len(changed_steamids) == 1
-        parts.append(
-            clause(
-                "attribute is changed" if one else "attributes are changed",
-                "this SteamID" if one else "these SteamIDs",
-                changed_steamids,
-            )
-        )
+        head = plural(len(changed_steamids), "attribute is changed", "attributes are changed")
+        parts.append(clause(head, these(changed_steamids), changed_steamids))
+    if proof_steamids:
+        # "non-racist" because the automatic racist marks are exactly what
+        # survives. The noun agrees with the number of LINES and the label with
+        # the number of SteamIDs, which can legitimately differ (three lines
+        # off one player reads "proofs are removed for this SteamID"). The
+        # count is not repeated here; the table above names every deleted line.
+        head = f"non-racist {plural(proof_count, 'proof is', 'proofs are')} removed"
+        parts.append(clause(head, these(proof_steamids), proof_steamids))
     if removed_steamids:
-        one = len(removed_steamids) == 1
-        head = "entry is removed" if one else "entries are removed"
+        head = plural(len(removed_steamids), "entry is removed", "entries are removed")
         if database is None:
             head += " from the database"
-        parts.append(clause(head, "this SteamID" if one else "these SteamIDs", removed_steamids))
+        parts.append(clause(head, these(removed_steamids), removed_steamids))
 
     if not parts:
         # Avoid an empty clause when there are no changes.
@@ -731,6 +772,10 @@ class RunInfo:
     source_skipped: int  # Rows without usable SteamIDs.
     dry_run: bool
     changes: tuple[Change, ...] = ()
+    # Bounded previews of the unreadable rows, so a reader can compare a
+    # mistyped SteamID against the removed list instead of taking a count
+    # on trust.
+    source_skipped_examples: tuple[str, ...] = ()
     # Snapshot provenance and reasons a requested demotion was skipped.
     previous_source_total: int | None = None  # Raw entries in the previous snapshot.
     # Distinct usable IDs either side of the diff. The snapshot-diff arrow counts
@@ -750,6 +795,17 @@ class RunInfo:
     database_changed: bool = False
     # Report the snapshot path actually used.
     snapshot_path: Path | None = None
+    # Problems validate() found in the database. Warnings only -- an error
+    # aborts the run before a report is ever rendered. These reach the reader
+    # nowhere else: the Actions log is the only other place they appear, and on
+    # a day with no upstream change there is no run to go looking at.
+    database_warnings: tuple[str, ...] = ()
+    # Warnings validate() counted but did not keep, so the report can say so.
+    database_warnings_omitted: int = 0
+    # Entries the warnings speak for, when that is more than the number of
+    # warnings: one message can name several SteamIDs. Left at None, the
+    # count falls back to one problem per message.
+    database_warning_count: int | None = None
 
     @property
     def database_label(self) -> str:
@@ -787,17 +843,28 @@ def _header_lines(info: RunInfo) -> list[str]:
     source_note = f"{_count(info.source_total)} {plural(info.source_total, 'entry', 'entries')}"
     if info.source_skipped:
         source_note += f", {_count(info.source_skipped)} unusable"
+    skipped_note = ""
+    if info.source_skipped_examples:
+        # _code, not _text: a SteamID in running text is read as a URI scheme
+        # and comes out mangled, and this value is the thing to go looking for.
+        shown = [_code(value) for value in info.source_skipped_examples]
+        hidden = info.source_skipped - len(shown)
+        label = plural(info.source_skipped, "Unusable ID", "Unusable IDs")
+        listed = f"{', '.join(shown)}, ...and {hidden:,} more" if hidden > 0 else join_with_and(shown)
+        skipped_note = f"- {label} in Vorobey hackerpolice: {listed}"
     source = redact_urls_in_text(info.source)
     source_display = _text(source, allow_autolinks=True) if _is_url(source) else _code(source)
 
     lines = [
         "## Vorobey hackerpolice sync",
         "",
-        f"- Database: {_code(_safe_display_path(info.database_path))}",
+        f"- Database: {_code(display_path(info.database_path))}",
         f"- Vorobey hackerpolice list ({source_note}): {SOURCE_REPO_URL}",
         f"- Fetched from: {source_display}",
         f"- Run at: {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}",
     ]
+    if skipped_note:
+        lines.append(skipped_note)
     if info.dry_run:
         lines.append("- Mode: **dry run** (no database or snapshot written)")
     if info.previous_source_total is not None:
@@ -844,11 +911,57 @@ def _header_lines(info: RunInfo) -> list[str]:
         lines.append(f"- Snapshot: {info.snapshot_note}")
     elif info.snapshot_changed:
         verb = "would be updated" if info.dry_run else "updated"
-        snapshot_label = (
-            _safe_display_path(info.snapshot_path) if info.snapshot_path is not None else DEFAULT_SNAPSHOT_LABEL
-        )
+        snapshot_label = display_path(info.snapshot_path) if info.snapshot_path is not None else DEFAULT_SNAPSHOT_LABEL
         label = _code(snapshot_label)
         lines.append(f"- Snapshot: {label} {verb} to an exact copy of the current upstream file")
+    lines.append("")
+    lines += _database_warning_lines(info)
+    return lines
+
+
+def _database_warning_lines(info: RunInfo) -> list[str]:
+    """Surface validate() warnings where the reader actually looks.
+
+    Nothing here blocks the sync -- these are warnings, and an error would
+    have aborted the run before any report existed. They are published
+    because the alternative is invisible: the Actions log is the only other
+    place they appear, and nobody reads it on a day the bot had nothing to
+    report.
+    """
+    if not info.database_warnings:
+        return []
+
+    # This block speaks only for the problems it lists. It used to add "and
+    # nothing was blocked", which is a claim about the whole run -- and a run
+    # can go ahead while refusing part of its work, so the line sat four lines
+    # under "Demotion: skipped ..." contradicting it. Whether anything was
+    # refused is reported once, in the header, by the code that decided it.
+    shown = info.database_warnings[:MAX_DATABASE_WARNINGS]
+    # "...and N more" counts lines this block does not print. The heading
+    # counts entries to fix, which is a larger number whenever one message
+    # names several of them, so the two are not the same subtraction.
+    hidden = info.database_warnings_omitted + max(0, len(info.database_warnings) - len(shown))
+    total = info.database_warning_count
+    if total is None:
+        total = len(info.database_warnings) + info.database_warnings_omitted
+    lines = [
+        "> [!WARNING]",
+        # "in the Garou3299 database", the same way the change headlines and
+        # the closing sentence name it -- escaped running text, because a file
+        # name is data: a database called "<b>x.json" must not open a tag.
+        f"> **{_count(total)} {plural(total, 'problem', 'problems')} found in "
+        f"the {_text(info.database_label)} database.** {plural(total, 'This', 'These')} did not stop the sync. "
+        f"Please fix {plural(total, 'it', 'them')} when you can.",
+        ">",
+    ]
+    # A code span, not escaped running text: a warning names the entry as
+    # "entry 1 ([U:1:2002])", and _text() reads "U:1:2002" as a URI scheme
+    # and fences part of it, which mangles the SteamID -- the one thing a
+    # reader needs to find the row. _code() keeps it intact and is just as
+    # safe; it widens its own fence around any backticks in the value.
+    lines += [f"> - {_code(warning)}" for warning in shown]
+    if hidden:
+        lines.append(f"> - ...and {_count(hidden)} more")
     lines.append("")
     return lines
 
@@ -912,6 +1025,35 @@ def _demotion_lines(demotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE_R
     ]
 
 
+def _removed_proof_lines(
+    demotions: Sequence[Change], limit: int = MAX_REMOVED_PROOF_ROWS, *, database: str
+) -> list[str]:
+    """Render the "proof removed" table: one row per deleted proof line.
+
+    Demoting cheater+racist keeps only the automatic racist records and drops
+    everything else. The bot never writes a proof line, so every row here was
+    typed by a person -- naming the SteamID alone would still leave a reviewer
+    unable to tell which sentence they are about to lose.
+    """
+    pairs = [(change.steamid, line) for change in demotions for line in change.removed_proofs]
+    if not pairs:
+        return []
+    count = len(pairs)
+    entries = len({steamid for steamid, _ in pairs})
+    rows = [_row((_steamid_cell(steamid), _cell(_shorten(line, MAX_PROOF_CHARS)))) for steamid, line in pairs[:limit]]
+    headline = (
+        f"**{_count(count)} proof {plural(count, 'line', 'lines')} removed from "
+        f"{_count(entries)} demoted {plural(entries, 'entry', 'entries')} in the {_text(database)} database.** "
+        f"Only lines recording an automatic racist mark are kept; these were not, so they are deleted:"
+    )
+    return [
+        headline,
+        "",
+        *_table(REMOVED_PROOF_HEADER, rows, _overflow_note(count, limit, "proof line", "proof lines")),
+        "",
+    ]
+
+
 def _utf8_len(text: str) -> int:
     """UTF-8 length of the text, counting (never raising on) lone surrogates.
 
@@ -940,7 +1082,7 @@ def _fit_body(text: str) -> str:
     """
     if _utf8_len(text) <= MAX_REPORT_BYTES:
         return text
-    note = "\n\n… report truncated to fit the pull request body limit."
+    note = _TRUNCATION_NOTE
     keep = _truncate_to_bytes(text, MAX_REPORT_BYTES - _utf8_len(note))
     cut = keep.rfind("\n")
     return (keep[:cut] if cut > 0 else keep) + note
@@ -998,6 +1140,14 @@ def _render_body(
         lines += _promotion_lines(promotions, change_limit, database=info.database_label)
     if demotions:
         lines += _demotion_lines(demotions, change_limit, database=info.database_label)
+        # Shrink with the ladder like every other table. Left at its own fixed
+        # cap, a hundred proof rows of escape-heavy text (every "&" costs five
+        # bytes) could hold the body over budget after the change and removed
+        # tables had given up everything they had, and _fit_body would then cut
+        # the closing sentence and the removed-SteamID table off the end.
+        lines += _removed_proof_lines(
+            demotions, min(change_limit, MAX_REMOVED_PROOF_ROWS), database=info.database_label
+        )
 
     # Place the removed-ID table before the closing summary and proof note.
     lines = _with_removed_table(lines, info.removed_upstream, removed_limit)

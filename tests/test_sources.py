@@ -28,6 +28,7 @@ from _support import (
     _FakeResponse,
     hackerpolice_entry,
     index_of,
+    operator_error_text,
 )
 
 import playerlist as playerlist_module
@@ -45,6 +46,7 @@ from report import (
     render_report,
 )
 from sources import (
+    MAX_SKIPPED_EXAMPLES,
     HackerpoliceIndex,
     SyncError,
     load_first_available_raw,
@@ -65,6 +67,78 @@ class HackerpoliceIndexTests(unittest.TestCase):
         index = index_of(hackerpolice_entry("nope"), "not a dict", hackerpolice_entry("[U:1:100]"))
         self.assertEqual(len(index.by_steamid), 1)
         self.assertEqual(index.skipped, 2)
+
+    def test_the_list_build_date_is_read_from_the_document(self):
+        """The snapshot's own stamp names the version a paused run compares against.
+
+        Upstream writes the build time into file_info.title and the snapshot
+        keeps those bytes verbatim, so the stamp travels with the saved copy.
+        Only the date is taken: the time of day would age the sentence by the
+        hour without telling a reader anything they act on.
+        """
+        document = {
+            "file_info": {"title": "vorobey-hackerpolice - 2026-11-22 15:10:00"},
+            "players": [hackerpolice_entry("[U:1:100]")],
+        }
+        self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "2026-11-22")
+
+    def test_a_document_that_states_no_build_date_yields_no_stamp(self):
+        """Their text, their format -- so every other shape has to mean "say nothing".
+
+        The stamp is reported to a maintainer as fact. A renamed field, a
+        reformatted title or a non-string must leave it empty so the sentence
+        drops the date, rather than printing a fragment or a guess.
+        """
+        players = [hackerpolice_entry("[U:1:100]")]
+        for name, file_info in (
+            ("no file_info at all", None),
+            ("file_info is not a mapping", "vorobey-hackerpolice - 2026-11-22"),
+            ("no title key", {"description": "last updated 2026-11-22 15:10:00"}),
+            ("title is not a string", {"title": 20261122}),
+            ("title carries no date", {"title": "vorobey-hackerpolice"}),
+            ("date is not a full date", {"title": "vorobey-hackerpolice - 2026-11"}),
+        ):
+            with self.subTest(name):
+                document = {"players": players}
+                if file_info is not None:
+                    document["file_info"] = file_info
+                self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "")
+
+    def test_what_could_not_be_read_is_kept_for_the_reader(self):
+        """A single unreadable row holds back every demotion that day.
+
+        The only question that matters then is whether the row is a player
+        upstream withdrew or one of ours with a typo in the SteamID, and that
+        cannot be answered from a count alone.
+        """
+        index = index_of(hackerpolice_entry("[U:1:-836357311]"), "not a dict", hackerpolice_entry("[U:1:100]"))
+        self.assertEqual(index.skipped_examples, ("[U:1:-836357311]", "not a dict"))
+
+    def test_a_value_that_is_not_plain_text_keeps_its_escaped_preview(self):
+        """A readable SteamID is shown as written; anything else is not text
+        a reader can search for, and the escaped form is the honest one."""
+        index = index_of(
+            {"steamid": -5, "attributes": ["cheater"]},
+            {"steamid": "[U:1:1]\u202e[U:1:2]", "attributes": ["cheater"]},
+            {"steamid": "x" * 200, "attributes": ["cheater"]},
+        )
+        self.assertEqual(index.skipped_examples[0], "-5", "a number is not quoted like a string")
+        self.assertIn("\\u202e", index.skipped_examples[1], "a direction override must stay escaped")
+        self.assertLess(len(index.skipped_examples[2]), 200, "an over-long value is bounded")
+
+    def test_the_examples_are_capped_but_the_count_is_not(self):
+        """A wholly broken file must not reprint itself into the report."""
+        index = index_of(*[hackerpolice_entry(f"bad{n}") for n in range(MAX_SKIPPED_EXAMPLES + 7)])
+        self.assertEqual(index.skipped, MAX_SKIPPED_EXAMPLES + 7)
+        self.assertEqual(len(index.skipped_examples), MAX_SKIPPED_EXAMPLES)
+
+    def test_a_huge_unreadable_value_is_bounded_before_it_is_kept(self):
+        """The value is untrusted text that may be as long as the file allows."""
+        index = index_of(hackerpolice_entry("x" * 100_000))
+        self.assertLess(len(index.skipped_examples[0]), 200)
+
+    def test_a_clean_list_keeps_no_examples(self):
+        self.assertEqual(index_of(hackerpolice_entry("[U:1:100]")).skipped_examples, ())
 
     def test_duplicates_keep_the_first_entry(self):
         index = index_of(hackerpolice_entry("[U:1:100]", ["first"]), hackerpolice_entry("[U:1:100]", ["second"]))
@@ -123,8 +197,8 @@ class SourceFetchTests(unittest.TestCase):
                     self.assertRaises(SyncError) as caught,
                 ):
                     load_first_available_raw([self.URL])
-                self.assertNotIn(secret, str(caught.exception))
-                self.assertIn("not valid JSON", str(caught.exception))
+                self.assertNotIn(secret, operator_error_text(caught.exception))
+                self.assertIn("not valid JSON", operator_error_text(caught.exception))
 
     def test_github_contents_envelope_is_unwrapped_to_the_file_bytes(self):
         inner = b'{"players": [{"steamid": "[U:1:100]", "attributes": ["cheater"]}]}'
@@ -1112,6 +1186,18 @@ class SourceFetchTests(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertIs(sources._is_one_bare_url(text), expected)
 
+    def test_entity_decoding_accepts_the_depth_limit_and_refuses_one_past_it(self):
+        """The last layer the inspector can reach still yields a usable value.
+
+        Past the limit the value is reported as uninspectable instead, so the
+        two outcomes meet exactly at ``_MAX_NESTED_URL_DEPTH``.
+        """
+        at_limit = "a&b"
+        for _ in range(sources._MAX_NESTED_URL_DEPTH):
+            at_limit = at_limit.replace("&", "&amp;")
+        self.assertEqual(sources._html_unescape_bounded(at_limit), "a&b")
+        self.assertIsNone(sources._html_unescape_bounded(at_limit.replace("&", "&amp;")))
+
     def test_an_encoded_scheme_inside_entity_brackets_is_not_left_in_prose(self):
         """Decoding reveals a URL that the raw text hides behind ``%3A%2F%2F``
         and HTML brackets. It must be reported as omitted rather than passed
@@ -1300,8 +1386,10 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("larger than the", str(raised.exception))
 
     def test_an_oversized_snapshot_is_refused_not_read_into_memory(self):
+        """And the refusal names the path redacted: it goes into a public log."""
+        secret = "OVERSIZE_PATH_SECRET"
         with tempfile.TemporaryDirectory() as root:
-            path = Path(root) / "big-snapshot.json"
+            path = Path(root) / f"big-snapshot?access_token={secret}.json"
             path.write_bytes(b"{}" + b" " * 32)
             with (
                 mock.patch.object(sources, "MAX_FILE_BYTES", 16),
@@ -1309,6 +1397,8 @@ class SourceFetchTests(unittest.TestCase):
             ):
                 sources.load_snapshot(path)
         self.assertIn("larger than the", str(raised.exception))
+        self.assertNotIn(secret, str(raised.exception))
+        self.assertIn("REDACTED", str(raised.exception))
 
     def test_an_unrepresentable_path_is_refused_cleanly(self):
         """A path the OS cannot even encode must not escape as ValueError.
@@ -1370,8 +1460,8 @@ class SourceFetchTests(unittest.TestCase):
             self.assertRaises(SyncError) as raised,
         ):
             load_first_available_raw([url])
-        self.assertNotIn("ghp_secret", str(raised.exception))
-        self.assertIn("https://example.invalid/list.json", str(raised.exception))
+        self.assertNotIn("ghp_secret", operator_error_text(raised.exception))
+        self.assertIn("https://example.invalid/list.json", operator_error_text(raised.exception))
 
         # Parsed JSON with the wrong top-level type is rejected as well.
         with (
@@ -1379,7 +1469,7 @@ class SourceFetchTests(unittest.TestCase):
             self.assertRaises(SyncError) as raised,
         ):
             load_first_available_raw([url])
-        self.assertNotIn("ghp_secret", str(raised.exception))
+        self.assertNotIn("ghp_secret", operator_error_text(raised.exception))
 
     def test_fetch_errors_redact_credentials(self):
         """Failures are printed to a public Actions log: no tokens there."""
@@ -1390,8 +1480,8 @@ class SourceFetchTests(unittest.TestCase):
             self.assertRaises(SyncError) as raised,
         ):
             load_first_available_raw([url])
-        self.assertNotIn("ghp_secret", str(raised.exception))
-        self.assertIn("https://example.invalid/list.json", str(raised.exception))
+        self.assertNotIn("ghp_secret", operator_error_text(raised.exception))
+        self.assertIn("https://example.invalid/list.json", operator_error_text(raised.exception))
 
     def test_local_path_errors_redact_urls_and_escape_control_characters(self):
         path = "Context:\nhttps://user:PATH_PASSWORD@example.invalid/list\x1b[31m"
@@ -1495,8 +1585,8 @@ class SourceFetchTests(unittest.TestCase):
         """
         with self.assertRaises(SyncError) as caught:
             load_first_available_raw(["http://example.invalid/list.json"])
-        self.assertIn("non-HTTPS", str(caught.exception))
-        self.assertIn("use https:// or a local path", str(caught.exception))
+        self.assertIn("non-HTTPS", operator_error_text(caught.exception))
+        self.assertIn("use https:// or a local path", operator_error_text(caught.exception))
 
     def test_has_usable_steamids(self):
         """The chain's accept test: one normalizable SteamID is enough."""
@@ -1532,7 +1622,7 @@ class SourceFetchTests(unittest.TestCase):
                 path.write_text(dumps({"players": [{"steamid": "junk", "attributes": []}]}), encoding="utf-8")
             with self.assertRaises(SyncError) as caught:
                 load_first_available_raw([str(first), str(second)])
-            message = str(caught.exception)
+            message = operator_error_text(caught.exception)
             self.assertIn(str(first), message)
             self.assertIn(str(second), message)
             self.assertIn("no usable SteamIDs", message)
@@ -1569,16 +1659,27 @@ class SourceFetchTests(unittest.TestCase):
                 load_first_available_raw([str(good)])
 
     def test_sources_that_all_fail_are_reported_once_not_twice(self):
-        """Every failure already appears in the error, so warning too would double it."""
+        """Each dead source is named once per surface, never twice on one.
+
+        The reasons live in the error's details so the run's summary page can
+        list them instead of showing an escaped newline mid-sentence, and the
+        log prints them too because the handler above only prints the
+        headline. Two surfaces, one line each: a second copy on either would
+        make two dead mirrors look like four.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             first = Path(tmp) / "a.json"
             second = Path(tmp) / "b.json"
             with (
-                self.assertNoLogs("vorobey_sources", level="WARNING"),
+                self.assertLogs("vorobey_sources", level="ERROR") as captured,
                 self.assertRaises(SyncError) as caught,
             ):
                 load_first_available_raw([str(first), str(second)])
-            self.assertEqual(str(caught.exception).count("No such file or directory"), 2)
+            self.assertEqual(operator_error_text(caught.exception).count("No such file or directory"), 2)
+            logged = "\n".join(captured.output)
+            self.assertEqual(logged.count("No such file or directory"), 2)
+            self.assertEqual(logged.count(str(first)), 1)
+            self.assertEqual(logged.count(str(second)), 1)
 
     def test_a_refused_http_source_falls_back_to_the_next_one(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1671,7 +1772,7 @@ class SourceFetchTests(unittest.TestCase):
                 path.write_bytes(body)
                 with mock.patch("sources.MAX_SOURCE_BYTES", 1024), self.assertRaises(SyncError) as caught:
                     load_first_available_raw([str(path)])
-                self.assertIn("safety limit", str(caught.exception))
+                self.assertIn("safety limit", operator_error_text(caught.exception))
 
     @unittest.skipUnless(Path("/dev/zero").exists(), "needs a special file")
     def test_special_files_are_refused_before_opening(self):
@@ -1909,6 +2010,25 @@ class SourceFetchTests(unittest.TestCase):
             request, None, 302, "Found", Message(), "https://raw.githubusercontent.com:8443/o/r/main/x.json"
         )
         self.assertIsNone(other_port.get_header("Authorization"))
+        # The same comparison, read the other way round: a request that is
+        # already on a non-default port may not hand its token to the default
+        # one either. Only checking the Location side would miss this.
+        from_other_port = urllib.request.Request(
+            "https://raw.githubusercontent.com:8443/o/r/main/l.json",
+            headers={"Authorization": "Bearer REDIRECT_TOKEN"},
+        )
+        for location in (
+            "https://raw.githubusercontent.com/o/r/main/x.json",
+            "https://raw.githubusercontent.com:443/o/r/main/x.json",
+            "https://raw.githubusercontent.com:9443/o/r/main/x.json",
+        ):
+            with self.subTest(from_port=8443, location=location):
+                moved = handler.redirect_request(from_other_port, None, 302, "Found", Message(), location)
+                self.assertIsNone(moved.get_header("Authorization"))
+        stays = handler.redirect_request(
+            from_other_port, None, 302, "Found", Message(), "https://raw.githubusercontent.com:8443/o/r/main/x.json"
+        )
+        self.assertEqual(stays.get_header("Authorization"), "Bearer REDIRECT_TOKEN")
 
     def test_a_redirect_urllib_declines_to_follow_stays_declined(self):
         """``urllib`` returning no request means "do not redirect".
@@ -2011,6 +2131,113 @@ class SourceFetchTests(unittest.TestCase):
                 _, _, raw = load_first_available_raw([str(path)])
         self.assertEqual(raw, self.BODY)
 
+    def test_the_content_length_digit_cap_is_exact(self):
+        """Ten digits is the longest header still believed, not the first refused.
+
+        The cap exists so a header of thousands of digits cannot turn into an
+        int-conversion error. One digit past it the response is treated as
+        oversized, which is a refusal -- so reading the boundary one place out
+        would either refuse a legitimate length or attempt the conversion the
+        cap exists to prevent.
+        """
+        for header, expected in (
+            ("9" * 10, 9_999_999_999),
+            ("9" * 11, sources.MAX_SOURCE_BYTES + 1),
+            # Leading zeros are not significant and do not spend the budget.
+            ("0" * 50 + "7", 7),
+        ):
+            with self.subTest(header=f"{len(header)} chars"):
+                response = _FakeResponse(b"", {"Content-Length": header})
+                self.assertEqual(sources._declared_length(response), expected)
+
+    def test_an_unusable_value_is_quoted_verbatim_up_to_the_example_limit(self):
+        """At the limit the reader still gets the exact text to search for."""
+        cap = sources.MAX_SKIPPED_EXAMPLES_CHARS
+        at_limit = "[U:1:" + "9" * (cap - 6) + "]"
+        self.assertEqual(len(at_limit), cap)
+        self.assertEqual(sources._unusable_preview(at_limit), at_limit)
+
+        one_longer = at_limit + "9"
+        self.assertNotEqual(sources._unusable_preview(one_longer), one_longer)
+
+    def test_classifying_a_scheme_parses_up_to_the_limit_and_guesses_after_it(self):
+        """At the limit the value is parsed; past it only the prefix is read.
+
+        The prefix shortcut exists so an oversized, untrusted value is never
+        scanned, and it necessarily answers more loosely than a real parse: a
+        malformed URL is still "https" to it. The boundary is what keeps the
+        loose answer for the inputs it was meant for.
+        """
+        head = "https://["  # An unclosed IPv6 bracket: not a parsable URL.
+        at_limit = head + "y" * (sources._MAX_URL_PARSE_CHARS - len(head))
+        self.assertEqual(len(at_limit), sources._MAX_URL_PARSE_CHARS)
+
+        self.assertEqual(sources.http_scheme(at_limit), "")
+        self.assertEqual(sources.http_scheme(at_limit + "y"), "https")
+
+        # A well-formed URL answers the same on either side of the boundary.
+        good_head = "https://ok.invalid/"
+        good = good_head + "y" * (sources._MAX_URL_PARSE_CHARS - len(good_head))
+        self.assertEqual(sources.http_scheme(good), "https")
+        self.assertEqual(sources.http_scheme(good + "y"), "https")
+
+    def test_a_source_url_of_exactly_the_parse_limit_is_still_fetched(self):
+        """The redactor stops at this length; the fetch gate must agree.
+
+        ``redact_url`` is already pinned at the boundary, but the download
+        itself is a separate check against the same constant: one character
+        out and the sync refuses a source it is supposed to accept.
+        """
+        head = "https://ok.invalid/p?x="
+        at_limit = head + "y" * (sources._MAX_URL_PARSE_CHARS - len(head))
+        self.assertEqual(len(at_limit), sources._MAX_URL_PARSE_CHARS)
+
+        with mock.patch("sources._OPENER.open", return_value=_FakeResponse(self.BODY)):
+            _, _, raw = load_first_available_raw([at_limit])
+        self.assertEqual(raw, self.BODY)
+
+        with (
+            mock.patch("sources._OPENER.open", return_value=_FakeResponse(self.BODY)),
+            self.assertRaises(SyncError) as caught,
+        ):
+            load_first_available_raw([at_limit + "y"])
+        self.assertIn("longer than 4,096 characters", operator_error_text(caught.exception))
+
+    def test_a_redirect_of_exactly_the_url_limit_is_followed(self):
+        """Same constant, third gate: the redirect handler's own length check."""
+        head = "https://raw.githubusercontent.com/o/r/main/"
+        at_limit = head + "y" * (sources._MAX_URL_PARSE_CHARS - len(head))
+        self.assertEqual(len(at_limit), sources._MAX_URL_PARSE_CHARS)
+        handler = sources._HttpsOnlyRedirectHandler()
+        request = urllib.request.Request("https://raw.githubusercontent.com/o/r/main/l.json")
+
+        moved = handler.redirect_request(request, None, 302, "Found", Message(), at_limit)
+
+        self.assertEqual(moved.full_url, at_limit)
+        with self.assertRaises(SyncError) as caught:
+            handler.redirect_request(request, None, 302, "Found", Message(), at_limit + "y")
+        self.assertIn("longer than 4,096 characters", str(caught.exception))
+
+    def test_the_in_prose_nested_walk_refuses_at_exactly_the_depth_limit(self):
+        """The second place the depth limit is enforced, reached from prose.
+
+        ``_redacted_encoded_urls`` is pinned at the same boundary. This is the
+        other guard against the same constant, and one step out it inspects a
+        layer deeper than the limit allows.
+        """
+        nested = "https://user:PROSE_AT_LIMIT_SECRET@client.invalid/callback"
+        for _ in range(6):
+            nested = sources.urllib.parse.quote(nested, safe="")
+
+        self.assertEqual(
+            sources._redact_nested_url(nested, sources._MAX_NESTED_URL_DEPTH),
+            "[nested URL omitted: too deep to inspect safely]",
+        )
+        # One step inside the limit it still does the inspection it exists for.
+        inspected = sources._redact_nested_url(nested, sources._MAX_NESTED_URL_DEPTH - 1)
+        self.assertNotIn("PROSE_AT_LIMIT_SECRET", inspected)
+        self.assertEqual(inspected, "https://client.invalid/callback")
+
     def test_declared_length_boundary_is_exact(self):
         for declared, accepted in ((len(self.BODY), True), (len(self.BODY) + 1, False)):
             response = _FakeResponse(self.BODY, {"Content-Length": str(declared)})
@@ -2044,7 +2271,7 @@ class SourceFetchTests(unittest.TestCase):
         ):
             load_first_available_raw([self.URL])
         self.assertEqual(urlopen.call_count, sources.FETCH_ATTEMPTS)
-        self.assertIn("received 10 of", str(caught.exception))
+        self.assertIn("received 10 of", operator_error_text(caught.exception))
 
     def test_a_chunked_body_that_ends_early_is_retried(self):
         broken = http.client.IncompleteRead(partial=self.BODY[:10], expected=len(self.BODY))
@@ -2071,6 +2298,10 @@ class SourceFetchTests(unittest.TestCase):
             (599, sources.FETCH_ATTEMPTS),
             (600, 1),
             (404, 1),
+            # Rate limiting is the one 4xx worth waiting out: GitHub answers
+            # 429 under load, and the next attempt can legitimately succeed.
+            (sources.TOO_MANY_REQUESTS, sources.FETCH_ATTEMPTS),
+            (428, 1),
         ):
             error = urllib.error.HTTPError(self.URL, code, "boom", Message(), None)
             with (
@@ -2144,8 +2375,8 @@ class SourceFetchTests(unittest.TestCase):
             path.write_bytes(b'{"players": [{"steamid": "[U:1:1]", "last_seen": {"player_name": "\xe9"}}]}')
             with self.assertRaises(SyncError) as caught:
                 load_first_available_raw([str(path)])
-        self.assertIn("not valid UTF-8", str(caught.exception))
-        self.assertNotIn("not valid JSON", str(caught.exception))
+        self.assertIn("not valid UTF-8", operator_error_text(caught.exception))
+        self.assertNotIn("not valid JSON", operator_error_text(caught.exception))
 
     def test_a_utf8_bom_is_accepted_and_still_snapshotted_verbatim(self):
         body = b'{"players": [{"steamid": "[U:1:100]"}]}'

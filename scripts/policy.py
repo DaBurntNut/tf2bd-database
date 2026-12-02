@@ -15,7 +15,7 @@ The six rules this bot is held to, in plain words:
    list keeps ``racist``, loses ``cheater``, and loses every proof line that
    is not an ``[auto] ... Racist`` record (see :func:`is_racist_proof`).
 5. ``snapshot/playerlist.vorobey-hackerpolice.json`` stays an exact 1-to-1
-   copy of upstream -- the raw bytes, never re-serialised. (Written by
+   copy of upstream -- the raw bytes, never re-serialized. (Written by
    ``write_snapshot`` in ``sync_vorobey_hackerpolice.py``.)
 6. The pull request names every SteamID that disappeared upstream, including
    ones this database never carried. (``render_removed_table`` in
@@ -84,8 +84,9 @@ MAX_EVIDENCE_LINKS = 10
 _EVIDENCE_LINK_KEEP_CHARS = MAX_EVIDENCE_LINK_CHARS + 1
 
 
-# Prefix for TF2BD automatic racist records, including the opening reason quote.
-RACIST_PROOF_PREFIX = '[auto] automatically marked: Racist | reason: "'
+# Opening of a TF2BD automatic racist record, up to and including the space
+# before the reason. A proof line that starts with this is kept on demotion.
+RACIST_PROOF_PREFIX = "[auto] automatically marked: Racist | reason: "
 # Proof records are single-line; reject embedded separators.
 _LINE_BREAKS = re.compile(r"[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]")
 
@@ -93,29 +94,60 @@ _LINE_BREAKS = re.compile(r"[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]")
 def is_racist_proof(proof: str) -> bool:
     """True if a proof line is one of the automatic ``Racist`` chat-log lines.
 
-    The line must start with the full ``RACIST_PROOF_PREFIX`` -- including the
-    opening quote of the reason -- which is how TF2BD writes it::
+    The owner's rule is a starts-with rule, and this is it: the line must
+    begin with ``RACIST_PROOF_PREFIX``, which is how TF2BD opens the record::
 
         [auto] automatically marked: Racist | reason: "<the chat line>"
 
-    Matching is forgiving about the ends only: leading/trailing whitespace and
-    ASCII letter case are ignored, so a future tool that writes ``[AUTO]
-    Automatically marked: RACIST`` still protects the line. Non-ASCII lookalikes
-    in the trusted prefix are rejected. Embedded line breaks are rejected so
-    another proof cannot be appended under that prefix. Anything else -- a
-    video link, "Silent Aim & ESP", a hand-written "Racist behavior..." note,
-    or an auto line whose reason is missing/unquoted -- is NOT a racist proof
-    and is dropped when the cheater tag goes away.
+    What follows the prefix is not inspected. The reason is chat text written
+    by a stranger; requiring it to be quoted, or closed, would throw away the
+    racist record it carries over a detail of how the line was saved.
+
+    The match is exact: same letter case, no leading or trailing padding. The
+    owner chose that deliberately. Every one of the automatic lines in the
+    shipped database is byte-identical to the prefix, so forgiving the case
+    protected nothing real -- it only widened "written by the machine" far
+    enough for a hand-typed ``[AUTO] Automatically Marked: Racist | Reason:``
+    to survive a demotion that rule 4 says should delete it. Should TF2BD ever
+    change how it writes the line, the demotion report names every proof it
+    deletes, so the loss is visible in the pull request rather than silent.
+
+    Embedded line breaks are rejected so a second proof cannot be appended
+    under a legitimate first line. Nothing at all after the prefix fails too:
+    the prefix ends in a space, and a line with no reason carries no record.
+
+    Anything else -- a video link, "Silent Aim & ESP", a hand-written "Racist
+    behavior..." note, an auto line for a different attribute -- is NOT a
+    racist proof and is dropped when the cheater tag goes away.
     """
-    text = proof.strip()
-    if _LINE_BREAKS.search(text):
+    if _LINE_BREAKS.search(proof):
         return False
-    prefix_length = len(RACIST_PROOF_PREFIX)
-    prefix = text[:prefix_length]
-    if not prefix.isascii() or prefix.lower() != RACIST_PROOF_PREFIX.lower():
-        return False
-    # Require the closing quote of a complete record.
-    return len(text) > prefix_length and text.endswith('"')
+    return proof.startswith(RACIST_PROOF_PREFIX)
+
+
+def _discarded_proofs(before: Any, kept: list[str]) -> tuple[str, ...]:
+    """The proof lines a demotion throws away, in their original order.
+
+    The report names these so a reviewer can rescue one before merging: the
+    bot never writes a proof line, so everything here was typed by a person.
+    A malformed (non-list) proof is reported as a single rendered value -- it
+    is still something the file used to hold and the merge will drop.
+    """
+    if not isinstance(before, list):
+        return (_shown_proof(before),)
+    remaining = list(kept)
+    discarded: list[str] = []
+    for line in before:
+        if remaining and isinstance(line, str) and line == remaining[0]:
+            remaining.pop(0)
+            continue
+        discarded.append(_shown_proof(line))
+    return tuple(discarded)
+
+
+def _shown_proof(value: Any) -> str:
+    """A proof line as text, so a non-string entry can still be named."""
+    return value if isinstance(value, str) else repr(value)
 
 
 def _filter_racist_proofs(proofs: Any) -> list[str]:
@@ -124,8 +156,8 @@ def _filter_racist_proofs(proofs: Any) -> list[str]:
     When demoting ``cheater`` + ``racist`` -> ``racist``, the cheater tag was
     a false positive, so its evidence (video links, "Silent Aim & ESP", a
     hand-written "Racist behavior..." note, anything) is removed too. Only
-    proofs that :func:`is_racist_proof` accepts -- the automatically recorded
-    chat-log lines that justify ``racist`` -- are kept, in order.
+    proofs that :func:`is_racist_proof` accepts -- the lines TF2BD wrote when
+    its chat filter fired, which justify ``racist`` -- are kept, in order.
     A malformed (non-list) proof yields an empty list: it cannot contain a
     valid racist line, so nothing of it may survive the demotion either.
     """
@@ -149,6 +181,7 @@ class Change:
     evidence: tuple[str, ...] = ()
     kind: str = "promote"
     evidence_omitted: int = 0
+    removed_proofs: tuple[str, ...] = ()
 
 
 def _evidence_links(entry: dict[str, Any]) -> tuple[tuple[str, ...], int]:
@@ -284,8 +317,14 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
     player["attributes"] = list(after)
 
     # Keep trusted racist records and omit the proof key if none remain.
+    # Count what goes: the bot never writes a proof line, so everything this
+    # discards was written by a person, and the report must not claim that
+    # nothing besides the attribute changed.
+    removed_proofs: tuple[str, ...] = ()
     if "proof" in player:
-        kept_proofs = _filter_racist_proofs(player.get("proof"))
+        before_proofs = player.get("proof")
+        kept_proofs = _filter_racist_proofs(before_proofs)
+        removed_proofs = _discarded_proofs(before_proofs, kept_proofs)
         if kept_proofs:
             player["proof"] = kept_proofs
         else:
@@ -297,6 +336,7 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
         before=before,
         after=after,
         kind="demote",
+        removed_proofs=removed_proofs,
     )
 
 

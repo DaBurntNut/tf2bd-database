@@ -13,6 +13,8 @@ import itertools
 import os
 import sys
 import tempfile
+import time as _time
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -22,6 +24,22 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 
 from sources import HackerpoliceIndex
 from sync_vorobey_hackerpolice import main
+
+
+class TempDirTestCase(unittest.TestCase):
+    """A TestCase with ``self.root``: an empty directory, removed afterward.
+
+    Six classes opened setUp with the same three lines. The cleanup is
+    registered with addCleanup rather than tearDown so that a subclass
+    cannot lose it by forgetting to call super().
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+
 
 HACKERPOLICE_PROOF = "https://discord.com/channels/1/2"
 SOURCE_URL = "https://example.invalid/list.json"
@@ -42,8 +60,6 @@ def frozen_clock():
     Tests about size, shrinking or stability should freeze the clock; tests
     about the timestamp itself should not.
     """
-    import time as _time
-
     fixed = _time.gmtime(1_700_000_000)
     with mock.patch.object(_time, "gmtime", return_value=fixed):
         yield
@@ -67,8 +83,6 @@ def _tick_the_clock_on_every_read() -> None:
     explicit timestamp is converting a known moment, not reading the clock,
     and is answered truthfully.
     """
-    import time as _time
-
     real_gmtime = _time.gmtime
     elapsed = itertools.count(60, 60)
 
@@ -99,6 +113,17 @@ def hackerpolice_entry(steamid, proof=None):
 
 def index_of(*entries):
     return HackerpoliceIndex.build({"players": list(entries)})
+
+
+def operator_error_text(exc):
+    """Everything one failure shows a maintainer: the message plus its details.
+
+    A SyncError summarises in the message and carries the specifics in
+    ``details``; both reach stderr and the run's summary page. A test that
+    reads only str(exc) pins half the output, and would pass just as happily
+    on the day the other half stopped being printed at all.
+    """
+    return "\n".join([str(exc), *getattr(exc, "details", ())])
 
 
 class _FakeResponse:
