@@ -57,7 +57,8 @@ MAX_SKIPPED_EXAMPLES = 5
 MAX_SKIPPED_EXAMPLES_CHARS = 60
 
 
-# Try sources in order; the first URL serves the original file's raw bytes.
+# Fallback order: the first source that answers serves the file's raw bytes,
+# so the snapshot stays a byte-exact copy of the upstream list.
 DEFAULT_SOURCES: tuple[str, ...] = (
     "https://raw.githubusercontent.com/Nocrex/Tom/refs/heads/main/playerlist.vorobey-hackerpolice.json",
     "https://github.com/Nocrex/Tom/raw/main/playerlist.vorobey-hackerpolice.json",
@@ -95,7 +96,7 @@ __all__ = [
 class SyncError(Exception):
     """A user-facing failure (bad input, unreachable source) rather than a bug.
 
-    ``details`` carries the specific lines behind a summarising message --
+    ``details`` carries the specific lines behind a summarizing message --
     "the file has 3 problems" is not actionable without knowing which three.
     The caller that knows them attaches them; the top-level handler prints
     them where a maintainer will see them.
@@ -463,9 +464,12 @@ _HTTP_URL_WITH_AT_IN_TEXT = re.compile(r"https?:[^\s<>\"'`]*@[^\s<>\"'`]+", re.I
 # Scan query parameters separately when malformed URLs split at whitespace or controls.
 _QUERY_PARAM_IN_TEXT = re.compile(
     r"(?P<separator>[?&#;])"
-    # Include separators ignored by query-key normalization.
+    # Names deliberately allow characters the key normalizer strips
+    # (blanks, invisible format characters), so an obfuscated name is
+    # still isolated.
     r"(?P<name>[^?&#;=]+)="
-    # Extend values to the next delimiter so secret suffixes are not exposed.
+    # Extend values to the next delimiter so replacement removes the whole
+    # secret, not a prefix of it.
     r"(?P<value>[^&;#]*)"
 )
 # Catch userinfo that the URL patterns above cannot match as a single token:
@@ -793,9 +797,9 @@ def _redact_text_query_parameter(match: re.Match[str], depth: int) -> str:
 
     # Redact parameter names that contain an encoded delimiter or secret.
     safe_name = raw_name if _SAFE_QUERY_NAME.fullmatch(raw_name) else REDACTED
-    # A semicolon separates parameters here, so it stays with the value. No test
-    # can show the difference -- _QUERY_PARAM_IN_TEXT's value excludes ';', so one
-    # never reaches this trim -- but the lists are kept apart to match the regex.
+    # A semicolon separates parameters here, so it is not trimmed: the value
+    # pattern already stops at ';', so a trailing one never reaches this
+    # point. The lists are kept apart to mirror their regexes.
     end = _prose_tail_start(value, ".,:!?")
     return f"{match.group('separator')}{safe_name}={REDACTED}{value[end:]}"
 
@@ -858,8 +862,9 @@ def _redact_urls_in_text(
 ) -> str:
     """Redact text while carrying the current nested-URL depth."""
     if len(text) > _MAX_URL_PARSE_CHARS:
-        # Prose is bounded for the same reason a URL is, but say so: "URL omitted"
-        # for a long paragraph sent the reader looking for a link that was never there.
+        # Prose is bounded for the same reason a URL is, and the message says
+        # so: a bare "URL omitted" would send the reader looking for a link
+        # that was never there.
         return "[text omitted: too long to inspect safely]"
     if decode_entities:
         from_entities = _redacted_entity_view(text, depth)

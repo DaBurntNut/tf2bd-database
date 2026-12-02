@@ -48,19 +48,20 @@ on:
       - "playerlist.garou3299.json"
       - "rules.garou3299.json"
       - "snapshot/playerlist.vorobey-hackerpolice.json"
-      # No test reads pyproject.toml, rules.garou3299.json or the Dependabot config.
-      # They are listed so a tooling or data change still runs the checks, not because
-      # anything asserts on them: each one may be edited or deleted and the suite stays
-      # green. README.md is not listed at all. Only the sync's own inputs -- the
+      # rules.garou3299.json and the Dependabot config are read by no test.
+      # The pins file is read by one test in tests/test_python_version_check.py,
+      # which skips itself when the file is absent. They are listed so a tooling
+      # or data change still runs the checks -- not because anything asserts on
+      # them. README.md is not listed at all. Only the sync's own inputs -- the
       # database, the snapshot, the code, and the two git settings that govern its
       # commits -- are allowed to fail a test, because only those can break the bot.
       - ".github/dependabot.yml"
       - ".github/workflows/sync-vorobey-hackerpolice.yml"
-      # The suite reads EVERY workflow, not just this one, to check that actions
-      # are SHA-pinned, that no job grants permissions globally and that no
-      # untrusted text reaches a shell. A file the tests read has to be able to
-      # run them, or a bad edit lands unchecked and fails somebody else's
-      # unrelated pull request later.
+      # Both workflows this bot owns are listed above because the checks read
+      # them -- SHA-pinned actions, no global permissions, no untrusted text
+      # reaching a shell. A file the checks read has to trigger them, or a
+      # bad edit lands unchecked and fails somebody else's unrelated pull
+      # request later.
       - ".github/workflows/python-version-check.yml"
 
 # Least privilege by default: no job may read or write more than its own block.
@@ -126,9 +127,8 @@ jobs:
         run: python3 -m bandit -q -r scripts
 
       - name: Run unit tests under the coverage gate
-        # The floor is fail_under in pyproject.toml (95%), not 100%: the suite
-        # reaches 100% today, but the gate must not demand a test for a branch
-        # that cannot be reached.
+        # The floor is fail_under in pyproject.toml (95%), not 100%: the
+        # gate must not demand a test for a branch that cannot be reached.
         run: |
           python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m unittest discover -s tests -v
           python3 -m coverage report

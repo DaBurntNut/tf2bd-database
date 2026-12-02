@@ -614,7 +614,7 @@ class DisplayPathTests(unittest.TestCase):
         self.assertIn("https://example.invalid/", shown)
 
     def test_a_nested_secret_is_omitted_when_the_scheme_itself_is_encoded(self):
-        """The recognisable ``https%3A`` spelling is not the only one.
+        """The recognizable ``https%3A`` spelling is not the only one.
 
         Encode the scheme LETTERS too and no encoded-scheme pattern matches,
         so the omission rests entirely on the other half of the test: percent

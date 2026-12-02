@@ -227,7 +227,7 @@ def _write_github_outputs(**outputs: str | int | bool) -> None:
         with _open_github_output(path) as handle:
             handle.write("\n".join(lines) + "\n")
     except (OSError, ValueError) as exc:
-        # Report the output path without exposing an oversized raw path.
+        # Raise with the path redacted and bounded, not the raw value.
         raise SyncError(
             write_error_message(f"the GitHub step outputs at {display_path(path)}", error_reason(exc))
         ) from exc
@@ -245,7 +245,7 @@ def _check_github_output() -> None:
     if not path:
         return
     try:
-        # Probe append access before the run writes any outputs.
+        # Check the output file is appendable before anything writes it.
         with _open_github_output(path):
             pass
     except (OSError, ValueError) as exc:
@@ -652,7 +652,7 @@ def _plan_demotion(
                     # Name the control a maintainer can actually reach. This line
                     # is read on a run page by someone who has never typed a
                     # command, and "--allow-mass-demotion" is a dead end there:
-                    # the workflow offers the same thing as a tickbox, so say so
+                    # the workflow offers the same thing as a checkbox, so say so
                     # and keep the flag for anyone running it by hand.
                     '(to demote anyway: start this workflow again with "Allow mass demotion" '
                     "ticked, or pass --allow-mass-demotion by hand)"
@@ -663,7 +663,7 @@ def _plan_demotion(
                 # Name the version the baseline is stuck at, right beside
                 # "not refreshed", which is where a reader asks "since when?".
                 # Dropped entirely when upstream does not stamp its file: a
-                # sentence that silently loses five words beats one that
+                # sentence that silently loses a few words beats one that
                 # prints a guess, and the stamp is their claim, not ours.
                 frozen_at = f" (still Vorobey's {previous_index.stamp} version)" if previous_index.stamp else ""
                 snapshot_note = (

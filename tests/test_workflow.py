@@ -167,7 +167,7 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn(hidden, options)
 
     def test_every_optional_flag_it_declares_is_actually_passed(self):
-        """A tickbox wired to nothing is worse than no tickbox at all.
+        """A checkbox wired to nothing is worse than no checkbox at all.
 
         Each optional flag travels in two halves: an ``env:`` entry that turns
         the input into a flag or an empty string, and a ``$VAR`` on the sync
@@ -315,10 +315,10 @@ class WorkflowContractTests(unittest.TestCase):
 
         When the brake stops a mass demotion, the note is the only guidance
         anyone gets, and it is read on a run page by someone who has never
-        typed a command. It therefore names the tickbox on the Run workflow
+        typed a command. It therefore names the checkbox on the Run workflow
         dialog -- where GitHub shows an input's description as its label. The
         quoted words and that description have to agree, or the instruction
-        sends a maintainer looking for a control that is labelled something
+        sends a maintainer looking for a control that is labeled something
         else entirely.
         """
         source = inspect.getsource(sync_module._plan_demotion)
@@ -927,12 +927,13 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertEqual([line for line in auto if not is_racist_proof(line)], [])
 
     #: British spellings this project writes the US way, mapped to the US form.
-    #: Checked against every text file the repository ships, so a stray one in
-    #: a docstring cannot drift back in unnoticed.
+    #: Checked against every file this bot owns (see OWN_SOURCES), so a stray
+    #: one in a docstring cannot drift back in unnoticed.
     BRITISH_SPELLINGS: ClassVar[dict[str, str]] = {
         "afterwards": "afterward",
         "backwards": "backward",
         "behaviour": "behavior",
+        "cancelling": "canceling",
         "cancelled": "canceled",
         "colour": "color",
         "colourizes": "colorizes",
@@ -941,14 +942,20 @@ class RepositoryDataTests(unittest.TestCase):
         "honouring": "honoring",
         "honours": "honors",
         "initialise": "initialize",
+        "labelled": "labeled",
+        "labelling": "labeling",
         "licence": "license",
         "normalise": "normalize",
         "organise": "organize",
+        "recognisable": "recognizable",
         "recognise": "recognize",
         "recognised": "recognized",
         "recognises": "recognizes",
         "serialised": "serialized",
         "summarise": "summarize",
+        "tickbox": "checkbox",
+        "summarises": "summarizes",
+        "summarising": "summarizing",
         "towards": "toward",
         "upwards": "upward",
         "whilst": "while",

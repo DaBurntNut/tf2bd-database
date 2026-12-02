@@ -75,11 +75,17 @@ Only players who were in the previous snapshot and are gone now are demoted, so
 
 The pull request summarizes each change in tables with the SteamID, last known
 name, tags before/after, and links (Steam profile, SteamHistory, and upstream
-evidence). The full diff remains the complete record. Evidence links shown in
-the review tables come from Vorobey's list, so the auto-marked chat lines stored
-in this database's own `proof` fields are never copied into the report; a
-demotion note quotes one only when that `[auto] automatically marked: Racist`
-line is the record that justifies a surviving `racist` tag.
+evidence). The full diff remains the complete record. The evidence links in the
+promotion table come from Vorobey's list, never from this database's own
+`proof` fields. The one place this database's own proof text reaches the
+report is the **proof removed** table: when a `cheater` + `racist` entry is
+demoted, every `proof` line that is not an automatic racist record is deleted,
+and the report lists those lines one row per line — SteamID, then the line as
+written, clipped to 200 characters. The table stops at 100 rows (fewer if the
+report has to shrink to fit its byte budget) and ends with an overflow note,
+so a reviewer can see exactly which hand-typed sentences are lost. The
+automatic `[auto] automatically marked: Racist` lines that survive the
+demotion are never quoted or reproduced in the report.
 
 The removed-ID table lists up to 300 SteamIDs with profile and
 [SteamHistory](https://steamhistory.net/) links, then reports how many more were

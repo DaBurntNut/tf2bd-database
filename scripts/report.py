@@ -76,9 +76,9 @@ MAX_DATABASE_WARNINGS = 20
 # Measure the shared report budget in UTF-8 bytes.
 MAX_REPORT_BYTES = 60_000
 # The last-resort cut says so rather than silently losing the tail. Named
-# because the tests that assert a report did NOT need cutting have to match
-# on something: five of them spelled this sentence out, and a reworded
-# sentence would have left all five passing while reporting nothing.
+# once because the tests that assert a report was NOT cut have to match on it
+# exactly -- several spell the sentence out by hand, so rewording it would
+# leave those passing on a report that was in fact truncated.
 _TRUNCATION_NOTE = "\n\n… report truncated to fit the pull request body limit."
 # Cap row counts and cell lengths so large values cannot crowd out closing details.
 MAX_NAME_CHARS = 80
@@ -162,7 +162,8 @@ _TEXT_CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 # Replace bidi controls so displayed text cannot reorder adjacent content.
 _BIDI_CONTROLS = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
-# Replace invisible format characters, preserving ZWNJ/ZWJ; encode URL joiners.
+# Invisible format characters (category Cf) become U+FFFD -- except these
+# two, which carry real meaning inside emoji and joined scripts.
 _MEANINGFUL_JOINERS = frozenset(("\u200c", "\u200d"))
 
 
@@ -463,14 +464,14 @@ def _evidence_link_status(link: str) -> tuple[str, bool]:
 
 # Per-run memo for ``_evidence_link_status``.
 #
-# Why it is worth a module global: a report is rendered up to ten times while it
-# shrinks to fit, and each render redacts every proof link shown plus every proof
-# link counted for the closing note. Redaction is the most expensive work in the
-# renderer (it parses and re-encodes URLs, decodes entities and walks nested
-# layers), and it is a pure function of the link text -- so the same handful of
-# links was being redacted over a hundred times. The cache is cleared by
-# ``render_report``; a caller that uses the renderers directly still gets correct
-# output, it just does not benefit from the memo.
+# Why it is worth a module global: a report is re-rendered once per shrink
+# rung while it shrinks to fit, and each render redacts every proof link
+# shown plus every proof link counted for the closing note. Redaction is the
+# most expensive work in the renderer (it parses and re-encodes URLs, decodes
+# entities and walks nested layers), and it is a pure function of the link
+# text -- so the same links were being redacted over and over. The cache is
+# cleared by ``render_report``; a caller that uses the renderers directly
+# still gets correct output, it just does not benefit from the memo.
 _EVIDENCE_STATUS_CACHE: dict[str, tuple[str, bool]] = {}
 # Bounds the memo: a hostile list cannot grow it without limit during one report.
 _MAX_EVIDENCE_STATUS_CACHE = 20_000
@@ -797,8 +798,8 @@ class RunInfo:
     snapshot_path: Path | None = None
     # Problems validate() found in the database. Warnings only -- an error
     # aborts the run before a report is ever rendered. These reach the reader
-    # nowhere else: the Actions log is the only other place they appear, and on
-    # a day with no upstream change there is no run to go looking at.
+    # only here and in the Actions log, and a green run that published nothing
+    # is not one anyone opens.
     database_warnings: tuple[str, ...] = ()
     # Warnings validate() counted but did not keep, so the report can say so.
     database_warnings_omitted: int = 0
@@ -931,8 +932,8 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
     if not info.database_warnings:
         return []
 
-    # This block speaks only for the problems it lists. It used to add "and
-    # nothing was blocked", which is a claim about the whole run -- and a run
+    # This block speaks only for the problems it lists. An earlier revision
+    # added "and nothing was blocked", which is a claim about the whole run -- and a run
     # can go ahead while refusing part of its work, so the line sat four lines
     # under "Demotion: skipped ..." contradicting it. Whether anything was
     # refused is reported once, in the header, by the code that decided it.

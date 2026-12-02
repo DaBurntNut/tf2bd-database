@@ -76,7 +76,7 @@ _PINNED_VERSION = re.compile(r'^(?P<head>  PYTHON_VERSION: ")(?P<series>\d+\.\d+
 # Anchored with fullmatch, so anything it cannot read is reported, not skipped.
 _TOOL_PIN = re.compile(r"(?P<name>[A-Za-z][\w.-]*)==(?P<version>[\w.]+)")
 
-# Bound every decoded document: these are remote inputs like any other.
+# The ci group is hand-maintained; stop rather than measure a runaway list.
 MAX_TOOLS = 50
 # A failing comparison prints a diff; cap it so a wholly different report
 # cannot bury the rest of the job log.

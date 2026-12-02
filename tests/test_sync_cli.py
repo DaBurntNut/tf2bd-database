@@ -2668,7 +2668,7 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(report_module.MAX_CHANGE_TABLE_ROWS, 150)
         self.assertEqual(report_module.MAX_REMOVED_TABLE_ROWS, 300)
         self.assertEqual(report_module.MAX_REPORT_BYTES, 60_000)
-        # A removed-ID row costs ~151 bytes, so the table alone must leave the
+        # A removed-ID row costs ~153 bytes, so the table alone must leave the
         # rest of the report somewhere to live. 400 rows (61,201 bytes) overflow
         # the budget outright and drop the shrink ladder to the (1, 50) rung --
         # a nominal cap of 400 would print FEWER names than a cap of 100. Even

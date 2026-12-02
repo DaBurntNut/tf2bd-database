@@ -79,8 +79,8 @@ source = ["scripts"]
 
 [tool.coverage.report]
 # Keep coverage honest without demanding the impossible last few percent. The
-# suite currently sits at 100%; the floor exists so it cannot silently rot, not
-# so a contributor has to invent a test for an unreachable branch to pass CI.
+# floor exists so the suite cannot silently rot, not so a contributor has to
+# invent a test for an unreachable branch to pass CI.
 #
 # Read that 100% as "every line ran at least once", NOT as "every behavior is
 # checked". Two gaps it cannot see:

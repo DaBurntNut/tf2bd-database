@@ -135,7 +135,7 @@ SCHEMA_FILE_INFO_KEYS = frozenset({"authors", "description", "title", "update_ur
 # What replaces a secret once one is found. Every redactor in this repository
 # writes this exact word -- the reader learns one marker, and a search for it
 # finds every place a value was withheld -- so it is named once here rather
-# than re-typed at each of the ten substitution sites that produce it.
+# than re-typed at each substitution site that produces it.
 REDACTED = "REDACTED"
 
 # Substrings that make a field or query-parameter name look like a credential.
