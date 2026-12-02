@@ -27,7 +27,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import _support  # noqa: F401  (puts scripts/ on sys.path and isolates GITHUB_OUTPUT)
+import _support  # noqa: F401  (puts scripts/ on sys.path and isolates GITHUB_OUTPUT and GITHUB_STEP_SUMMARY)
 
 import python_version_check as checker
 import report

@@ -1438,6 +1438,19 @@ class CliTests(TempDirTestCase):
         self.assertFalse(leaked.exists(), "the ambient step summary was written to")
         self.assertFalse((self.root / "ambient-output.txt").exists())
 
+    def test_importing_the_support_module_drops_the_ambient_step_summary(self):
+        """Refusal-path tests call ``main()`` with the process environment.
+
+        Unlike ``run_cli`` above, the tests that mock ``main()``'s failure
+        branches never strip the environment; they rely on ``_support``
+        removing the runner's GITHUB_STEP_SUMMARY and GITHUB_OUTPUT at import.
+        Without that pop, CI -- which sets both on every step -- appends a
+        CAUTION box to the real job summary per failure-path test, and the
+        checks page fills up with warnings for runs that never happened.
+        """
+        self.assertNotIn("GITHUB_STEP_SUMMARY", os.environ)
+        self.assertNotIn("GITHUB_OUTPUT", os.environ)
+
     def test_the_log_says_would_update_on_a_dry_run_and_updated_for_real(self):
         """Two different words for the same run, and nothing pinned which one
         appears. The bot could announce "Updated" having written nothing, or
