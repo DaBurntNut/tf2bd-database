@@ -132,8 +132,8 @@ than from the raw totals, so the line can never contradict itself.
 
 - **Demotion is opt-in** — promotion runs on every invocation, but an entry is only
   ever demoted with `--demote`; without that flag the bot can only add `cheater`.
-- **Frozen baseline** — if removals cannot be applied (demotion off, a safety
-  guard veto, or an incomplete source), the snapshot is not advanced, so they are
+- **Frozen baseline** — if removals cannot be applied (demotion off, or the
+  mass-removal guard vetoing it), the snapshot is not advanced, so they are
   not forgotten.
   `--no-update-snapshot` holds the baseline back on purpose; every later run then
   re-reports the same candidates (and re-applies nothing).
@@ -145,12 +145,13 @@ than from the raw totals, so the line can never contradict itself.
   database, so a purge of *every* tracked cheater is still only a few percent of the
   snapshot — the first test alone would have let it through silently. The 5-entry
   floor is what keeps it from vetoing a small database for losing, say, four of its
-  five tracked cheaters. `--allow-mass-demotion` overrides this guard, not the
-  separate incomplete-source safety check.
-- **Incomplete-source guard** — if the current list has unusable SteamID rows and
-  the snapshot shows removals, demotion and snapshot refresh are postponed until a
-  clean list can confirm them. A single malformed row cannot silently look like
-  a real removal.
+  five tracked cheaters. `--allow-mass-demotion` overrides this guard.
+- **Unusable rows are reported, not trusted** — rows whose SteamID cannot be read
+  are skipped, counted and previewed in the report (up to five of them, listed under
+  `- Unusable ID(s) in Vorobey hackerpolice: ...`). They are never used to decide
+  demotions, and they do not postpone them; a malformed row is neither an entry
+  nor a removal. A list with no usable SteamIDs at all is refused outright,
+  before anything is written.
 - **Strict JSON** — non-standard `NaN`/`Infinity`, floating-point overflow,
   integer tokens over 4,300 digits and duplicate keys are rejected. This avoids
   invalid numeric values, version-dependent integer parsing and silent data loss.
