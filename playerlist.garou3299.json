@@ -4849,7 +4849,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "raaaaaaaaaaaaaaaaaaaa",
@@ -5245,7 +5245,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious",
+				"cheater",
 				"racist"
 			],
 			"last_seen": {
@@ -5352,7 +5352,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "T-S",
@@ -6093,6 +6093,7 @@
 		},
 		{
 			"attributes": [
+				"cheater",
 				"racist"
 			],
 			"last_seen": {
