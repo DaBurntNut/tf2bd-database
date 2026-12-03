@@ -191,8 +191,7 @@ than from the raw totals, so the line can never contradict itself.
   the hackerpolice snapshot, `pyproject.toml`, `.gitattributes`, `.gitignore`,
   `.github/dependabot.yml` or the workflow runs ruff, `mypy --strict`,
   a bandit security scan, vulture (dead code) and the tests under a branch-coverage
-  gate whose floor is 95 % (the suite currently reaches 100 % of statements and
-  branches), in a read-only job. The same checks gate every scheduled/manual sync;
+  gate whose floor is 95 %, in a read-only job. The same checks gate every scheduled/manual sync;
   only the separate sync job gets write permissions. A README-only change runs no
   checks: no test reads this file, so prose edits never spend a check run.
 - **Pinned actions** — the workflow uses each action at a commit SHA, not at a
