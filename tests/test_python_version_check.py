@@ -27,7 +27,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import _support  # noqa: F401  (puts scripts/ on sys.path and isolates GITHUB_OUTPUT and GITHUB_STEP_SUMMARY)
+import _support  # (puts scripts/ on sys.path and isolates GITHUB_OUTPUT and GITHUB_STEP_SUMMARY)
 
 import python_version_check as checker
 import report
@@ -688,7 +688,7 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(opened, [], "nothing may be opened when $GITHUB_OUTPUT is unset")
 
 
-class FailureToWriteTests(unittest.TestCase):
+class FailureToWriteTests(_support.TempDirTestCase):
     """Writing is where an unattended job meets a full disk or a read-only mount.
 
     None of these may raise a bare traceback: the workflow reads exit codes, and
@@ -696,9 +696,7 @@ class FailureToWriteTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name)
+        super().setUp()
         self.workflow = self.root / "w.yml"
         self.workflow.write_text(WORKFLOW, encoding="utf-8")
         self.pins = self.root / "p.toml"

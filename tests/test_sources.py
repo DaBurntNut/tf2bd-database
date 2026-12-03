@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the Vorobey hackerpolice sync tool."""
+"""Tests for the Vorobey hackerpolice list loading, fetch fallbacks and redaction."""
 
 from __future__ import annotations
 

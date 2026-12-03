@@ -62,6 +62,11 @@ def write_error_message(subject: str, reason: str) -> str:
     return f"cannot write {subject}: {reason}"
 
 
+def not_a_json_object_message(subject: str) -> str:
+    """The one phrasing for "this parsed, but it is not a JSON object"."""
+    return f"{subject} does not contain a JSON object"
+
+
 CANONICAL_PREFIX = "[U:1:"
 CANONICAL_SUFFIX = "]"
 
@@ -829,13 +834,21 @@ def player_name(player: Player) -> str:
     return value if isinstance(value, str) else _shown(value)
 
 
+def steamid_sort_key(steamid: Any) -> tuple[bool, int]:
+    """Sort key ordering by account id, with unusable SteamIDs last (stably).
+
+    Shared with the report, which orders its rows by the same rule.
+    """
+    account = account_id(steamid)
+    return (account is None, account or 0)
+
+
 def _player_sort_key(player: Player) -> tuple[bool, int]:
     """Order players by account id, with unreadable entries kept last.
 
     Invalid entries sort last; stable sorting preserves their input order.
     """
-    account = account_id(player.get("steamid")) if isinstance(player, dict) else None
-    return (account is None, account or 0)
+    return steamid_sort_key(player.get("steamid") if isinstance(player, dict) else None)
 
 
 def sort_players(players: Iterable[Player]) -> list[Player]:
@@ -966,7 +979,7 @@ def load(path: Path) -> tuple[PlayerList, str]:
         # a RuntimeError, not a ValueError, so it does need naming.
         raise PlayerListError(f"{display_path(path)} is not valid JSON: {exc}") from exc
     if not isinstance(database, dict):
-        raise PlayerListError(f"{display_path(path)} does not contain a JSON object")
+        raise PlayerListError(not_a_json_object_message(display_path(path)))
     return cast("PlayerList", database), original
 
 

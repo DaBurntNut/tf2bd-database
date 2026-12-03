@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for the Vorobey hackerpolice sync tool."""
+"""Tests for the sync command-line interface, end to end."""
 
 from __future__ import annotations
 
@@ -769,7 +769,7 @@ class WriteOrderTests(unittest.TestCase):
             self.assertEqual([p.name for p in root.iterdir() if ".tmp" in p.name], [])
 
 
-class UnusableStdoutTests(unittest.TestCase):
+class UnusableStdoutTests(TempDirTestCase):
     """A stdout that cannot accept the summary must not cost the run its writes.
 
     The summary is also the ``--report`` file, i.e. the pull request body. If a dead
@@ -778,9 +778,7 @@ class UnusableStdoutTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name)
+        super().setUp()
         # Two entries: one promotable, so the run genuinely has something to write.
         (self.root / "up.json").write_text(dumps({"players": [player("[U:1:1]", ["cheater"])]}), encoding="utf-8")
         (self.root / "db.json").write_text(dumps({"players": [player("[U:1:1]", ["suspicious"])]}), encoding="utf-8")

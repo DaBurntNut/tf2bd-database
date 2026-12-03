@@ -41,6 +41,7 @@ from playerlist import (
     error_reason,
     fold_name_for_matching,
     normalize_steamid,
+    not_a_json_object_message,
     read_bounded_regular_file,
     read_error_message,
     redact_diagnostic_text,
@@ -360,7 +361,7 @@ def _parse_document(raw: bytes, source: str) -> dict[str, Any]:
         detail = _one_line(_no_surrogates(redact_urls_in_text(str(exc))))
         raise SyncError(f"{_redact_source(source)} is not valid JSON: {detail}") from exc
     if not isinstance(document, dict):
-        raise SyncError(f"{_redact_source(source)} does not contain a JSON object")
+        raise SyncError(not_a_json_object_message(_redact_source(source)))
     return document
 
 

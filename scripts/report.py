@@ -36,11 +36,11 @@ from pathlib import Path
 
 from playerlist import (
     SURROGATE_RE,
-    account_id,
     display_path,
     join_with_and,
     steam_history_url,
     steam_profile_url,
+    steamid_sort_key,
 )
 from policy import MAX_EVIDENCE_LINK_CHARS, MAX_EVIDENCE_LINKS, Change
 from sources import SOURCE_REPO_URL, redact_urls_in_text
@@ -585,15 +585,9 @@ def _table(header: Sequence[str], rows: Sequence[str], overflow_note: str | None
     return lines
 
 
-def _steamid_sort_key(steamid: str) -> tuple[bool, int]:
-    """Numeric order; unusable SteamIDs sort last (stably). Key computed once."""
-    account = account_id(steamid)
-    return (account is None, account or 0)
-
-
 def _sorted_steamids(steamids: Sequence[str]) -> list[str]:
     """Order SteamIDs numerically (unusable ones last, stably) for a stable diff."""
-    return sorted(steamids, key=_steamid_sort_key)
+    return sorted(steamids, key=steamid_sort_key)
 
 
 def _safe_steamid(steamid: str) -> str:
@@ -622,7 +616,7 @@ def _steamid_list(steamids: Sequence[str]) -> str:
 
 def _change_sort_key(change: Change) -> tuple[bool, int]:
     """Order report rows by numeric SteamID."""
-    return _steamid_sort_key(change.steamid)
+    return steamid_sort_key(change.steamid)
 
 
 def _permalink_cell(url: str | None, label: str) -> str:
