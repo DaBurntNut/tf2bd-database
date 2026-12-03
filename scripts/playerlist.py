@@ -46,8 +46,8 @@ def read_error_message(subject: str, reason: str) -> str:
 
     Six call sites in four modules spelled out this sentence, each one
     free to drift into "Cannot read", "could not read" or a different
-    separator -- and the bot would then describe the same failure three
-    ways depending on which file hit it first. One sentence, tested once.
+    separator -- and the bot would then describe the same failure differently
+    depending on which file hit it first. One sentence, tested once.
     """
     return f"cannot read {subject}: {reason}"
 

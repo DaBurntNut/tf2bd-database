@@ -82,8 +82,7 @@ source = ["scripts"]
 # floor exists so the suite cannot silently rot, not so a contributor has to
 # invent a test for an unreachable branch to pass CI.
 #
-# Read that 100% as "every line ran at least once", NOT as "every behavior is
-# checked". Two gaps it cannot see:
+# Coverage measures execution, not verification. Two gaps it cannot see:
 #   * a conditional expression (``a if cond else b``) is one line with no
 #     branch arcs, so coverage reports it fully covered with one side never
 #     executed. scripts/ is full of them -- dozens -- and one, the line that
