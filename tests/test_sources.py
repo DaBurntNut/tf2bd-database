@@ -2434,6 +2434,24 @@ class SnapshotReadTests(unittest.TestCase):
             self.assertTrue("symbolic link loop" in message or "too many levels of symbolic links" in message)
             self.assertTrue(path.is_symlink())
 
+    def test_a_loop_resolve_reports_is_a_read_error_not_a_missing_snapshot(self):
+        """pathlib used to raise RuntimeError for a loop; pin the branch so it cannot rot.
+
+        Python 3.14's resolve(strict=False) does not raise on a symlink loop on
+        Linux anymore -- the same path then fails at stat() with ELOOP, which the
+        test above already covers. The RuntimeError catch is still what other
+        pathlib versions and platforms can raise, so it stays; this test takes
+        over the line by mocking resolve() to raise it instead of relying on the
+        interpreter's loop detection doing it.
+        """
+        with (
+            mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop from '/tmp/snap.json'")),
+            self.assertRaises(SyncError) as caught,
+        ):
+            sources.load_snapshot(Path("/tmp/snap.json"))
+        self.assertIn("cannot read", str(caught.exception))
+        self.assertIn("symbolic link loop", str(caught.exception))
+
     def test_a_path_the_os_cannot_stat_is_a_read_error_not_a_crash(self):
         """An overlong path is a read error, never a missing baseline."""
         path = Path("/tmp") / ("d" * 200) / "snap.json"
