@@ -771,7 +771,7 @@ class FailureToWriteTests(_support.TempDirTestCase):
             self.assertEqual(checker.run(self.args(), self.fetch), 0)
 
     def test_an_oserror_is_an_exit_code_and_not_a_traceback(self):
-        """Matches the sync CLI's mapping: 0 / 2 / 130, never a stack trace."""
+        """Without --compare, the exit mapping is the sync CLI's: 0 / 2 / 130, never a stack trace."""
         with mock.patch.object(checker, "run", side_effect=OSError(28, "No space left on device")), quiet_logger():
             self.assertEqual(checker.main([]), 2)
 

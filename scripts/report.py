@@ -493,7 +493,7 @@ def _evidence_cell(links: Sequence[str], omitted: int = 0) -> str:
     summary and in any plain Markdown preview, where a tag would show as text.
     Untrusted values that are redacted, malformed or merely prose are kept out
     of Markdown's automatic-link parser too: a code span is literal, not a
-    second chance for GitHub to turn a supposedly non-clickable URL into one.
+    second chance for GitHub to turn a non-clickable URL into a clickable one.
     """
     if not links:
         return "-"
