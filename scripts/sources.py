@@ -35,11 +35,11 @@ from playerlist import (
     NESTED_URL_TOO_DEEP,
     PERCENT_ESCAPE_RE,
     REDACTED,
-    SURROGATE_RE,
     _shown,
     display_path,
     error_reason,
     fold_name_for_matching,
+    no_surrogates,
     normalize_steamid,
     not_a_json_object_message,
     read_bounded_regular_file,
@@ -358,7 +358,7 @@ def _parse_document(raw: bytes, source: str) -> dict[str, Any]:
         # ValueError could safely be dropped -- it cannot. RecursionError is
         # a RuntimeError, not a ValueError, so it does need naming.
         # Duplicate-key errors may quote untrusted keys, so redact the detail.
-        detail = _one_line(_no_surrogates(redact_urls_in_text(str(exc))))
+        detail = _one_line(no_surrogates(redact_urls_in_text(str(exc))))
         raise SyncError(f"{_redact_source(source)} is not valid JSON: {detail}") from exc
     if not isinstance(document, dict):
         raise SyncError(not_a_json_object_message(_redact_source(source)))
@@ -441,11 +441,6 @@ def _has_sensitive_query_name(name: str) -> bool:
     return normalized is None or _SECRET_QUERY_PARAM.search(normalized) is not None
 
 
-def _no_surrogates(value: str) -> str:
-    """Replace lone UTF-16 surrogates so the value can always be encoded."""
-    return SURROGATE_RE.sub("\ufffd", value)
-
-
 def _html_unescape_bounded(value: str) -> str | None:
     """Decode a bounded number of nested HTML character-reference layers."""
     for _ in range(_MAX_NESTED_URL_DEPTH):
@@ -514,7 +509,7 @@ def _one_line(value: str) -> str:
 
     Format characters include zero-width joiners/non-joiners. They are kept in
     player names where they can be meaningful, but must be visible when they
-    appear in a URL target. ``_no_surrogates`` runs before this function, so
+    appear in a URL target. ``no_surrogates`` runs before this function, so
     every encoded character has a valid UTF-8 representation.
     """
     pieces: list[str] = []
@@ -596,8 +591,8 @@ def _sanitized_pairs(items: list[tuple[str, str]], depth: int) -> tuple[list[tup
         sensitive = _has_sensitive_query_name(name)
         # Redact the whole parameter name when it contains an encoded delimiter or value.
         safe_name = name if not sensitive or _SAFE_QUERY_NAME.fullmatch(name) else REDACTED
-        safe_name = _no_surrogates(safe_name)
-        safe_value = REDACTED if sensitive else redact_diagnostic_text(_no_surrogates(_redact_nested_url(value, depth)))
+        safe_name = no_surrogates(safe_name)
+        safe_value = REDACTED if sensitive else redact_diagnostic_text(no_surrogates(_redact_nested_url(value, depth)))
         changed |= safe_name != name or safe_value != value
         safe_items.append((safe_name, safe_value))
     return safe_items, changed
@@ -670,7 +665,7 @@ def _redacted_path(path: str, depth: int) -> str:
     if safe_path == path:
         return path
     # Keep nested URL separators inside the path; never let a decoded ? or # escape its component.
-    return urllib.parse.quote(_no_surrogates(safe_path), safe="/:@!$&'()*+,;=-._~")
+    return urllib.parse.quote(no_surrogates(safe_path), safe="/:@!$&'()*+,;=-._~")
 
 
 def _redacted_query(query: str, depth: int) -> str:
@@ -692,7 +687,7 @@ def _redacted_fragment(fragment: str, depth: int) -> str:
 
 def _fit_url_for_display(shown: str) -> str:
     """Make a redacted URL safe to print, on one line and within the display cap."""
-    shown = redact_diagnostic_text(_one_line(_no_surrogates(shown)))
+    shown = redact_diagnostic_text(_one_line(no_surrogates(shown)))
     return shown if len(shown) <= MAX_URL_DISPLAY_CHARS else shown[:MAX_URL_DISPLAY_CHARS] + "…"
 
 
@@ -790,7 +785,7 @@ def _redact_userinfo_span(match: re.Match[str]) -> str:
 def _redact_text_query_parameter(match: re.Match[str], depth: int) -> str:
     """Redact sensitive pairs and inspect nested URLs in malformed prose queries."""
     raw_name = match.group("name")
-    name = urllib.parse.unquote_plus(_no_surrogates(raw_name))
+    name = urllib.parse.unquote_plus(no_surrogates(raw_name))
     value = match.group("value")
     if not _has_sensitive_query_name(name):
         safe_value = _redact_nested_url(value, depth)
@@ -913,7 +908,7 @@ def _redact_source(value: str) -> str:
         # ``http_scheme`` recognizes the http/https prefixes itself, including for a
         # URL too long to parse, so no separate prefix test is needed here.
         return redact_url(value)
-    return _one_line(_no_surrogates(redact_urls_in_text(value)))
+    return _one_line(no_surrogates(redact_urls_in_text(value)))
 
 
 def _too_large(source: str) -> SyncError:

@@ -35,9 +35,9 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from playerlist import (
-    SURROGATE_RE,
     display_path,
     join_with_and,
+    no_surrogates,
     steam_history_url,
     steam_profile_url,
     steamid_sort_key,
@@ -175,11 +175,6 @@ def _neutralize(value: str) -> str:
     return "".join(
         "\ufffd" if unicodedata.category(char) == "Cf" and char not in _MEANINGFUL_JOINERS else char for char in value
     )
-
-
-def _safe(text: str) -> str:
-    """Replace lone surrogates so the report is always UTF-8 encodable."""
-    return SURROGATE_RE.sub("\ufffd", text)
 
 
 def _shorten(value: str, limit: int) -> str:
@@ -1052,7 +1047,7 @@ def _removed_proof_lines(
 def _utf8_len(text: str) -> int:
     """UTF-8 length of the text, counting (never raising on) lone surrogates.
 
-    ``_fit_body`` runs before ``_safe`` replaces lone surrogates, so the
+    ``_fit_body`` runs before ``no_surrogates`` replaces lone surrogates, so the
     measurement must not choke on them; "surrogatepass" gives each one the 3
     bytes it will occupy once replaced by U+FFFD.
     """
@@ -1233,4 +1228,4 @@ def render_report(info: RunInfo) -> str:
         # matters: Ctrl-C between the two renders above used to leave every proof
         # link of a half-built report sitting in a module global.
         _EVIDENCE_STATUS_CACHE.clear()
-    return _safe(_fit_body(text))
+    return no_surrogates(_fit_body(text))

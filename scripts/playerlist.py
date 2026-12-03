@@ -225,6 +225,11 @@ _MAX_DIAGNOSTIC_DECODE_DEPTH = 8
 SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 
+def no_surrogates(value: str) -> str:
+    """Replace lone UTF-16 surrogates with U+FFFD so the value is always UTF-8 encodable."""
+    return SURROGATE_RE.sub("\ufffd", value)
+
+
 def fold_name_for_matching(name: str) -> str:
     """Fold a field or query-parameter name to the spelling a matcher should see.
 
