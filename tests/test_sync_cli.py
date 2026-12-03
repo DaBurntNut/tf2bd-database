@@ -2767,10 +2767,11 @@ class DocumentedLimitsTests(unittest.TestCase):
     def test_the_records_passed_between_stages_cannot_be_edited_in_place(self):
         """Each stage hands the next a fact, not a mutable buffer.
 
-        A change record is built by the policy, read by the report and named in
-        the pull request; a source record is built once and reused per attempt.
-        Freezing them is what stops a later stage from quietly rewriting what an
-        earlier one decided, so the suite should notice if it is ever unfrozen.
+        A change record is built by the policy and read by the report and the
+        pull request; a RunInfo is built once per run and reused for every
+        render. Freezing them is what stops a later stage from quietly
+        rewriting what an earlier one decided, so the suite should notice if
+        it is ever unfrozen.
         """
         change = policy_module.Change("[U:1:1]", "n", ("suspicious",), ("cheater",))
         with self.assertRaises(dataclasses.FrozenInstanceError):
