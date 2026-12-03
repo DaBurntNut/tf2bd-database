@@ -153,7 +153,7 @@ _CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie
 
 
 def _same_host(first: str, second: str) -> bool:
-    """Whether two URLs address the same host and port (scheme is HTTPS for both)."""
+    """Whether two URLs address the same host and port (both HTTPS at the call site)."""
     one, two = urllib.parse.urlparse(first), urllib.parse.urlparse(second)
     try:
         # A malformed port raises rather than comparing unequal.

@@ -33,9 +33,9 @@ from sync_vorobey_hackerpolice import main
 class TempDirTestCase(unittest.TestCase):
     """A TestCase with ``self.root``: an empty directory, removed afterward.
 
-    Six classes opened setUp with the same three lines. The cleanup is
-    registered with addCleanup rather than tearDown so that a subclass
-    cannot lose it by forgetting to call super().
+    Every test class that opened setUp the same way shares this one. The
+    cleanup is registered with addCleanup rather than tearDown so that a
+    subclass cannot lose it by forgetting to call super().
     """
 
     def setUp(self):

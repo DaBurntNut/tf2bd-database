@@ -196,7 +196,7 @@ jobs:
         # Recorded, not fatal. Failing evidence belongs in the pull request
         # where somebody reads it, not only in a run log nobody opens; the run
         # is still failed at the end. Standard library only, so no tooling has
-        # to be installed first. ruff, mypy, bandit and vulture are left out on
+        # to be installed first. ruff, mypy, bandit, coverage and vulture are left out on
         # purpose: the pull request edits the sync workflow, which is one of its
         # own pull_request paths, so the normal checks job re-runs all of them
         # on the proposed version.

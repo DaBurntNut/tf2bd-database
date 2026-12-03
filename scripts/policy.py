@@ -113,8 +113,9 @@ def is_racist_proof(proof: str) -> bool:
     deletes, so the loss is visible in the pull request rather than silent.
 
     Embedded line breaks are rejected so a second proof cannot be appended
-    under a legitimate first line. Nothing at all after the prefix fails too:
-    the prefix ends in a space, and a line with no reason carries no record.
+    under a legitimate first line. The match is on the prefix alone: a line
+    that is exactly the prefix qualifies, while one ending at ``reason:`` --
+    short of the prefix's trailing space -- does not.
 
     Anything else -- a video link, "Silent Aim & ESP", a hand-written "Racist
     behavior..." note, an auto line for a different attribute -- is NOT a

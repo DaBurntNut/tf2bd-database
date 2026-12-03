@@ -105,11 +105,11 @@ class HackerpoliceIndexTests(unittest.TestCase):
                 self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "")
 
     def test_what_could_not_be_read_is_kept_for_the_reader(self):
-        """A single unreadable row holds back every demotion that day.
+        """Unusable rows upstream are named, not just counted.
 
-        The only question that matters then is whether the row is a player
-        upstream withdrew or one of ours with a typo in the SteamID, and that
-        cannot be answered from a count alone.
+        The question that matters is whether the row is a player upstream can
+        no longer read, or one of ours with a typo in the SteamID -- neither
+        can be answered from a count alone.
         """
         index = index_of(hackerpolice_entry("[U:1:-836357311]"), "not a dict", hackerpolice_entry("[U:1:100]"))
         self.assertEqual(index.skipped_examples, ("[U:1:-836357311]", "not a dict"))

@@ -490,10 +490,11 @@ class ComparisonTests(unittest.TestCase):
     def test_the_two_caps_are_the_documented_numbers(self):
         """Pin the sizes themselves, not just that the cap is obeyed.
 
-        Both tests above build their input from the constant -- ``MAX_TOOLS``
-        pins and 5,000 diff lines -- so they prove the comparison is exact and
-        cannot see the number move. Both survived being replaced by a
-        neighboring value while the whole suite stayed green.
+        The tests above state their verdict in terms of the constant -- the
+        pin tests build their input from ``MAX_TOOLS``, and the diff test
+        asserts against ``MAX_DIFF_LINES`` -- so they prove the comparison is
+        exact and cannot see the number move. Both survived being replaced
+        by a neighboring value while the whole suite stayed green.
         """
         # Dependency pins read out of pyproject before the checker gives up on
         # a file that is clearly not a pin list, and lines of a report diff

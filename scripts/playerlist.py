@@ -44,7 +44,7 @@ def size_limit_message(subject: str, limit_bytes: int) -> str:
 def read_error_message(subject: str, reason: str) -> str:
     """The one phrasing for "this input could not be read".
 
-    Six call sites in four modules spelled out this sentence, each one
+    Seven call sites in three modules spelled out this sentence, each one
     free to drift into "Cannot read", "could not read" or a different
     separator -- and the bot would then describe the same failure differently
     depending on which file hit it first. One sentence, tested once.
@@ -176,9 +176,9 @@ ENCODED_HTTP_SCHEME_PATTERN = r"https?(?:%(?:25)*3a|:(?:%(?:25)*2f))"
 # same refusal two different ways.
 NESTED_URL_TOO_DEEP = "[nested URL omitted: too deep to inspect safely]"
 
-# The strerror behind the EINVAL both writers raise when a path turns out
-# not to be a regular file. It reaches the operator through error_reason(),
-# so it is one sentence for the same reason as the verdicts above.
+# The strerror behind the EINVAL raised when a path turns out not to be a
+# regular file. It reaches the operator through error_reason(), so it is one
+# sentence for the same reason as the verdicts above.
 NOT_A_REGULAR_FILE = "not a regular file"
 
 # Diagnostics can contain free-form values, not just URLs. Redact common

@@ -1257,10 +1257,10 @@ class CliTests(TempDirTestCase):
         temporary file into place, so a rewrite always lands on a new inode
         and a new mtime -- that is what makes "did not touch it" checkable.
 
-        It matters beyond tidiness. Nothing here is the common case: the list
-        changes on perhaps one run in three, and the other two should leave
-        the worktree alone rather than churn two files, one of them a
-        megabyte of snapshot, on every scheduled run.
+        It matters beyond tidiness: the list changes on perhaps one run in
+        three, so the other two should leave the worktree alone rather than
+        churn two files, one of them a two-megabyte snapshot, on every
+        scheduled run.
         """
         snapshot = self.root / "snapshot.json"
         first, _, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
@@ -2666,13 +2666,14 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(report_module.MAX_CHANGE_TABLE_ROWS, 150)
         self.assertEqual(report_module.MAX_REMOVED_TABLE_ROWS, 300)
         self.assertEqual(report_module.MAX_REPORT_BYTES, 60_000)
-        # A removed-ID row costs ~153 bytes, so the table alone must leave the
-        # rest of the report somewhere to live. 400 rows (61,201 bytes) overflow
-        # the budget outright and drop the shrink ladder to the (1, 50) rung --
-        # a nominal cap of 400 would print FEWER names than a cap of 100. Even
-        # 350 fits only while the same run carries under ~34 other changes, so
-        # it buys a number the bot cannot keep. 300 holds with room to spare.
-        # Raising this without re-measuring the row cost makes reports worse.
+        # A removed-ID row costs ~153 bytes, so the initial cap must leave the
+        # rest of the report somewhere to live. 400 rows (~61,200 bytes) exceeds
+        # the whole 60,000-byte budget on its own and would only re-derive the
+        # shrink ladder's 100-row floor, hiding rows while the body is rendered
+        # over and over. Even 350 fits only while the same run carries few
+        # other changes, so it buys a number the bot cannot keep. 300 holds
+        # with room to spare (see the assertion below). Raising this without
+        # re-measuring the row cost makes reports worse.
         self.assertLessEqual(
             report_module.MAX_REMOVED_TABLE_ROWS * 151,
             report_module.MAX_REPORT_BYTES * 4 // 5,

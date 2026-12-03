@@ -1077,11 +1077,11 @@ class RepositoryDataTests(unittest.TestCase):
     def test_a_read_or_write_failure_is_phrased_in_exactly_one_place(self):
         """The sentence, not the literal: a re-typed f-string is the bug here.
 
-        ``cannot read X: Y`` was spelled out at six call sites across four
-        modules and ``cannot write X: Y`` at four more, every one of them free
-        to drift into "Cannot read" or "could not write" on its own. They are
-        published to a public Actions log and into the pull request body, so
-        the drift is visible to anyone reading a failed run.
+        ``cannot read X: Y`` was spelled out at seven call sites across three
+        modules and ``cannot write X: Y`` at seven more in two modules, each
+        free to drift into "Cannot read" or "could not write" on its own.
+        They are published to a public Actions log and into the pull request
+        body, so the drift is visible to anyone reading a failed run.
 
         The shared-literal table above cannot catch this: ``cannot read`` also
         appears in prose and in one genuinely different sentence about pin

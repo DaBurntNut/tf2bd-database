@@ -96,10 +96,10 @@ class ReportTests(unittest.TestCase):
         """The report fits the budget by shrinking tables, not by being cut off.
 
         Five tests feed render_report() something pathological -- two hundred
-        900-character names, a 5,000-character name, two thousand links, an
-        absurd path -- and every one of them then checked these same three
-        things. Naming the invariant says what is being tested; repeating it
-        only said how.
+        900-character names; 150 changes carrying ten long links each; an
+        absurd path; a 5,000-character name; two thousand links in one row --
+        and every one of them then checked these same three things. Naming
+        the invariant says what is being tested; repeating it only said how.
 
         The middle assertion reads the sentence from report.py rather than
         repeating it. Spelled out by hand it was the weakest kind of check:
@@ -2753,9 +2753,9 @@ class RenderMemoTests(unittest.TestCase):
 
 
 class UnreadableRowTests(unittest.TestCase):
-    """An unreadable row upstream holds back every demotion that day.
+    """Unusable rows upstream are named in the pull request, not just counted.
 
-    The report said how many there were and never what they said, so the one
+    It used to say how many there were and never what they said, so the one
     question a reader has -- "was that player withdrawn, or is this my own
     [U:1:1001] with a typo in it?" -- could not be answered from the PR.
     """
