@@ -455,8 +455,15 @@ def redact_diagnostic_text(value: str) -> str:
     A credential's *field name* can be spelled with HTML character references
     (``&#116;&#111;&#107;&#101;&#110;=SECRET``), which matches no field name
     this module knows -- so the secret was printed verbatim into diagnostics,
-    and from there into a public job log. Percent-encoding of the same trick
-    was already decoded before matching; character references now are too.
+    and from there into a public job log. Character references were already
+    decoded before matching; percent-encoding of the same trick is now too.
+
+    Percent-decoding has to happen here, not only in callers that parse URLs:
+    a fully or partly encoded scheme (``%68%74%74%70%73%3a%2f%2fuser:pw@host``,
+    ``h%74tp%73://user:pw@host``) matches no scheme pattern this module knows,
+    so the literal text kept the credential while the URL redactor -- which
+    decodes while inspecting nested values -- dropped it. Both redactors must
+    agree on what a decoded layer hides.
 
     Each decoded layer is inspected in turn and the first one that reveals a
     credential wins, because decoding can expose a different secret at each
@@ -466,13 +473,16 @@ def redact_diagnostic_text(value: str) -> str:
     shown = _redact_literal_diagnostic_text(value)
     decoded = value
     for _ in range(_MAX_DIAGNOSTIC_DECODE_DEPTH):
-        step = html.unescape(decoded)
+        # Percent-decoding first, then character references: each is a layer a
+        # downstream consumer applies in turn before looking a credential up.
+        # Both decoders only shorten the text, so the loop cannot grow it.
+        step = html.unescape(urllib.parse.unquote(decoded))
         if step == decoded:
             break
         decoded = step
-        from_entities = _redact_literal_diagnostic_text(decoded)
-        if from_entities != decoded:
-            return from_entities
+        from_decoded = _redact_literal_diagnostic_text(decoded)
+        if from_decoded != decoded:
+            return from_decoded
     return shown
 
 

@@ -134,13 +134,14 @@ jobs:
           python3 -c '
           import sys
           sys.path.insert(0, "scripts")
+          import sources
           from sources import DEFAULT_SOURCES, load_first_available_raw
           import os
           _, origin, raw = load_first_available_raw(DEFAULT_SOURCES)
           path = os.path.join(os.environ["RUNNER_TEMP"], "upstream.json")
           with open(path, "wb") as handle:
               handle.write(raw)
-          print(f"Fetched {len(raw):,} bytes from {origin}")
+          print(f"Fetched {len(raw):,} bytes from {sources._redact_source(origin)}")
           '
 
       - name: Run the real sync on the CURRENT version
