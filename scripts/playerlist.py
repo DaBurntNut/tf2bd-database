@@ -940,6 +940,15 @@ def strict_json_loads(raw: str | bytes) -> Any:
     duplicate keys silently discard data. These cases could otherwise crash,
     lose information, or consume excessive resources before the tool can name
     the file. Everything else behaves like ``json.loads``.
+
+    Every failure leaves this function as either ``ValueError`` or
+    ``RecursionError``: ``json.loads`` reports every syntax failure, the
+    integer digit limit included, by raising ``ValueError`` (``JSONDecodeError``
+    subclasses it), while pathologically nested input exhausts the stack and is
+    a ``RuntimeError``, not a ``ValueError``. No other exception type escapes,
+    so callers that catch ``except (RecursionError, ValueError)`` have named
+    both -- and naming ``JSONDecodeError`` as well would catch nothing and
+    would falsely suggest ``ValueError`` alone might not do.
     """
     return json.loads(
         raw,
@@ -977,11 +986,8 @@ def load(path: Path) -> tuple[PlayerList, str]:
     try:
         database = strict_json_loads(original)
     except (RecursionError, ValueError) as exc:
-        # ValueError is the whole JSON failure surface: json.JSONDecodeError
-        # subclasses it, and so does Python's integer digit limit. Naming
-        # JSONDecodeError as well would catch nothing extra and would suggest
-        # ValueError could safely be dropped -- it cannot. RecursionError is
-        # a RuntimeError, not a ValueError, so it does need naming.
+        # Both failure classes, exactly as strict_json_loads can raise; its
+        # docstring explains why those two and not JSONDecodeError too.
         raise PlayerListError(f"{display_path(path)} is not valid JSON: {exc}") from exc
     if not isinstance(database, dict):
         raise PlayerListError(not_a_json_object_message(display_path(path)))
