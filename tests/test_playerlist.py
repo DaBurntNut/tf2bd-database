@@ -934,7 +934,7 @@ class ValidateTests(unittest.TestCase):
         )
         self.assertEqual(len(warnings.warnings), MAX_VALIDATION_MESSAGES)
         self.assertEqual(warnings.warnings_omitted, 7)
-        self.assertTrue(warnings)
+        self.assertTrue(warnings.warnings)
 
     def test_non_ascii_steamid_is_a_validation_error_not_a_crash(self):
         result = validate({"players": [{"steamid": "²", "attributes": ["cheater"]}]})

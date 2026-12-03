@@ -219,16 +219,47 @@ class WorkflowContractTests(unittest.TestCase):
         """Renaming a publishing step must not quietly exempt it from the gate.
 
         The scan finds steps by name, so a rename would match nothing and the
-        loop below would assert nothing. Count the publishing steps a second
-        way -- anything that writes to the repository -- and require the two
-        counts to agree before trusting the result.
+        gate loop would assert nothing. Find the publishing steps a second
+        way -- by what they do rather than by their name: the
+        create-pull-request action, or a git push of a branch -- and require
+        the two sets to name the same steps before trusting the result.
         """
-        blocks = re.findall(
-            r"- name: (?:Open or update pull request|Push branch|Commit directly)([\s\S]*?)(?=\n\s+- name:|\Z)",
-            self.workflow,
+        steps = [step for step in self.workflow.split("\n      - ") if step.startswith("name: ")]
+
+        def step_name(step: str) -> str:
+            return step.split("\n", 1)[0].removeprefix("name: ").strip()
+
+        by_name = [
+            step
+            for step in steps
+            if re.match(r"name: (?:Open or update pull request|Push branch|Commit directly)", step)
+        ]
+        # Whatever a step is called, opening or updating the pull request
+        # (the shared action) or pushing a branch (the fallback and the
+        # direct commit) publishes. Finding the steps this way catches a
+        # rename that would drop one from the name scan, and any publishing
+        # step added later that nobody remembered to add to it.
+        by_effect = [
+            step
+            for step in steps
+            if "uses: peter-evans/create-pull-request@" in step
+            or re.search(r"^\s*git push\b", step, re.MULTILINE) is not None
+        ]
+        self.assertEqual(
+            {step_name(step) for step in by_name},
+            {step_name(step) for step in by_effect},
+            "a step publishes without being one of the three the gate expects, or a publisher was renamed",
         )
-        self.assertEqual(len(blocks), 3, "expected the pull request, the fallback push and the direct commit")
-        for block in blocks:
+        self.assertEqual(
+            {step_name(step) for step in by_effect},
+            {
+                "Open or update pull request",
+                "Push branch and link a manual pull request",
+                "Commit directly to the default branch",
+            },
+            "expected the pull request, the fallback push and the direct commit",
+        )
+        for block in by_effect:
             self.assertIn("steps.sync.outcome == 'success'", block, "publishing must not run after a failed sync")
             self.assertIn("steps.sync.outputs.changed == 'true'", block)
 
@@ -1415,7 +1446,7 @@ class RepositoryDataTests(unittest.TestCase):
         """A red run must never publish, and must never claim "nothing to do".
 
         GitHub runs a step with an explicit `if:` even when an earlier step
-        failed or was skipped, so each of these four steps has to test the
+        failed or was skipped, so each of these five steps has to test the
         sync step's own outcome -- otherwise a failing lint/test step turns
         the job red while a later publishing or cleanup step still runs.
         """
