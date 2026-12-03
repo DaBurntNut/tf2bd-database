@@ -1119,7 +1119,7 @@ def _github_blob_url(source: str, sha: Any) -> str | None:
     """Git Blob API URL for a GitHub Contents API response, or ``None``.
 
     The Contents API stops returning ``content`` for files over ~1 MB (this
-    list is ~1.9 MB), so the blob endpoint is the only API strategy that
+    list is ~2 MB), so the blob endpoint is the only API strategy that
     still works -- and the only one that does not depend on
     ``raw.githubusercontent.com`` being reachable, which makes it a genuinely
     independent fallback rather than a second link to the same host.
