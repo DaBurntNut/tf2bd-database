@@ -235,6 +235,19 @@ python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m un
 python3 -m coverage report
 ```
 
+Or without coverage, the suite alone:
+
+```
+python3 -X warn_default_encoding -W error::EncodingWarning -m unittest discover -s tests
+```
+
+It expects a normal CPython 3.14 with SSL support, the same one CI runs. In an
+environment without SSL, one test in `tests/test_sources.py` cannot pass
+(it relies on the HTTP layer rejecting a control character before any
+network traffic); it fails there on the unmodified default branch too, and
+passes anywhere with SSL. Lint and formatting are the pinned ruff in the `ci`
+group (`ruff check scripts tests`, `ruff format --check scripts tests`).
+
 Python 3.14 — one version, used by both the checks and the sync job, pinned as
 `PYTHON_VERSION` in the workflow. Nothing here is published as a library, so
 there is no older runtime to support: the scripts only ever run on GitHub
