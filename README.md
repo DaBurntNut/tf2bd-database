@@ -21,11 +21,11 @@ Send a permanent Steam profile link or ID **with video evidence** to
 
 Once a day it compares this database with Vorobey's list and opens a pull
 request. The schedule asks for **05:23 UTC**, but GitHub queues scheduled
-jobs, and how long it queues them depends on the repository rather than on
-the schedule: this fork's last ten runs started between **06:10 and 06:53
-UTC**, about an hour late, while the upstream repository — running the
-identical cron line — started between **12:19 and 16:13 UTC**, a median of
-**8.5 hours** late. Read it as "once a day"; nothing in the bot depends on
+jobs, and how long it queues depends on the repository rather than on the
+schedule: one repository running this exact cron line started its last ten
+runs between **06:10 and 06:53 UTC**, about an hour late, while another,
+running the identical line, started between **12:19 and 16:13 UTC**, a
+median of **8.5 hours** late. Read it as "once a day"; nothing in the bot depends on
 the time of day. Scheduled runs do not change the
 default branch until you merge that pull request. The bot rebuilds its pull
 request branch from the default branch every time it has something to publish,
