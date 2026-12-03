@@ -906,8 +906,9 @@ class RealRepositoryTests(unittest.TestCase):
         self.assertRegex(checker.current_series(workflow), r"^\d+\.\d+$")
 
     #: The pins file belongs to the maintainer: the sync's scripts never read
-    #: it, only this monthly check's script does. test_no_test_reads_a_file_the_bot_does_not
-    #: _need in test_workflow.py bars tests from depending on such a file --
+    #: it, only this monthly check's script does.
+    #: test_no_test_reads_a_file_the_bot_does_not_need in test_workflow.py bars
+    #: tests from depending on such a file --
     #: the checks gate the scheduled run, so anything that can go red over a
     #: maintainer's file is an off-switch for the bot. That rule is enforced by
     #: searching the tests for the file's NAME, and the test below reaches it

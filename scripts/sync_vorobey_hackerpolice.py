@@ -85,7 +85,8 @@ DEFAULT_DATABASE = "playerlist.garou3299.json"
 DEFAULT_SNAPSHOT = "snapshot/playerlist.vorobey-hackerpolice.json"
 
 # Enough detail on a failed run's summary page to act on, without reprinting a
-# broken file. validate() stops collecting at its own cap well before this.
+# broken file. validate() caps how many messages it ever keeps; this caps how
+# many of those the page prints.
 MAX_SUMMARY_DETAILS = 20
 
 # Veto demotion if removals exceed both the minimum count and fraction thresholds.

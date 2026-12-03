@@ -93,8 +93,9 @@ class WorkflowContractTests(unittest.TestCase):
         reaches a shell. The checks gate the scheduled sync, so adding a
         perfectly normal workflow of their own would have stopped the bot.
 
-        That is the rule in test_a_change_to_any_file_the_suite_reads_runs_the
-        _checks, and the glob broke it in a self-reinforcing way: reading
+        That is the rule in
+        ``test_a_change_to_any_file_the_suite_reads_runs_the_checks``,
+        and the glob broke it in a self-reinforcing way: reading
         every workflow made every workflow a file the suite reads, which then
         required every workflow to sit in the sync's paths filter too.
 
