@@ -2665,13 +2665,14 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(report_module.MAX_CHANGE_TABLE_ROWS, 150)
         self.assertEqual(report_module.MAX_REMOVED_TABLE_ROWS, 300)
         self.assertEqual(report_module.MAX_REPORT_BYTES, 60_000)
-        # A removed-ID row costs ~153 bytes, so the initial cap must leave the
-        # rest of the report somewhere to live. 400 rows (~61,200 bytes) exceeds
-        # the whole 60,000-byte budget on its own and would only re-derive the
-        # shrink ladder's 100-row floor, hiding rows while the body is rendered
-        # over and over. Even 350 fits only while the same run carries few
-        # other changes, so it buys a number the bot cannot keep. 300 holds
-        # with room to spare (see the assertion below). Raising this without
+        # A removed-ID row costs 151 bytes, measured by rendering the table at
+        # 10 and 50 rows, so the initial cap must leave the rest of the report
+        # somewhere to live. 400 rows (60,400 bytes) exceeds the whole
+        # 60,000-byte budget on its own and would only re-derive the shrink
+        # ladder's 100-row floor, hiding rows while the body is rendered over
+        # and over. Even 350 fits only while the same run carries few other
+        # changes, so it buys a number the bot cannot keep. 300 holds with
+        # room to spare (see the assertion below). Raising this without
         # re-measuring the row cost makes reports worse.
         self.assertLessEqual(
             report_module.MAX_REMOVED_TABLE_ROWS * 151,
