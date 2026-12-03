@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tests for the sync policy (promote and demote rules)."""
 
 from __future__ import annotations

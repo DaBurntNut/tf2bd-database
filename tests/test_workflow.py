@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tests for the workflows, CI configuration and repository invariants."""
 
 from __future__ import annotations

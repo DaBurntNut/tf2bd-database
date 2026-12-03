@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tests for the monthly Python version check.
 
 This bot's whole job is to decide, unattended, that a new runtime is safe for

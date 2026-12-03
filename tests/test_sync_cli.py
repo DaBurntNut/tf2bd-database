@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tests for the sync command-line interface, end to end."""
 
 from __future__ import annotations
