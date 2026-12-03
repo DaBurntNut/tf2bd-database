@@ -448,7 +448,10 @@ def _read(path: Path) -> str:
     """Read a UTF-8 input file, reporting the path rather than a traceback."""
     try:
         return path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
+        # ValueError as well: an undecodable file is a UnicodeDecodeError, and it
+        # is an input failure naming a path, not a bug -- it gets the same
+        # one-line message and exit code as any other unreadable input.
         raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
 
 

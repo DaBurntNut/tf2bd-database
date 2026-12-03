@@ -721,6 +721,15 @@ class FailureToWriteTests(_support.TempDirTestCase):
             checker.run(self.args(pins=self.root / "absent.toml"), self.fetch)
         self.assertIn("absent.toml", str(caught.exception))
 
+    def test_an_undecodable_input_names_the_file_instead_of_a_traceback(self):
+        # A file that is not UTF-8 is an input failure, not a bug: it gets the
+        # same one-line message as any other unreadable input, never a
+        # UnicodeDecodeError traceback.
+        self.workflow.write_bytes(b"\xff\xfe\xfa not utf-8")
+        with self.assertRaises(SyncError) as caught:
+            checker.run(self.args(), self.fetch)
+        self.assertIn("w.yml", str(caught.exception))
+
     def test_a_workflow_that_cannot_be_written_is_an_error(self):
         with (
             mock.patch.object(checker.sync, "_atomic_write_bytes", side_effect=OSError(28, "No space left on device")),
