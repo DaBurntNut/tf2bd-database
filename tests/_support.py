@@ -147,7 +147,7 @@ class _FakeResponse:
         return self._body if size is None or size < 0 else self._body[:size]
 
 
-def run_sync_and_read_outputs(*, database, snapshot, source, dry_run=False) -> dict[str, str]:
+def run_sync_and_read_outputs(*, database, snapshot, source, dry_run=False, demote=False) -> dict[str, str]:
     """Run the real CLI over temporary files and return its step outputs."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -168,6 +168,8 @@ def run_sync_and_read_outputs(*, database, snapshot, source, dry_run=False) -> d
         ]
         if dry_run:
             argv.append("--dry-run")
+        if demote:
+            argv.append("--demote")
         with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), contextlib.redirect_stdout(io.StringIO()):
             code = main(argv)
         if code != 0:

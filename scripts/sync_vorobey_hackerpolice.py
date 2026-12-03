@@ -770,12 +770,17 @@ def run(args: argparse.Namespace) -> int:
         snapshot_changed=snapshot_changed,
         snapshot_added=added_count,
         snapshot_removed=removed_count,
-        # A blocked demotion is a refusal, not a failure: the run is correct
-        # and exits 0. But on a day with no promotions it also produces no
-        # changes, and the workflow would then announce "nothing to do" --
-        # which is the one thing that did not happen. Publish the state so the
-        # run can say what it actually did.
-        demotion_blocked=bool(demotion_note and demotion_note.startswith("skipped")),
+        # Publish only a mass-demotion veto as "blocked": the workflow prints
+        # its warning box off this flag, and that box says bulk removals are
+        # missing. The veto is the only branch that clears the removals it
+        # refused to apply, so "candidates found but nothing returned" is an
+        # exact test -- the first-run "no snapshot yet" note also begins with
+        # "skipped" but means something else entirely. The flag is a refusal,
+        # not a failure: the run is correct and exits 0. But on a day with no
+        # promotions it also produces no changes, and the workflow would then
+        # announce "nothing to do" -- which is the one thing that did not
+        # happen. Publish the state so the run can say what it actually did.
+        demotion_blocked=(bool(args.demote) and previous_index is not None and bool(removed_upstream) and not removed),
     )
 
     # Print before the report file is written. Showing the summary cannot fail in a way

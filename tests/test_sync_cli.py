@@ -912,8 +912,10 @@ class StepOutputTests(unittest.TestCase):
     both left the suite green.
     """
 
-    def run_sync(self, *, database, snapshot, source, dry_run=False):
-        outputs = run_sync_and_read_outputs(database=database, snapshot=snapshot, source=source, dry_run=dry_run)
+    def run_sync(self, *, database, snapshot, source, dry_run=False, demote=False):
+        outputs = run_sync_and_read_outputs(
+            database=database, snapshot=snapshot, source=source, dry_run=dry_run, demote=demote
+        )
         self.assertIsNotNone(outputs)
         return outputs
 
@@ -945,6 +947,67 @@ class StepOutputTests(unittest.TestCase):
         upstream = dumps({"players": [player("[U:1:1]", ["cheater"])]})
         values = self.run_sync(database=database, snapshot=upstream, source=upstream)
         self.assertEqual(values["changed"], "false")
+
+    def test_a_mass_demotion_veto_is_the_only_state_that_reports_blocked(self):
+        """The warning box in the workflow is keyed off this flag.
+
+        The flag used to be computed by sniffing the demotion note's wording
+        (``startswith("skipped")``), which also matched a first run with no
+        snapshot yet -- a run where nothing was missing in bulk. Only the veto
+        clears the removals it refused to apply, so that is the only case the
+        flag may report.
+        """
+        removals = [hackerpolice_entry(f"[U:1:{n}]") for n in range(400, 461)]
+        upstream = dumps({"players": [hackerpolice_entry("[U:1:1]")]})
+        values = self.run_sync(
+            database=dumps({"players": [player("[U:1:400]", ["cheater"])]}),
+            snapshot=dumps({"players": removals}),
+            source=upstream,
+            demote=True,
+        )
+        self.assertEqual(values["demotion_blocked"], "true")
+        self.assertEqual(values["changed"], "false")
+
+    def test_a_first_run_with_no_snapshot_does_not_report_blocked(self):
+        """No baseline yet is not a bulk disappearance."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database = root / "db.json"
+            database.write_text(dumps({"players": [player("[U:1:1]", ["cheater"])]}), encoding="utf-8")
+            source = root / "up.json"
+            source.write_text(dumps({"players": [hackerpolice_entry("[U:1:1]")]}), encoding="utf-8")
+            output = root / "github-output"
+            argv = [
+                "--database",
+                str(database),
+                "--snapshot",
+                str(root / "missing-snapshot.json"),  # never created
+                "--source",
+                str(source),
+                "--report",
+                str(root / "r.md"),
+                "-q",
+                "--demote",
+            ]
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(main(argv), 0)
+            values = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+            self.assertEqual(values["demotion_blocked"], "false")
+
+    def test_an_ordinary_removal_does_not_report_blocked(self):
+        """Removals applied under the veto thresholds: the flag stays down."""
+        values = self.run_sync(
+            database=dumps({"players": [player("[U:1:1]", ["cheater"])]}),
+            snapshot=dumps({"players": [hackerpolice_entry("[U:1:1]"), hackerpolice_entry("[U:1:2]")]}),
+            source=dumps({"players": [hackerpolice_entry("[U:1:1]")]}),
+            demote=True,
+        )
+        self.assertEqual(values["demotion_blocked"], "false")
+        self.assertEqual(values["changed"], "true")
 
 
 class FailureSummaryTests(unittest.TestCase):
