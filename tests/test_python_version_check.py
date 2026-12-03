@@ -722,7 +722,7 @@ class FailureToWriteTests(_support.TempDirTestCase):
 
     def test_a_workflow_that_cannot_be_written_is_an_error(self):
         with (
-            mock.patch.object(Path, "write_text", side_effect=OSError(28, "No space left on device")),
+            mock.patch.object(checker.sync, "_atomic_write_bytes", side_effect=OSError(28, "No space left on device")),
             self.assertRaises(SyncError) as caught,
         ):
             checker.run(self.args(write=True), self.fetch)

@@ -471,15 +471,20 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
     if args.write and decision.target is not None:
         updated = rewrite_version(workflow_text, decision.target)
         try:
-            args.workflow.write_text(updated, encoding="utf-8")
-        except OSError as exc:
+            # Atomic rename, the same way the sync writes the workflow's other
+            # files: a crash must not leave the repo's runtime pin truncated.
+            sync._atomic_write_bytes(args.workflow, updated.encode("utf-8"))
+        except (OSError, ValueError) as exc:
+            # ValueError also covers paths the OS cannot encode.
             raise SyncError(write_error_message(display_path(args.workflow), error_reason(exc))) from exc
         LOGGER.info("Pinned %s in %s.", decision.target, display_path(args.workflow))
 
     if args.report:
         try:
-            args.report.write_text(report, encoding="utf-8")
-        except OSError as exc:
+            # Atomic, like the sync's report: a half-written summary must not
+            # become the body of the pull request this workflow opens.
+            sync._atomic_write_bytes(args.report, report.encode("utf-8"))
+        except (OSError, ValueError) as exc:
             raise SyncError(write_error_message(display_path(args.report), error_reason(exc))) from exc
     # The summary has already been written to --report, which is what the
     # workflow publishes; a stdout that cannot take it is not worth the run.
@@ -511,6 +516,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Entry point: parse arguments, run the check, map failures to exit codes."""
     # Before the parser is built: see sync._force_plain_output.
     sync._force_plain_output()
+    # The report and any diff of two sync reports can carry non-ASCII names.
+    sync._force_utf8_streams()
     args = build_parser().parse_args(argv)
     logging.basicConfig(
         stream=sys.stderr, level=logging.ERROR if args.quiet else logging.INFO, format="%(message)s", force=True
