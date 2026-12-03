@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync a TF2BD playerlist against the Vorobey hackerpolice cheater list.
+"""Sync a TF2BD playerlist against the Vorobey hackerpolice list.
 
 Promotes matching entries (suspicious/racist -> cheater) and, with
 ``--demote``, removes cheater from entries that DISAPPEARED upstream.
