@@ -290,11 +290,9 @@ def load_database(path: Path) -> tuple[PlayerList, str]:
     try:
         database, original = load(path)
     except PlayerListError as exc:
-        # ``load()`` clipped the raw path before this boundary could redact it. Swap
-        # that preview for the redacted one, then flatten the finished message once.
-        quoted = playerlist.display_raw(path)
-        message = str(exc).replace(quoted, display_path(path))
-        raise SyncError(_one_line_message(message)) from exc
+        # load() redacts the path it shows and the parse failure it quotes;
+        # this flattens the finished message into one safe line.
+        raise SyncError(_one_line_message(str(exc))) from exc
 
     result = validate(database)
     _log_validation(result, f"{display_path(path)} is not a usable playerlist")

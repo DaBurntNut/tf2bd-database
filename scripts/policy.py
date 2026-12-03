@@ -408,8 +408,7 @@ def sync(
     changes.extend(promote(database, index))
 
     if enable_demote:
-        still_listed = index.by_steamid
-        changes.extend(demote(database, [steamid for steamid in removed_ids if steamid not in still_listed]))
+        changes.extend(demote(database, [steamid for steamid in removed_ids if steamid not in index.by_steamid]))
 
     players = database.get("players")
     if isinstance(players, list):
