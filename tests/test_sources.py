@@ -437,6 +437,21 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(sources.redact_url(one_longer), "[URL omitted: too long to inspect safely]")
         self.assertFalse(sources._allowed_download_url("https://ok.invalid/list.json", one_longer))
 
+    def test_a_query_the_parser_refuses_fails_closed_instead_of_raising(self):
+        """``parse_qsl`` past its field limit must omit the query, not raise.
+
+        ``max_num_fields`` bounds this parser's work, and today the
+        4,096-character URL cap makes the limit unreachable, so the branch
+        cannot be exercised through ``redact_url`` honestly. The guarantee
+        being pinned is the future-proofing one: if the limit is ever
+        reached, the query is dropped whole rather than the ValueError
+        escaping redaction as a traceback.
+        """
+        with mock.patch("sources._query_pairs", side_effect=ValueError("Max number of fields exceeded")):
+            shown = sources.redact_url("https://ok.invalid/list?token=BOUNDARY_SECRET&a=1")
+        self.assertIn("[query omitted: too many parameters to inspect safely]", shown)
+        self.assertNotIn("BOUNDARY_SECRET", shown)
+
     def test_malformed_http_components_with_ambiguous_encoded_delimiters_fail_closed(self):
         self.assertEqual(sources.redact_url("https:/example.invalid/a%20b"), "https:/example.invalid/a%20b")
         self.assertEqual(sources.redact_url("https://host%20name.invalid/path"), "https://host%20name.invalid/path")

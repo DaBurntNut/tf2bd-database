@@ -403,10 +403,15 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
 _SECRET_QUERY_PARAM = re.compile(CREDENTIAL_NAME_MARKERS, re.IGNORECASE)
 _SAFE_QUERY_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 
-# Two more published verdicts, each reached from several places in this file
-# and written out once for the same reason as NESTED_URL_TOO_DEEP above.
+# Three more published verdicts, each written out once for the same reason as
+# NESTED_URL_TOO_DEEP above.
 _MALFORMED_URL = "[malformed URL omitted]"
 _URL_TOO_DEEPLY_ENCODED = "[URL omitted: too deeply encoded to inspect safely]"
+# ``parse_qsl`` raises ValueError past its field limit. Failing closed here
+# keeps a hostile query from escaping redaction as a traceback; today the
+# 4,096-character URL cap makes that unreachable, so this is a guarantee for
+# the future rather than a branch anyone can hit.
+_QUERY_TOO_MANY_FIELDS = "[query omitted: too many parameters to inspect safely]"
 
 
 def _normalized_query_name(name: str) -> str | None:
@@ -669,7 +674,12 @@ def _redacted_query(query: str, depth: int) -> str:
     """Redact secret-looking parameters and nested URLs in a query string."""
     if not query:
         return query
-    safe_items, changed = _sanitized_pairs(_query_pairs(query), depth)
+    try:
+        safe_items, changed = _sanitized_pairs(_query_pairs(query), depth)
+    except ValueError:
+        # Too many fields for the parser to inspect: omit the query rather
+        # than let a ValueError escape redaction as a traceback.
+        return _QUERY_TOO_MANY_FIELDS
     return urllib.parse.urlencode(safe_items) if changed else query
 
 
