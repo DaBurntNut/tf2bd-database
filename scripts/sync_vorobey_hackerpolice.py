@@ -153,7 +153,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--allow-mass-demotion",
         action="store_true",
-        help="override the mass-demotion veto (an incomplete-source safety check still blocks demotions)",
+        help="override the mass-demotion veto (unusable rows upstream are reported, they never block demotion)",
     )
     verbosity = parser.add_mutually_exclusive_group()
     verbosity.add_argument("-q", "--quiet", action="store_true", help="only print the Markdown summary")
