@@ -394,7 +394,7 @@ class StrictJsonTests(unittest.TestCase):
         self.assertEqual(strict_json_loads(b'{"players": []}'), {"players": []})
 
     def test_serializing_a_non_finite_number_is_refused(self):
-        """Belt and braces: even a future code path cannot write NaN to disk."""
+        """Defense in depth: even a future code path cannot write NaN to disk."""
         with self.assertRaises(ValueError):
             dumps({"players": [{"time": float("nan")}]})
 
@@ -570,8 +570,8 @@ class DisplayPathTests(unittest.TestCase):
 
         Three call sites each divided by ``1024 * 1024`` by hand, and every
         test only looked for the words "safety limit". Break the arithmetic
-        and all three say "67108864 MiB" -- a number that reads as 64
-        terabytes -- while the suite stays green.
+        and all three say "67108864 MiB" -- 64 TiB mislabeled as mebibytes --
+        while the suite stays green.
         """
         message = playerlist_module.size_limit_message("thing", 64 * 1048576)
         self.assertEqual(message, "thing is larger than the 64 MiB safety limit")

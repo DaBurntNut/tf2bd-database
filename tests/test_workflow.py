@@ -86,8 +86,8 @@ class WorkflowContractTests(unittest.TestCase):
 
         Deliberately NOT a glob of the directory. A glob applied this suite's
         security rules to every workflow in the repository, including any the
-        maintainer adds for their own purposes -- and an ordinary one fails
-        six of them at once: actions/checkout@v4 is not a SHA, permissions are
+        maintainer adds for their own purposes -- and an ordinary one trips
+        them at once: actions/checkout@v4 is not a SHA, permissions are
         not {}, a continue-on-error step has no handler, a commit message
         reaches a shell. The checks gate the scheduled sync, so adding a
         perfectly normal workflow of their own would have stopped the bot.

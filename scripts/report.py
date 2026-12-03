@@ -366,7 +366,7 @@ _YOUTUBE_HOSTS = frozenset(
 # ``/shorts/<id>``, ``/embed/<id>``, ``/live/<id>`` and the legacy ``/v/<id>``.
 _YOUTUBE_ID_PATH = re.compile(r"^/(?:shorts|embed|live|v)/(?P<id>[A-Za-z0-9_-]+)$", re.ASCII)
 # The already-short host. Its query is filtered like any other, so a share tag
-# cannot survive just because the citation happened to use the short spelling.
+# cannot survive just because the proof link happened to use the short spelling.
 _YOUTUBE_SHORT = re.compile(r"^https?://youtu\.be/(?P<id>[A-Za-z0-9_-]+)(?:\?(?P<query>[^#]*))?(?:#.*)?$", re.ASCII)
 _VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]+$", re.ASCII)
 # The exact shape normalize_steamid emits; anything else is untrusted text.

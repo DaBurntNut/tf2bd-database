@@ -308,7 +308,7 @@ jobs:
       - name: Push the branch and link a manual pull request
         if: steps.check.outputs.upgrade == 'true' && !inputs.dry_run && steps.pr.outcome == 'failure'
         # Mirrors the sync workflow's fallback, including the parts that look
-        # like belt and braces: -B rather than -b because the action may have
+        # redundant: -B rather than -b because the action may have
         # created the branch before it failed, and an explicitly fetched lease
         # because a bare --force-with-lease has nothing to compare against when
         # the ref was never fetched -- which makes it a plain force push.

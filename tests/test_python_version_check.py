@@ -509,8 +509,9 @@ class ComparisonTests(unittest.TestCase):
         identical line lists and an empty diff -- which the caller read as
         agreement. The verdict now comes from the masked strings themselves.
 
-        U+2028 is not hypothetical here: this repository's own corpus uses it
-        in player names, and names are rendered into the report.
+        U+2028 is not hypothetical here: names in the database are chosen by
+        players and reach the report, so a line separator inside one is a
+        character this must handle.
         """
         cases = {
             "no trailing newline": self.REPORT.rstrip("\n"),

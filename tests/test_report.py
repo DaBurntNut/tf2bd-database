@@ -295,7 +295,7 @@ class ReportTests(unittest.TestCase):
             "\u00ad",  # Soft hyphen.
             "\u061c",  # Arabic letter mark.
             "\u180e",  # Mongolian vowel separator.
-            "\u206a",  # Deprecated invisible format control.
+            "\u206a",  # Invisible separator (deprecated).
             "\u070f",  # Syriac abbreviation mark.
             "\U000e0041",  # Unicode tag character.
             "\ufff9",  # Interlinear annotation anchor.
