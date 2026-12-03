@@ -49,6 +49,7 @@ import sync_vorobey_hackerpolice as sync
 from playerlist import (
     display_path,
     error_reason,
+    no_surrogates,
     read_error_message,
     strict_json_loads,
     write_error_message,
@@ -241,7 +242,11 @@ def _decode_json(raw: bytes, url: str) -> object:
         # traceback. It is not a ValueError, so it needs naming here.
         # UnicodeDecodeError is one, so it does not: .decode() and every error
         # strict_json_loads raises both land in ValueError.
-        raise SyncError(f"{sources.redact_url(url)} did not return readable JSON: {exc}") from exc
+        # The reason text quotes the remote body, so it goes through the same
+        # one-line redaction as sources._parse_document instead of reaching a
+        # public log raw.
+        detail = sources._one_line(no_surrogates(sources.redact_urls_in_text(str(exc))))
+        raise SyncError(f"{sources.redact_url(url)} did not return readable JSON: {detail}") from exc
 
 
 def _default_fetch(url: str) -> bytes:
