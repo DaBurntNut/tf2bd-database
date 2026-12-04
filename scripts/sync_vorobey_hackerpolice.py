@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sync a TF2BD playerlist against the Vorobey hackerpolice cheater list.
+"""Sync a TF2BD playerlist against the Vorobey hackerpolice list.
 
 Promotes matching entries (suspicious/racist -> cheater) and, with
 ``--demote``, removes cheater from entries that DISAPPEARED upstream.
@@ -15,9 +15,9 @@ database. Pull-request mode proposes both together; manual direct-commit mode
 publishes both together on the default branch.
 
 The snapshot is deliberately NOT advanced when the removals it found could
-not be applied -- demotion disabled (``--demote`` missing), vetoed by the
-mass-demotion guard, or ambiguous because the current list has unusable rows --
-because advancing it would forget those removals.
+not be applied -- demotion disabled (``--demote`` missing) or vetoed by the
+mass-demotion guard -- because advancing it would forget those removals.
+Unusable rows upstream are reported in the pull request, never used to veto.
 
 The report (pull request body / job summary) lists every SteamID that
 disappeared from the upstream list since the previous snapshot, as a
@@ -85,7 +85,8 @@ DEFAULT_DATABASE = "playerlist.garou3299.json"
 DEFAULT_SNAPSHOT = "snapshot/playerlist.vorobey-hackerpolice.json"
 
 # Enough detail on a failed run's summary page to act on, without reprinting a
-# broken file. validate() stops collecting at its own cap well before this.
+# broken file. validate() caps how many messages it ever keeps; this caps how
+# many of those the page prints.
 MAX_SUMMARY_DETAILS = 20
 
 # Veto demotion if removals exceed both the minimum count and fraction thresholds.
@@ -153,7 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--allow-mass-demotion",
         action="store_true",
-        help="override the mass-demotion veto (an incomplete-source safety check still blocks demotions)",
+        help="override the mass-demotion veto (unusable rows upstream are reported, they never block demotion)",
     )
     verbosity = parser.add_mutually_exclusive_group()
     verbosity.add_argument("-q", "--quiet", action="store_true", help="only print the Markdown summary")
@@ -227,7 +228,7 @@ def _write_github_outputs(**outputs: str | int | bool) -> None:
         with _open_github_output(path) as handle:
             handle.write("\n".join(lines) + "\n")
     except (OSError, ValueError) as exc:
-        # Report the output path without exposing an oversized raw path.
+        # Raise with the path redacted and bounded, not the raw value.
         raise SyncError(
             write_error_message(f"the GitHub step outputs at {display_path(path)}", error_reason(exc))
         ) from exc
@@ -245,7 +246,7 @@ def _check_github_output() -> None:
     if not path:
         return
     try:
-        # Probe append access before the run writes any outputs.
+        # Check the output file is appendable before anything writes it.
         with _open_github_output(path):
             pass
     except (OSError, ValueError) as exc:
@@ -289,11 +290,9 @@ def load_database(path: Path) -> tuple[PlayerList, str]:
     try:
         database, original = load(path)
     except PlayerListError as exc:
-        # ``load()`` clipped the raw path before this boundary could redact it. Swap
-        # that preview for the redacted one, then flatten the finished message once.
-        quoted = playerlist.display_raw(path)
-        message = str(exc).replace(quoted, display_path(path))
-        raise SyncError(_one_line_message(message)) from exc
+        # load() redacts the path it shows and the parse failure it quotes;
+        # this flattens the finished message into one safe line.
+        raise SyncError(_one_line_message(str(exc))) from exc
 
     result = validate(database)
     _log_validation(result, f"{display_path(path)} is not a usable playerlist")
@@ -652,7 +651,7 @@ def _plan_demotion(
                     # Name the control a maintainer can actually reach. This line
                     # is read on a run page by someone who has never typed a
                     # command, and "--allow-mass-demotion" is a dead end there:
-                    # the workflow offers the same thing as a tickbox, so say so
+                    # the workflow offers the same thing as a checkbox, so say so
                     # and keep the flag for anyone running it by hand.
                     '(to demote anyway: start this workflow again with "Allow mass demotion" '
                     "ticked, or pass --allow-mass-demotion by hand)"
@@ -663,7 +662,7 @@ def _plan_demotion(
                 # Name the version the baseline is stuck at, right beside
                 # "not refreshed", which is where a reader asks "since when?".
                 # Dropped entirely when upstream does not stamp its file: a
-                # sentence that silently loses five words beats one that
+                # sentence that silently loses a few words beats one that
                 # prints a guess, and the stamp is their claim, not ours.
                 frozen_at = f" (still Vorobey's {previous_index.stamp} version)" if previous_index.stamp else ""
                 snapshot_note = (
@@ -771,12 +770,17 @@ def run(args: argparse.Namespace) -> int:
         snapshot_changed=snapshot_changed,
         snapshot_added=added_count,
         snapshot_removed=removed_count,
-        # A blocked demotion is a refusal, not a failure: the run is correct
-        # and exits 0. But on a day with no promotions it also produces no
-        # changes, and the workflow would then announce "nothing to do" --
-        # which is the one thing that did not happen. Publish the state so the
-        # run can say what it actually did.
-        demotion_blocked=bool(demotion_note and demotion_note.startswith("skipped")),
+        # Publish only a mass-demotion veto as "blocked": the workflow prints
+        # its warning box off this flag, and that box says bulk removals are
+        # missing. The veto is the only branch that clears the removals it
+        # refused to apply, so "candidates found but nothing returned" is an
+        # exact test -- the first-run "no snapshot yet" note also begins with
+        # "skipped" but means something else entirely. The flag is a refusal,
+        # not a failure: the run is correct and exits 0. But on a day with no
+        # promotions it also produces no changes, and the workflow would then
+        # announce "nothing to do" -- which is the one thing that did not
+        # happen. Publish the state so the run can say what it actually did.
+        demotion_blocked=(bool(args.demote) and previous_index is not None and bool(removed_upstream) and not removed),
     )
 
     # Print before the report file is written. Showing the summary cannot fail in a way

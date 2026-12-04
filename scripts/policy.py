@@ -32,10 +32,10 @@ snapshot, gone from the current one). A SteamID that was never on the
 hackerpolice list is never demoted: most ``cheater`` entries in this
 database were added manually and must survive every sync.
 
-No proof text is ever authored by this module. The evidence links the
-hackerpolice list records are carried in the ``Change`` records and published
-in the pull request only, so a promotion can never add a proof line to an
-entry. Demotion is the one place the field is touched at all, and only ever to
+No proof text is ever authored by this module. Evidence links recorded for an
+entry by the hackerpolice list are carried in the ``Change`` records and
+published in the pull request only, so a promotion can never add a proof line
+to an entry. Demotion is the one place the field is touched at all, and only ever to
 REMOVE lines: it keeps the trusted ``[auto] ... Racist`` records that justify
 the surviving ``racist`` tag, and deletes the key outright when none survive.
 """
@@ -113,8 +113,9 @@ def is_racist_proof(proof: str) -> bool:
     deletes, so the loss is visible in the pull request rather than silent.
 
     Embedded line breaks are rejected so a second proof cannot be appended
-    under a legitimate first line. Nothing at all after the prefix fails too:
-    the prefix ends in a space, and a line with no reason carries no record.
+    under a legitimate first line. The match is on the prefix alone: a line
+    that is exactly the prefix qualifies, while one ending at ``reason:`` --
+    short of the prefix's trailing space -- does not.
 
     Anything else -- a video link, "Silent Aim & ESP", a hand-written "Racist
     behavior..." note, an auto line for a different attribute -- is NOT a
@@ -135,11 +136,15 @@ def _discarded_proofs(before: Any, kept: list[str]) -> tuple[str, ...]:
     """
     if not isinstance(before, list):
         return (_shown_proof(before),)
-    remaining = list(kept)
+    # Walk both lists with an index instead of popping from the front of the
+    # kept list: pop(0) is O(n) per proof line, which made this O(n^2) on an entry
+    # carrying thousands of them. Kept lines are consumed in order.
+    kept_lines = list(kept)
+    kept_at = 0
     discarded: list[str] = []
     for line in before:
-        if remaining and isinstance(line, str) and line == remaining[0]:
-            remaining.pop(0)
+        if kept_at < len(kept_lines) and isinstance(line, str) and line == kept_lines[kept_at]:
+            kept_at += 1
             continue
         discarded.append(_shown_proof(line))
     return tuple(discarded)
@@ -403,8 +408,7 @@ def sync(
     changes.extend(promote(database, index))
 
     if enable_demote:
-        still_listed = index.by_steamid
-        changes.extend(demote(database, [steamid for steamid in removed_ids if steamid not in still_listed]))
+        changes.extend(demote(database, [steamid for steamid in removed_ids if steamid not in index.by_steamid]))
 
     players = database.get("players")
     if isinstance(players, list):

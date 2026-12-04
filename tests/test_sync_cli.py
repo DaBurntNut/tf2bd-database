@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Tests for the Vorobey hackerpolice sync tool."""
+"""Tests for the sync command-line interface, end to end."""
 
 from __future__ import annotations
 
@@ -769,7 +768,7 @@ class WriteOrderTests(unittest.TestCase):
             self.assertEqual([p.name for p in root.iterdir() if ".tmp" in p.name], [])
 
 
-class UnusableStdoutTests(unittest.TestCase):
+class UnusableStdoutTests(TempDirTestCase):
     """A stdout that cannot accept the summary must not cost the run its writes.
 
     The summary is also the ``--report`` file, i.e. the pull request body. If a dead
@@ -778,9 +777,7 @@ class UnusableStdoutTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self._tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self._tmp.cleanup)
-        self.root = Path(self._tmp.name)
+        super().setUp()
         # Two entries: one promotable, so the run genuinely has something to write.
         (self.root / "up.json").write_text(dumps({"players": [player("[U:1:1]", ["cheater"])]}), encoding="utf-8")
         (self.root / "db.json").write_text(dumps({"players": [player("[U:1:1]", ["suspicious"])]}), encoding="utf-8")
@@ -915,8 +912,10 @@ class StepOutputTests(unittest.TestCase):
     both left the suite green.
     """
 
-    def run_sync(self, *, database, snapshot, source, dry_run=False):
-        outputs = run_sync_and_read_outputs(database=database, snapshot=snapshot, source=source, dry_run=dry_run)
+    def run_sync(self, *, database, snapshot, source, dry_run=False, demote=False):
+        outputs = run_sync_and_read_outputs(
+            database=database, snapshot=snapshot, source=source, dry_run=dry_run, demote=demote
+        )
         self.assertIsNotNone(outputs)
         return outputs
 
@@ -948,6 +947,67 @@ class StepOutputTests(unittest.TestCase):
         upstream = dumps({"players": [player("[U:1:1]", ["cheater"])]})
         values = self.run_sync(database=database, snapshot=upstream, source=upstream)
         self.assertEqual(values["changed"], "false")
+
+    def test_a_mass_demotion_veto_is_the_only_state_that_reports_blocked(self):
+        """The warning box in the workflow is keyed off this flag.
+
+        The flag used to be computed by sniffing the demotion note's wording
+        (``startswith("skipped")``), which also matched a first run with no
+        snapshot yet -- a run where nothing was missing in bulk. Only the veto
+        clears the removals it refused to apply, so that is the only case the
+        flag may report.
+        """
+        removals = [hackerpolice_entry(f"[U:1:{n}]") for n in range(400, 461)]
+        upstream = dumps({"players": [hackerpolice_entry("[U:1:1]")]})
+        values = self.run_sync(
+            database=dumps({"players": [player("[U:1:400]", ["cheater"])]}),
+            snapshot=dumps({"players": removals}),
+            source=upstream,
+            demote=True,
+        )
+        self.assertEqual(values["demotion_blocked"], "true")
+        self.assertEqual(values["changed"], "false")
+
+    def test_a_first_run_with_no_snapshot_does_not_report_blocked(self):
+        """No baseline yet is not a bulk disappearance."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database = root / "db.json"
+            database.write_text(dumps({"players": [player("[U:1:1]", ["cheater"])]}), encoding="utf-8")
+            source = root / "up.json"
+            source.write_text(dumps({"players": [hackerpolice_entry("[U:1:1]")]}), encoding="utf-8")
+            output = root / "github-output"
+            argv = [
+                "--database",
+                str(database),
+                "--snapshot",
+                str(root / "missing-snapshot.json"),  # never created
+                "--source",
+                str(source),
+                "--report",
+                str(root / "r.md"),
+                "-q",
+                "--demote",
+            ]
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                self.assertEqual(main(argv), 0)
+            values = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())
+            self.assertEqual(values["demotion_blocked"], "false")
+
+    def test_an_ordinary_removal_does_not_report_blocked(self):
+        """Removals applied under the veto thresholds: the flag stays down."""
+        values = self.run_sync(
+            database=dumps({"players": [player("[U:1:1]", ["cheater"])]}),
+            snapshot=dumps({"players": [hackerpolice_entry("[U:1:1]"), hackerpolice_entry("[U:1:2]")]}),
+            source=dumps({"players": [hackerpolice_entry("[U:1:1]")]}),
+            demote=True,
+        )
+        self.assertEqual(values["demotion_blocked"], "false")
+        self.assertEqual(values["changed"], "true")
 
 
 class FailureSummaryTests(unittest.TestCase):
@@ -1259,10 +1319,10 @@ class CliTests(TempDirTestCase):
         temporary file into place, so a rewrite always lands on a new inode
         and a new mtime -- that is what makes "did not touch it" checkable.
 
-        It matters beyond tidiness. Nothing here is the common case: the list
-        changes on perhaps one run in three, and the other two should leave
-        the worktree alone rather than churn two files, one of them a
-        megabyte of snapshot, on every scheduled run.
+        It matters beyond tidiness: the list changes on perhaps one run in
+        three, so the other two should leave the worktree alone rather than
+        churn two files, one of them a two-megabyte snapshot, on every
+        scheduled run.
         """
         snapshot = self.root / "snapshot.json"
         first, _, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
@@ -2668,13 +2728,15 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(report_module.MAX_CHANGE_TABLE_ROWS, 150)
         self.assertEqual(report_module.MAX_REMOVED_TABLE_ROWS, 300)
         self.assertEqual(report_module.MAX_REPORT_BYTES, 60_000)
-        # A removed-ID row costs ~151 bytes, so the table alone must leave the
-        # rest of the report somewhere to live. 400 rows (61,201 bytes) overflow
-        # the budget outright and drop the shrink ladder to the (1, 50) rung --
-        # a nominal cap of 400 would print FEWER names than a cap of 100. Even
-        # 350 fits only while the same run carries under ~34 other changes, so
-        # it buys a number the bot cannot keep. 300 holds with room to spare.
-        # Raising this without re-measuring the row cost makes reports worse.
+        # A removed-ID row costs 151 bytes, measured by rendering the table at
+        # 10 and 50 rows, so the initial cap must leave the rest of the report
+        # somewhere to live. 400 rows (60,400 bytes) exceeds the whole
+        # 60,000-byte budget on its own and would only re-derive the shrink
+        # ladder's 100-row floor, hiding rows while the body is rendered over
+        # and over. Even 350 fits only while the same run carries few other
+        # changes, so it buys a number the bot cannot keep. 300 holds with
+        # room to spare (see the assertion below). Raising this without
+        # re-measuring the row cost makes reports worse.
         self.assertLessEqual(
             report_module.MAX_REMOVED_TABLE_ROWS * 151,
             report_module.MAX_REPORT_BYTES * 4 // 5,
@@ -2768,10 +2830,11 @@ class DocumentedLimitsTests(unittest.TestCase):
     def test_the_records_passed_between_stages_cannot_be_edited_in_place(self):
         """Each stage hands the next a fact, not a mutable buffer.
 
-        A change record is built by the policy, read by the report and named in
-        the pull request; a source record is built once and reused per attempt.
-        Freezing them is what stops a later stage from quietly rewriting what an
-        earlier one decided, so the suite should notice if it is ever unfrozen.
+        A change record is built by the policy and read by the report and the
+        pull request; a RunInfo is built once per run and reused for every
+        render. Freezing them is what stops a later stage from quietly
+        rewriting what an earlier one decided, so the suite should notice if
+        it is ever unfrozen.
         """
         change = policy_module.Change("[U:1:1]", "n", ("suspicious",), ("cheater",))
         with self.assertRaises(dataclasses.FrozenInstanceError):

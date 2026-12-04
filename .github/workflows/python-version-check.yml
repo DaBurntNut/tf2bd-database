@@ -134,13 +134,14 @@ jobs:
           python3 -c '
           import sys
           sys.path.insert(0, "scripts")
+          import sources
           from sources import DEFAULT_SOURCES, load_first_available_raw
           import os
           _, origin, raw = load_first_available_raw(DEFAULT_SOURCES)
           path = os.path.join(os.environ["RUNNER_TEMP"], "upstream.json")
           with open(path, "wb") as handle:
               handle.write(raw)
-          print(f"Fetched {len(raw):,} bytes from {origin}")
+          print(f"Fetched {len(raw):,} bytes from {sources._redact_source(origin)}")
           '
 
       - name: Run the real sync on the CURRENT version
@@ -196,7 +197,7 @@ jobs:
         # Recorded, not fatal. Failing evidence belongs in the pull request
         # where somebody reads it, not only in a run log nobody opens; the run
         # is still failed at the end. Standard library only, so no tooling has
-        # to be installed first. ruff, mypy, bandit and vulture are left out on
+        # to be installed first. ruff, mypy, bandit, coverage and vulture are left out on
         # purpose: the pull request edits the sync workflow, which is one of its
         # own pull_request paths, so the normal checks job re-runs all of them
         # on the proposed version.
@@ -308,7 +309,7 @@ jobs:
       - name: Push the branch and link a manual pull request
         if: steps.check.outputs.upgrade == 'true' && !inputs.dry_run && steps.pr.outcome == 'failure'
         # Mirrors the sync workflow's fallback, including the parts that look
-        # like belt and braces: -B rather than -b because the action may have
+        # redundant: -B rather than -b because the action may have
         # created the branch before it failed, and an explicitly fetched lease
         # because a bare --force-with-lease has nothing to compare against when
         # the ref was never fetched -- which makes it a plain force push.

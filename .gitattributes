@@ -1,2 +1,4 @@
 # Keep JSON byte-for-byte; the sync snapshot mirrors the upstream file.
 *.json -text
+# Images are binary; never normalize line endings or auto-merge them.
+*.png binary

@@ -44,10 +44,10 @@ def size_limit_message(subject: str, limit_bytes: int) -> str:
 def read_error_message(subject: str, reason: str) -> str:
     """The one phrasing for "this input could not be read".
 
-    Six call sites in four modules spelled out this sentence, each one
+    Seven call sites in three modules spelled out this sentence, each one
     free to drift into "Cannot read", "could not read" or a different
-    separator -- and the bot would then describe the same failure three
-    ways depending on which file hit it first. One sentence, tested once.
+    separator -- and the bot would then describe the same failure differently
+    depending on which file hit it first. One sentence, tested once.
     """
     return f"cannot read {subject}: {reason}"
 
@@ -60,6 +60,11 @@ def write_error_message(subject: str, reason: str) -> str:
     sentence around them stays in one place.
     """
     return f"cannot write {subject}: {reason}"
+
+
+def not_a_json_object_message(subject: str) -> str:
+    """The one phrasing for "this parsed, but it is not a JSON object"."""
+    return f"{subject} does not contain a JSON object"
 
 
 CANONICAL_PREFIX = "[U:1:"
@@ -135,7 +140,7 @@ SCHEMA_FILE_INFO_KEYS = frozenset({"authors", "description", "title", "update_ur
 # What replaces a secret once one is found. Every redactor in this repository
 # writes this exact word -- the reader learns one marker, and a search for it
 # finds every place a value was withheld -- so it is named once here rather
-# than re-typed at each of the ten substitution sites that produce it.
+# than re-typed at each substitution site that produces it.
 REDACTED = "REDACTED"
 
 # Substrings that make a field or query-parameter name look like a credential.
@@ -171,9 +176,9 @@ ENCODED_HTTP_SCHEME_PATTERN = r"https?(?:%(?:25)*3a|:(?:%(?:25)*2f))"
 # same refusal two different ways.
 NESTED_URL_TOO_DEEP = "[nested URL omitted: too deep to inspect safely]"
 
-# The strerror behind the EINVAL both writers raise when a path turns out
-# not to be a regular file. It reaches the operator through error_reason(),
-# so it is one sentence for the same reason as the verdicts above.
+# The strerror behind the EINVAL raised when a path turns out not to be a
+# regular file. It reaches the operator through error_reason(), so it is one
+# sentence for the same reason as the verdicts above.
 NOT_A_REGULAR_FILE = "not a regular file"
 
 # Diagnostics can contain free-form values, not just URLs. Redact common
@@ -218,6 +223,11 @@ _QUERY_PAIR_IN_TEXT = re.compile(r"[?&#;](?P<name>[^\s=&?#;]+)=(?P<value>[^\s&;#
 _MAX_DIAGNOSTIC_DECODE_DEPTH = 8
 # Lone surrogates: JSON can encode them, UTF-8 cannot. Replace before output.
 SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+
+
+def no_surrogates(value: str) -> str:
+    """Replace lone UTF-16 surrogates with U+FFFD so the value is always UTF-8 encodable."""
+    return SURROGATE_RE.sub("\ufffd", value)
 
 
 def fold_name_for_matching(name: str) -> str:
@@ -445,8 +455,15 @@ def redact_diagnostic_text(value: str) -> str:
     A credential's *field name* can be spelled with HTML character references
     (``&#116;&#111;&#107;&#101;&#110;=SECRET``), which matches no field name
     this module knows -- so the secret was printed verbatim into diagnostics,
-    and from there into a public job log. Percent-encoding of the same trick
-    was already decoded before matching; character references now are too.
+    and from there into a public job log. Character references were already
+    decoded before matching; percent-encoding of the same trick is now too.
+
+    Percent-decoding has to happen here, not only in callers that parse URLs:
+    a fully or partly encoded scheme (``%68%74%74%70%73%3a%2f%2fuser:pw@host``,
+    ``h%74tp%73://user:pw@host``) matches no scheme pattern this module knows,
+    so the literal text kept the credential while the URL redactor -- which
+    decodes while inspecting nested values -- dropped it. Both redactors must
+    agree on what a decoded layer hides.
 
     Each decoded layer is inspected in turn and the first one that reveals a
     credential wins, because decoding can expose a different secret at each
@@ -456,13 +473,16 @@ def redact_diagnostic_text(value: str) -> str:
     shown = _redact_literal_diagnostic_text(value)
     decoded = value
     for _ in range(_MAX_DIAGNOSTIC_DECODE_DEPTH):
-        step = html.unescape(decoded)
+        # Percent-decoding first, then character references: each is a layer a
+        # downstream consumer applies in turn before looking a credential up.
+        # Both decoders only shorten the text, so the loop cannot grow it.
+        step = html.unescape(urllib.parse.unquote(decoded))
         if step == decoded:
             break
         decoded = step
-        from_entities = _redact_literal_diagnostic_text(decoded)
-        if from_entities != decoded:
-            return from_entities
+        from_decoded = _redact_literal_diagnostic_text(decoded)
+        if from_decoded != decoded:
+            return from_decoded
     return shown
 
 
@@ -829,13 +849,21 @@ def player_name(player: Player) -> str:
     return value if isinstance(value, str) else _shown(value)
 
 
+def steamid_sort_key(steamid: Any) -> tuple[bool, int]:
+    """Sort key ordering by account id, with unusable SteamIDs last (stably).
+
+    Shared with the report, which orders its rows by the same rule.
+    """
+    account = account_id(steamid)
+    return (account is None, account or 0)
+
+
 def _player_sort_key(player: Player) -> tuple[bool, int]:
     """Order players by account id, with unreadable entries kept last.
 
     Invalid entries sort last; stable sorting preserves their input order.
     """
-    account = account_id(player.get("steamid")) if isinstance(player, dict) else None
-    return (account is None, account or 0)
+    return steamid_sort_key(player.get("steamid") if isinstance(player, dict) else None)
 
 
 def sort_players(players: Iterable[Player]) -> list[Player]:
@@ -922,6 +950,15 @@ def strict_json_loads(raw: str | bytes) -> Any:
     duplicate keys silently discard data. These cases could otherwise crash,
     lose information, or consume excessive resources before the tool can name
     the file. Everything else behaves like ``json.loads``.
+
+    Every failure leaves this function as either ``ValueError`` or
+    ``RecursionError``: ``json.loads`` reports every syntax failure, the
+    integer digit limit included, by raising ``ValueError`` (``JSONDecodeError``
+    subclasses it), while pathologically nested input exhausts the stack and is
+    a ``RuntimeError``, not a ``ValueError``. No other exception type escapes,
+    so callers that catch ``except (RecursionError, ValueError)`` have named
+    both -- and naming ``JSONDecodeError`` as well would catch nothing and
+    would falsely suggest ``ValueError`` alone might not do.
     """
     return json.loads(
         raw,
@@ -959,14 +996,11 @@ def load(path: Path) -> tuple[PlayerList, str]:
     try:
         database = strict_json_loads(original)
     except (RecursionError, ValueError) as exc:
-        # ValueError is the whole JSON failure surface: json.JSONDecodeError
-        # subclasses it, and so does Python's integer digit limit. Naming
-        # JSONDecodeError as well would catch nothing extra and would suggest
-        # ValueError could safely be dropped -- it cannot. RecursionError is
-        # a RuntimeError, not a ValueError, so it does need naming.
+        # Both failure classes, exactly as strict_json_loads can raise; its
+        # docstring explains why those two and not JSONDecodeError too.
         raise PlayerListError(f"{display_path(path)} is not valid JSON: {exc}") from exc
     if not isinstance(database, dict):
-        raise PlayerListError(f"{display_path(path)} does not contain a JSON object")
+        raise PlayerListError(not_a_json_object_message(display_path(path)))
     return cast("PlayerList", database), original
 
 

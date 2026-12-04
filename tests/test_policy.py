@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Tests for the Vorobey hackerpolice sync tool."""
+"""Tests for the sync policy (promote and demote rules)."""
 
 from __future__ import annotations
 
@@ -39,11 +38,13 @@ from sync_vorobey_hackerpolice import main
 
 
 class MassDemotionGuardTests(unittest.TestCase):
-    """The two thresholds that stop a broken upstream list from un-banning everyone.
+    """The two brakes that stop a broken upstream list from stripping cheater tags en masse.
 
-    Both operands matter: the absolute floor (more than 50 IDs) and the
-    fraction (more than 20% of the snapshot). An inverted comparison in either
-    one would either let a mass unban through or block every ordinary removal.
+    Each brake needs both of its operands. The snapshot-relative brake trips
+    past 50 IDs and past 20% of the snapshot; the database-relative brake
+    trips at 5 or more demotable entries and past 25% of them. An inverted
+    comparison in either operand would either let a mass demotion through or
+    block every ordinary removal.
     """
 
     @staticmethod
@@ -627,8 +628,9 @@ class DemoteTests(unittest.TestCase):
         self.assertTrue(is_racist_proof(prefix + '"a closed reason"'))
         self.assertTrue(is_racist_proof(prefix + '"no final delimiter'))
         self.assertTrue(is_racist_proof(prefix + "no quotes at all"))
-        # Nothing after the prefix at all: no reason, so no record.
+        # Short of the prefix's trailing space, so this does not match.
         self.assertFalse(is_racist_proof(prefix.rstrip()))
+        # The rule is starts-with on the full prefix, space included.
         self.assertTrue(is_racist_proof(prefix))
         self.assertFalse(is_racist_proof("[auto] automatically marked: Racist | reason:"))
         # A second proof must not ride in behind a legitimate first line.

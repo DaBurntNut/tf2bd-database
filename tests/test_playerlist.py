@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Tests for the Vorobey hackerpolice sync tool."""
+"""Tests for the playerlist file format helpers."""
 
 from __future__ import annotations
 
@@ -395,7 +394,7 @@ class StrictJsonTests(unittest.TestCase):
         self.assertEqual(strict_json_loads(b'{"players": []}'), {"players": []})
 
     def test_serializing_a_non_finite_number_is_refused(self):
-        """Belt and braces: even a future code path cannot write NaN to disk."""
+        """Defense in depth: even a future code path cannot write NaN to disk."""
         with self.assertRaises(ValueError):
             dumps({"players": [{"time": float("nan")}]})
 
@@ -571,8 +570,8 @@ class DisplayPathTests(unittest.TestCase):
 
         Three call sites each divided by ``1024 * 1024`` by hand, and every
         test only looked for the words "safety limit". Break the arithmetic
-        and all three say "67108864 MiB" -- a number that reads as 64
-        terabytes -- while the suite stays green.
+        and all three say "67108864 MiB" -- 64 TiB mislabeled as mebibytes --
+        while the suite stays green.
         """
         message = playerlist_module.size_limit_message("thing", 64 * 1048576)
         self.assertEqual(message, "thing is larger than the 64 MiB safety limit")
@@ -614,7 +613,7 @@ class DisplayPathTests(unittest.TestCase):
         self.assertIn("https://example.invalid/", shown)
 
     def test_a_nested_secret_is_omitted_when_the_scheme_itself_is_encoded(self):
-        """The recognisable ``https%3A`` spelling is not the only one.
+        """The recognizable ``https%3A`` spelling is not the only one.
 
         Encode the scheme LETTERS too and no encoded-scheme pattern matches,
         so the omission rests entirely on the other half of the test: percent
@@ -864,6 +863,53 @@ class DisplayPathTests(unittest.TestCase):
         nested = "&" + "amp;" * (playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH + 4) + "x"
         self.assertEqual(redact_diagnostic_text(nested), nested)
 
+    def test_percent_encoded_credentials_are_decoded_and_redacted(self):
+        """A spelled-out scheme matches no scheme pattern, so the literal pass kept it.
+
+        The URL redactor decodes while inspecting nested values and dropped
+        these; the diagnostic redactor -- used on the same untrusted strings to
+        build previews -- left them verbatim until the decode loop learned to
+        percent-decode. Both redactors must agree on what a decoded layer hides.
+        """
+        secret = "PERCENT_ENCODED_SECRET"
+        encoded_secret = "".join(f"%{byte:02x}" for byte in secret.encode())
+        for value, shown_secret in (
+            ("?next=%68%74%74%70%73%3A%2F%2Fuser:SECRETtoken123@evil.example%2F", "SECRETtoken123"),
+            (f"?next=https%3A%2F%2Fuser%3A{secret}%40evil.example%2F", secret),
+            ("?next=h%74tp%73%3A%2F%2Fuser:SECRETt0ken@evil.example%2F", "SECRETt0ken"),
+            ("?next=https%3A%2F%2Fuser:SECRETtoken123@evil.example%2F", "SECRETtoken123"),
+            ("#next=https%3A%2F%2Fuser:SECRETtoken123@evil.example%2F", "SECRETtoken123"),
+            ("?next=%2F%2Fuser:SECRETtoken123@evil.example%2F", "SECRETtoken123"),
+            (
+                "?next=%2568%2574%2574%2570%253a%252f%252fuser%253asecrettoken123%2540evil.example%252f",
+                "secrettoken123",
+            ),
+            (f"?next=%68%74%74%70%73%3A%2F%2Fuser%3A{encoded_secret}%40evil.example%2F", secret),
+        ):
+            with self.subTest(value=value):
+                shown = redact_diagnostic_text(value)
+                self.assertNotIn(shown_secret, shown)
+                self.assertIn("REDACTED", shown)
+
+    def test_a_schemeless_encoded_credential_is_left_encoded_but_never_decoded(self):
+        """Boundary the URL redactor also draws: without a scheme nothing parses it.
+
+        A fully encoded ``user:secret@host`` with no scheme or slashes matches
+        no URL shape either redactor recognizes, so it is printed encoded --
+        never decoded into view. Pinned so the boundary is a decision, not an
+        accident.
+        """
+        secret = "PERCENT_ENCODED_SECRET"
+        encoded_secret = "".join(f"%{byte:02x}" for byte in secret.encode())
+        value = f"?x={encoded_secret}%40evil.example"
+        self.assertEqual(redact_diagnostic_text(value), value)
+
+    def test_percent_encoded_text_without_a_credential_is_left_as_the_author_wrote_it(self):
+        """Only a decoded layer that hides a credential may change the spelling."""
+        for value in ("100%25 off", "50% off sale", "a%20b%20c", "%e2%98%83 snowman", "%41%42%43"):
+            with self.subTest(value=value):
+                self.assertEqual(redact_diagnostic_text(value), value)
+
     def test_a_blank_in_userinfo_cannot_hide_a_password_from_a_diagnostic(self):
         """A blank ends the single-token scan before its ``@``; the span must still go.
 
@@ -934,7 +980,7 @@ class ValidateTests(unittest.TestCase):
         )
         self.assertEqual(len(warnings.warnings), MAX_VALIDATION_MESSAGES)
         self.assertEqual(warnings.warnings_omitted, 7)
-        self.assertTrue(warnings)
+        self.assertTrue(warnings.warnings)
 
     def test_non_ascii_steamid_is_a_validation_error_not_a_crash(self):
         result = validate({"players": [{"steamid": "²", "attributes": ["cheater"]}]})

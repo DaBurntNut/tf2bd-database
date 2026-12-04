@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """Tests for the monthly Python version check.
 
 This bot's whole job is to decide, unattended, that a new runtime is safe for
@@ -27,7 +26,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-import _support  # noqa: F401  (puts scripts/ on sys.path and isolates GITHUB_OUTPUT and GITHUB_STEP_SUMMARY)
+import _support  # (puts scripts/ on sys.path and isolates GITHUB_OUTPUT and GITHUB_STEP_SUMMARY)
 
 import python_version_check as checker
 import report
@@ -490,10 +489,11 @@ class ComparisonTests(unittest.TestCase):
     def test_the_two_caps_are_the_documented_numbers(self):
         """Pin the sizes themselves, not just that the cap is obeyed.
 
-        Both tests above build their input from the constant -- ``MAX_TOOLS``
-        pins and 5,000 diff lines -- so they prove the comparison is exact and
-        cannot see the number move. Both survived being replaced by a
-        neighboring value while the whole suite stayed green.
+        The tests above state their verdict in terms of the constant -- the
+        pin tests build their input from ``MAX_TOOLS``, and the diff test
+        asserts against ``MAX_DIFF_LINES`` -- so they prove the comparison is
+        exact and cannot see the number move. Both survived being replaced
+        by a neighboring value while the whole suite stayed green.
         """
         # Dependency pins read out of pyproject before the checker gives up on
         # a file that is clearly not a pin list, and lines of a report diff
@@ -509,8 +509,9 @@ class ComparisonTests(unittest.TestCase):
         identical line lists and an empty diff -- which the caller read as
         agreement. The verdict now comes from the masked strings themselves.
 
-        U+2028 is not hypothetical here: this repository's own corpus uses it
-        in player names, and names are rendered into the report.
+        U+2028 is not hypothetical here: names in the database are chosen by
+        players and reach the report, so a line separator inside one is a
+        character this must handle.
         """
         cases = {
             "no trailing newline": self.REPORT.rstrip("\n"),
@@ -688,7 +689,7 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(opened, [], "nothing may be opened when $GITHUB_OUTPUT is unset")
 
 
-class FailureToWriteTests(unittest.TestCase):
+class FailureToWriteTests(_support.TempDirTestCase):
     """Writing is where an unattended job meets a full disk or a read-only mount.
 
     None of these may raise a bare traceback: the workflow reads exit codes, and
@@ -696,9 +697,7 @@ class FailureToWriteTests(unittest.TestCase):
     """
 
     def setUp(self):
-        self.directory = tempfile.TemporaryDirectory()
-        self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name)
+        super().setUp()
         self.workflow = self.root / "w.yml"
         self.workflow.write_text(WORKFLOW, encoding="utf-8")
         self.pins = self.root / "p.toml"
@@ -722,9 +721,18 @@ class FailureToWriteTests(unittest.TestCase):
             checker.run(self.args(pins=self.root / "absent.toml"), self.fetch)
         self.assertIn("absent.toml", str(caught.exception))
 
+    def test_an_undecodable_input_names_the_file_instead_of_a_traceback(self):
+        # A file that is not UTF-8 is an input failure, not a bug: it gets the
+        # same one-line message as any other unreadable input, never a
+        # UnicodeDecodeError traceback.
+        self.workflow.write_bytes(b"\xff\xfe\xfa not utf-8")
+        with self.assertRaises(SyncError) as caught:
+            checker.run(self.args(), self.fetch)
+        self.assertIn("w.yml", str(caught.exception))
+
     def test_a_workflow_that_cannot_be_written_is_an_error(self):
         with (
-            mock.patch.object(Path, "write_text", side_effect=OSError(28, "No space left on device")),
+            mock.patch.object(checker.sync, "_atomic_write_bytes", side_effect=OSError(28, "No space left on device")),
             self.assertRaises(SyncError) as caught,
         ):
             checker.run(self.args(write=True), self.fetch)
@@ -772,7 +780,7 @@ class FailureToWriteTests(unittest.TestCase):
             self.assertEqual(checker.run(self.args(), self.fetch), 0)
 
     def test_an_oserror_is_an_exit_code_and_not_a_traceback(self):
-        """Matches the sync CLI's mapping: 0 / 2 / 130, never a stack trace."""
+        """Without --compare, the exit mapping is the sync CLI's: 0 / 2 / 130, never a stack trace."""
         with mock.patch.object(checker, "run", side_effect=OSError(28, "No space left on device")), quiet_logger():
             self.assertEqual(checker.main([]), 2)
 
@@ -906,15 +914,16 @@ class RealRepositoryTests(unittest.TestCase):
         workflow = (self.root / checker.DEFAULT_WORKFLOW).read_text(encoding="utf-8")
         self.assertRegex(checker.current_series(workflow), r"^\d+\.\d+$")
 
-    #: The pins file belongs to the maintainer: the daily sync never reads it,
-    #: only this monthly check does. test_no_test_reads_a_file_the_bot_does_not
-    #: _need in test_workflow.py bars tests from depending on such a file --
+    #: The pins file belongs to the maintainer: the sync's scripts never read
+    #: it, only this monthly check's script does.
+    #: test_no_test_reads_a_file_the_bot_does_not_need in test_workflow.py bars
+    #: tests from depending on such a file --
     #: the checks gate the scheduled run, so anything that can go red over a
     #: maintainer's file is an off-switch for the bot. That rule is enforced by
-    #: searching the tests for the file's NAME, and the two tests below reach
-    #: it through checker.DEFAULT_PYPROJECT instead, which is how they slipped
-    #: past. Gated on its presence now: in CI the file is there and both run
-    #: exactly as before, and a missing one can no longer stop the sync.
+    #: searching the tests for the file's NAME, and the test below reaches it
+    #: through checker.DEFAULT_PYPROJECT instead, which is how it slipped past.
+    #: Gated on its presence now: in CI the file is there and it runs exactly
+    #: as before, and a missing one can no longer stop the sync.
     _PINS = root / checker.DEFAULT_PYPROJECT
     _NEEDS_PINS = "needs the pins file, which belongs to the maintainer and the sync never reads"
 

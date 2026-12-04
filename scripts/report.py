@@ -35,12 +35,12 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from playerlist import (
-    SURROGATE_RE,
-    account_id,
     display_path,
     join_with_and,
+    no_surrogates,
     steam_history_url,
     steam_profile_url,
+    steamid_sort_key,
 )
 from policy import MAX_EVIDENCE_LINK_CHARS, MAX_EVIDENCE_LINKS, Change
 from sources import SOURCE_REPO_URL, redact_urls_in_text
@@ -76,9 +76,9 @@ MAX_DATABASE_WARNINGS = 20
 # Measure the shared report budget in UTF-8 bytes.
 MAX_REPORT_BYTES = 60_000
 # The last-resort cut says so rather than silently losing the tail. Named
-# because the tests that assert a report did NOT need cutting have to match
-# on something: five of them spelled this sentence out, and a reworded
-# sentence would have left all five passing while reporting nothing.
+# once because the tests that assert a report was NOT cut have to match on it
+# exactly -- several spell the sentence out by hand, so rewording it would
+# leave those passing on a report that was in fact truncated.
 _TRUNCATION_NOTE = "\n\n… report truncated to fit the pull request body limit."
 # Cap row counts and cell lengths so large values cannot crowd out closing details.
 MAX_NAME_CHARS = 80
@@ -162,7 +162,8 @@ _TEXT_CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 # Replace bidi controls so displayed text cannot reorder adjacent content.
 _BIDI_CONTROLS = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
-# Replace invisible format characters, preserving ZWNJ/ZWJ; encode URL joiners.
+# Invisible format characters (category Cf) become U+FFFD -- except these
+# two, which carry real meaning inside emoji and joined scripts.
 _MEANINGFUL_JOINERS = frozenset(("\u200c", "\u200d"))
 
 
@@ -174,11 +175,6 @@ def _neutralize(value: str) -> str:
     return "".join(
         "\ufffd" if unicodedata.category(char) == "Cf" and char not in _MEANINGFUL_JOINERS else char for char in value
     )
-
-
-def _safe(text: str) -> str:
-    """Replace lone surrogates so the report is always UTF-8 encodable."""
-    return SURROGATE_RE.sub("\ufffd", text)
 
 
 def _shorten(value: str, limit: int) -> str:
@@ -370,7 +366,7 @@ _YOUTUBE_HOSTS = frozenset(
 # ``/shorts/<id>``, ``/embed/<id>``, ``/live/<id>`` and the legacy ``/v/<id>``.
 _YOUTUBE_ID_PATH = re.compile(r"^/(?:shorts|embed|live|v)/(?P<id>[A-Za-z0-9_-]+)$", re.ASCII)
 # The already-short host. Its query is filtered like any other, so a share tag
-# cannot survive just because the citation happened to use the short spelling.
+# cannot survive just because the proof link happened to use the short spelling.
 _YOUTUBE_SHORT = re.compile(r"^https?://youtu\.be/(?P<id>[A-Za-z0-9_-]+)(?:\?(?P<query>[^#]*))?(?:#.*)?$", re.ASCII)
 _VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]+$", re.ASCII)
 # The exact shape normalize_steamid emits; anything else is untrusted text.
@@ -463,14 +459,14 @@ def _evidence_link_status(link: str) -> tuple[str, bool]:
 
 # Per-run memo for ``_evidence_link_status``.
 #
-# Why it is worth a module global: a report is rendered up to ten times while it
-# shrinks to fit, and each render redacts every proof link shown plus every proof
-# link counted for the closing note. Redaction is the most expensive work in the
-# renderer (it parses and re-encodes URLs, decodes entities and walks nested
-# layers), and it is a pure function of the link text -- so the same handful of
-# links was being redacted over a hundred times. The cache is cleared by
-# ``render_report``; a caller that uses the renderers directly still gets correct
-# output, it just does not benefit from the memo.
+# Why it is worth a module global: a report is re-rendered once per shrink
+# rung while it shrinks to fit, and each render redacts every proof link
+# shown plus every proof link counted for the closing note. Redaction is the
+# most expensive work in the renderer (it parses and re-encodes URLs, decodes
+# entities and walks nested layers), and it is a pure function of the link
+# text -- so the same links were being redacted over and over. The cache is
+# cleared by ``render_report``; a caller that uses the renderers directly
+# still gets correct output, it just does not benefit from the memo.
 _EVIDENCE_STATUS_CACHE: dict[str, tuple[str, bool]] = {}
 # Bounds the memo: a hostile list cannot grow it without limit during one report.
 _MAX_EVIDENCE_STATUS_CACHE = 20_000
@@ -497,7 +493,7 @@ def _evidence_cell(links: Sequence[str], omitted: int = 0) -> str:
     summary and in any plain Markdown preview, where a tag would show as text.
     Untrusted values that are redacted, malformed or merely prose are kept out
     of Markdown's automatic-link parser too: a code span is literal, not a
-    second chance for GitHub to turn a supposedly non-clickable URL into one.
+    second chance for GitHub to turn a non-clickable URL into a clickable one.
     """
     if not links:
         return "-"
@@ -584,15 +580,9 @@ def _table(header: Sequence[str], rows: Sequence[str], overflow_note: str | None
     return lines
 
 
-def _steamid_sort_key(steamid: str) -> tuple[bool, int]:
-    """Numeric order; unusable SteamIDs sort last (stably). Key computed once."""
-    account = account_id(steamid)
-    return (account is None, account or 0)
-
-
 def _sorted_steamids(steamids: Sequence[str]) -> list[str]:
     """Order SteamIDs numerically (unusable ones last, stably) for a stable diff."""
-    return sorted(steamids, key=_steamid_sort_key)
+    return sorted(steamids, key=steamid_sort_key)
 
 
 def _safe_steamid(steamid: str) -> str:
@@ -608,7 +598,7 @@ def _safe_steamid(steamid: str) -> str:
     A canonical SteamID is returned verbatim, so real reports are unchanged
     to the byte. Anything else is escaped like any other untrusted text.
     """
-    return steamid if _CANONICAL_STEAMID.match(steamid) else _text(steamid)
+    return steamid if _CANONICAL_STEAMID.fullmatch(steamid) else _text(steamid)
 
 
 def _steamid_list(steamids: Sequence[str]) -> str:
@@ -621,7 +611,7 @@ def _steamid_list(steamids: Sequence[str]) -> str:
 
 def _change_sort_key(change: Change) -> tuple[bool, int]:
     """Order report rows by numeric SteamID."""
-    return _steamid_sort_key(change.steamid)
+    return steamid_sort_key(change.steamid)
 
 
 def _permalink_cell(url: str | None, label: str) -> str:
@@ -797,8 +787,8 @@ class RunInfo:
     snapshot_path: Path | None = None
     # Problems validate() found in the database. Warnings only -- an error
     # aborts the run before a report is ever rendered. These reach the reader
-    # nowhere else: the Actions log is the only other place they appear, and on
-    # a day with no upstream change there is no run to go looking at.
+    # only here and in the Actions log, and a green run that published nothing
+    # is not one anyone opens.
     database_warnings: tuple[str, ...] = ()
     # Warnings validate() counted but did not keep, so the report can say so.
     database_warnings_omitted: int = 0
@@ -931,8 +921,8 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
     if not info.database_warnings:
         return []
 
-    # This block speaks only for the problems it lists. It used to add "and
-    # nothing was blocked", which is a claim about the whole run -- and a run
+    # This block speaks only for the problems it lists. An earlier revision
+    # added "and nothing was blocked", which is a claim about the whole run -- and a run
     # can go ahead while refusing part of its work, so the line sat four lines
     # under "Demotion: skipped ..." contradicting it. Whether anything was
     # refused is reported once, in the header, by the code that decided it.
@@ -949,9 +939,11 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
         # "in the Garou3299 database", the same way the change headlines and
         # the closing sentence name it -- escaped running text, because a file
         # name is data: a database called "<b>x.json" must not open a tag.
-        f"> **{_count(total)} {plural(total, 'problem', 'problems')} found in "
-        f"the {_text(info.database_label)} database.** {plural(total, 'This', 'These')} did not stop the sync. "
-        f"Please fix {plural(total, 'it', 'them')} when you can.",
+        (
+            f"> **{_count(total)} {plural(total, 'problem', 'problems')} found in "
+            f"the {_text(info.database_label)} database.** {plural(total, 'This', 'These')} did not stop the sync. "
+            f"Please fix {plural(total, 'it', 'them')} when you can."
+        ),
         ">",
     ]
     # A code span, not escaped running text: a warning names the entry as
@@ -1057,7 +1049,7 @@ def _removed_proof_lines(
 def _utf8_len(text: str) -> int:
     """UTF-8 length of the text, counting (never raising on) lone surrogates.
 
-    ``_fit_body`` runs before ``_safe`` replaces lone surrogates, so the
+    ``_fit_body`` runs before ``no_surrogates`` replaces lone surrogates, so the
     measurement must not choke on them; "surrogatepass" gives each one the 3
     bytes it will occupy once replaced by U+FFFD.
     """
@@ -1238,4 +1230,4 @@ def render_report(info: RunInfo) -> str:
         # matters: Ctrl-C between the two renders above used to leave every proof
         # link of a half-built report sitting in a module global.
         _EVIDENCE_STATUS_CACHE.clear()
-    return _safe(_fit_body(text))
+    return no_surrogates(_fit_body(text))

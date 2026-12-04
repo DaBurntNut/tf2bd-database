@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Tests for the Vorobey hackerpolice sync tool."""
+"""Tests for the Vorobey hackerpolice list loading, fetch fallbacks and redaction."""
 
 from __future__ import annotations
 
@@ -105,11 +104,11 @@ class HackerpoliceIndexTests(unittest.TestCase):
                 self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "")
 
     def test_what_could_not_be_read_is_kept_for_the_reader(self):
-        """A single unreadable row holds back every demotion that day.
+        """Unusable rows upstream are named, not just counted.
 
-        The only question that matters then is whether the row is a player
-        upstream withdrew or one of ours with a typo in the SteamID, and that
-        cannot be answered from a count alone.
+        The question that matters is whether the row is a player upstream can
+        no longer read, or one of ours with a typo in the SteamID -- neither
+        can be answered from a count alone.
         """
         index = index_of(hackerpolice_entry("[U:1:-836357311]"), "not a dict", hackerpolice_entry("[U:1:100]"))
         self.assertEqual(index.skipped_examples, ("[U:1:-836357311]", "not a dict"))
@@ -436,6 +435,21 @@ class SourceFetchTests(unittest.TestCase):
         one_longer = at_limit + "y"
         self.assertEqual(sources.redact_url(one_longer), "[URL omitted: too long to inspect safely]")
         self.assertFalse(sources._allowed_download_url("https://ok.invalid/list.json", one_longer))
+
+    def test_a_query_the_parser_refuses_fails_closed_instead_of_raising(self):
+        """``parse_qsl`` past its field limit must omit the query, not raise.
+
+        ``max_num_fields`` bounds this parser's work, and today the
+        4,096-character URL cap makes the limit unreachable, so the branch
+        cannot be exercised through ``redact_url`` honestly. The guarantee
+        being pinned is the future-proofing one: if the limit is ever
+        reached, the query is dropped whole rather than the ValueError
+        escaping redaction as a traceback.
+        """
+        with mock.patch("sources._query_pairs", side_effect=ValueError("Max number of fields exceeded")):
+            shown = sources.redact_url("https://ok.invalid/list?token=BOUNDARY_SECRET&a=1")
+        self.assertIn("[query omitted: too many parameters to inspect safely]", shown)
+        self.assertNotIn("BOUNDARY_SECRET", shown)
 
     def test_malformed_http_components_with_ambiguous_encoded_delimiters_fail_closed(self):
         self.assertEqual(sources.redact_url("https:/example.invalid/a%20b"), "https:/example.invalid/a%20b")
@@ -2433,6 +2447,24 @@ class SnapshotReadTests(unittest.TestCase):
             message = str(caught.exception).lower()
             self.assertTrue("symbolic link loop" in message or "too many levels of symbolic links" in message)
             self.assertTrue(path.is_symlink())
+
+    def test_a_loop_resolve_reports_is_a_read_error_not_a_missing_snapshot(self):
+        """pathlib used to raise RuntimeError for a loop; pin the branch so it cannot rot.
+
+        Python 3.14's resolve(strict=False) does not raise on a symlink loop on
+        Linux anymore -- the same path then fails at stat() with ELOOP, which the
+        test above already covers. The RuntimeError catch is still what other
+        pathlib versions and platforms can raise, so it stays; this test takes
+        over the line by mocking resolve() to raise it instead of relying on the
+        interpreter's loop detection doing it.
+        """
+        with (
+            mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop from '/tmp/snap.json'")),
+            self.assertRaises(SyncError) as caught,
+        ):
+            sources.load_snapshot(Path("/tmp/snap.json"))
+        self.assertIn("cannot read", str(caught.exception))
+        self.assertIn("symbolic link loop", str(caught.exception))
 
     def test_a_path_the_os_cannot_stat_is_a_read_error_not_a_crash(self):
         """An overlong path is a read error, never a missing baseline."""

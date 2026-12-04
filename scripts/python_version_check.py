@@ -49,6 +49,7 @@ import sync_vorobey_hackerpolice as sync
 from playerlist import (
     display_path,
     error_reason,
+    no_surrogates,
     read_error_message,
     strict_json_loads,
     write_error_message,
@@ -76,7 +77,7 @@ _PINNED_VERSION = re.compile(r'^(?P<head>  PYTHON_VERSION: ")(?P<series>\d+\.\d+
 # Anchored with fullmatch, so anything it cannot read is reported, not skipped.
 _TOOL_PIN = re.compile(r"(?P<name>[A-Za-z][\w.-]*)==(?P<version>[\w.]+)")
 
-# Bound every decoded document: these are remote inputs like any other.
+# The ci group is hand-maintained; stop rather than measure a runaway list.
 MAX_TOOLS = 50
 # A failing comparison prints a diff; cap it so a wholly different report
 # cannot bury the rest of the job log.
@@ -241,7 +242,11 @@ def _decode_json(raw: bytes, url: str) -> object:
         # traceback. It is not a ValueError, so it needs naming here.
         # UnicodeDecodeError is one, so it does not: .decode() and every error
         # strict_json_loads raises both land in ValueError.
-        raise SyncError(f"{sources.redact_url(url)} did not return readable JSON: {exc}") from exc
+        # The reason text quotes the remote body, so it goes through the same
+        # one-line redaction as sources._parse_document instead of reaching a
+        # public log raw.
+        detail = sources._one_line(no_surrogates(sources.redact_urls_in_text(str(exc))))
+        raise SyncError(f"{sources.redact_url(url)} did not return readable JSON: {detail}") from exc
 
 
 def _default_fetch(url: str) -> bytes:
@@ -443,7 +448,10 @@ def _read(path: Path) -> str:
     """Read a UTF-8 input file, reporting the path rather than a traceback."""
     try:
         return path.read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
+        # ValueError as well: an undecodable file is a UnicodeDecodeError, and it
+        # is an input failure naming a path, not a bug -- it gets the same
+        # one-line message and exit code as any other unreadable input.
         raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
 
 
@@ -471,15 +479,20 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
     if args.write and decision.target is not None:
         updated = rewrite_version(workflow_text, decision.target)
         try:
-            args.workflow.write_text(updated, encoding="utf-8")
-        except OSError as exc:
+            # Atomic rename, the same way the sync writes the workflow's other
+            # files: a crash must not leave the repo's runtime pin truncated.
+            sync._atomic_write_bytes(args.workflow, updated.encode("utf-8"))
+        except (OSError, ValueError) as exc:
+            # ValueError also covers paths the OS cannot encode.
             raise SyncError(write_error_message(display_path(args.workflow), error_reason(exc))) from exc
         LOGGER.info("Pinned %s in %s.", decision.target, display_path(args.workflow))
 
     if args.report:
         try:
-            args.report.write_text(report, encoding="utf-8")
-        except OSError as exc:
+            # Atomic, like the sync's report: a half-written summary must not
+            # become the body of the pull request this workflow opens.
+            sync._atomic_write_bytes(args.report, report.encode("utf-8"))
+        except (OSError, ValueError) as exc:
             raise SyncError(write_error_message(display_path(args.report), error_reason(exc))) from exc
     # The summary has already been written to --report, which is what the
     # workflow publishes; a stdout that cannot take it is not worth the run.
@@ -511,6 +524,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Entry point: parse arguments, run the check, map failures to exit codes."""
     # Before the parser is built: see sync._force_plain_output.
     sync._force_plain_output()
+    # The report and any diff of two sync reports can carry non-ASCII names.
+    sync._force_utf8_streams()
     args = build_parser().parse_args(argv)
     logging.basicConfig(
         stream=sys.stderr, level=logging.ERROR if args.quiet else logging.INFO, format="%(message)s", force=True

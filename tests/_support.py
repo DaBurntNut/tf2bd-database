@@ -33,9 +33,9 @@ from sync_vorobey_hackerpolice import main
 class TempDirTestCase(unittest.TestCase):
     """A TestCase with ``self.root``: an empty directory, removed afterward.
 
-    Six classes opened setUp with the same three lines. The cleanup is
-    registered with addCleanup rather than tearDown so that a subclass
-    cannot lose it by forgetting to call super().
+    Every test class that opened setUp the same way shares this one. The
+    cleanup is registered with addCleanup rather than tearDown so that a
+    subclass cannot lose it by forgetting to call super().
     """
 
     def setUp(self):
@@ -122,7 +122,7 @@ def index_of(*entries):
 def operator_error_text(exc):
     """Everything one failure shows a maintainer: the message plus its details.
 
-    A SyncError summarises in the message and carries the specifics in
+    A SyncError summarizes in the message and carries the specifics in
     ``details``; both reach stderr and the run's summary page. A test that
     reads only str(exc) pins half the output, and would pass just as happily
     on the day the other half stopped being printed at all.
@@ -147,7 +147,7 @@ class _FakeResponse:
         return self._body if size is None or size < 0 else self._body[:size]
 
 
-def run_sync_and_read_outputs(*, database, snapshot, source, dry_run=False) -> dict[str, str]:
+def run_sync_and_read_outputs(*, database, snapshot, source, dry_run=False, demote=False) -> dict[str, str]:
     """Run the real CLI over temporary files and return its step outputs."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -168,6 +168,8 @@ def run_sync_and_read_outputs(*, database, snapshot, source, dry_run=False) -> d
         ]
         if dry_run:
             argv.append("--dry-run")
+        if demote:
+            argv.append("--demote")
         with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}), contextlib.redirect_stdout(io.StringIO()):
             code = main(argv)
         if code != 0:

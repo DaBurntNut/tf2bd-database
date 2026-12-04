@@ -21,11 +21,11 @@ Send a permanent Steam profile link or ID **with video evidence** to
 
 Once a day it compares this database with Vorobey's list and opens a pull
 request. The schedule asks for **05:23 UTC**, but GitHub queues scheduled
-jobs, and how long it queues them depends on the repository rather than on
-the schedule: this fork's last ten runs started between **06:10 and 06:53
-UTC**, about an hour late, while the upstream repository — running the
-identical cron line — started between **12:19 and 16:13 UTC**, a median of
-**8.5 hours** late. Read it as "once a day"; nothing in the bot depends on
+jobs, and how long it queues depends on the repository rather than on the
+schedule: one repository running this exact cron line started its last ten
+runs between **06:10 and 06:53 UTC**, about an hour late, while another,
+running the identical line, started between **12:19 and 16:13 UTC**, a
+median of **8.5 hours** late. Read it as "once a day"; nothing in the bot depends on
 the time of day. Scheduled runs do not change the
 default branch until you merge that pull request. The bot rebuilds its pull
 request branch from the default branch every time it has something to publish,
@@ -75,11 +75,17 @@ Only players who were in the previous snapshot and are gone now are demoted, so
 
 The pull request summarizes each change in tables with the SteamID, last known
 name, tags before/after, and links (Steam profile, SteamHistory, and upstream
-evidence). The full diff remains the complete record. Evidence links shown in
-the review tables come from Vorobey's list, so the auto-marked chat lines stored
-in this database's own `proof` fields are never copied into the report; a
-demotion note quotes one only when that `[auto] automatically marked: Racist`
-line is the record that justifies a surviving `racist` tag.
+evidence). The full diff remains the complete record. The evidence links in the
+promotion table come from Vorobey's list, never from this database's own
+`proof` fields. The one place this database's own proof text reaches the
+report is the **proof removed** table: when a `cheater` + `racist` entry is
+demoted, every `proof` line that is not an automatic racist record is deleted,
+and the report lists those lines one row per line — SteamID, then the line as
+written, clipped to 200 characters. The table stops at 100 rows (fewer if the
+report has to shrink to fit its byte budget) and ends with an overflow note,
+so a reviewer can see exactly which hand-typed sentences are lost. The
+automatic `[auto] automatically marked: Racist` lines that survive the
+demotion are never quoted or reproduced in the report.
 
 The removed-ID table lists up to 300 SteamIDs with profile and
 [SteamHistory](https://steamhistory.net/) links, then reports how many more were
@@ -126,8 +132,8 @@ than from the raw totals, so the line can never contradict itself.
 
 - **Demotion is opt-in** — promotion runs on every invocation, but an entry is only
   ever demoted with `--demote`; without that flag the bot can only add `cheater`.
-- **Frozen baseline** — if removals cannot be applied (demotion off, a safety
-  guard veto, or an incomplete source), the snapshot is not advanced, so they are
+- **Frozen baseline** — if removals cannot be applied (demotion off, or the
+  mass-removal guard vetoing it), the snapshot is not advanced, so they are
   not forgotten.
   `--no-update-snapshot` holds the baseline back on purpose; every later run then
   re-reports the same candidates (and re-applies nothing).
@@ -139,12 +145,13 @@ than from the raw totals, so the line can never contradict itself.
   database, so a purge of *every* tracked cheater is still only a few percent of the
   snapshot — the first test alone would have let it through silently. The 5-entry
   floor is what keeps it from vetoing a small database for losing, say, four of its
-  five tracked cheaters. `--allow-mass-demotion` overrides this guard, not the
-  separate incomplete-source safety check.
-- **Incomplete-source guard** — if the current list has unusable SteamID rows and
-  the snapshot shows removals, demotion and snapshot refresh are postponed until a
-  clean list can confirm them. A single malformed row cannot silently look like
-  a real removal.
+  five tracked cheaters. `--allow-mass-demotion` overrides this guard.
+- **Unusable rows are reported, not trusted** — rows whose SteamID cannot be read
+  are skipped, counted and previewed in the report (up to five of them, listed under
+  `- Unusable ID(s) in Vorobey hackerpolice: ...`). They are never used to decide
+  demotions, and they do not postpone them; a malformed row is neither an entry
+  nor a removal. A list with no usable SteamIDs at all is refused outright,
+  before anything is written.
 - **Strict JSON** — non-standard `NaN`/`Infinity`, floating-point overflow,
   integer tokens over 4,300 digits and duplicate keys are rejected. This avoids
   invalid numeric values, version-dependent integer parsing and silent data loss.
@@ -183,9 +190,10 @@ than from the raw totals, so the line can never contradict itself.
   `playerlist.garou3299.json`, `rules.garou3299.json`,
   the hackerpolice snapshot, `pyproject.toml`, `.gitattributes`, `.gitignore`,
   `.github/dependabot.yml` or the workflow runs ruff, `mypy --strict`,
-  a bandit security scan, vulture (dead code) and the tests under a branch-coverage
-  gate whose floor is 95 % (the suite currently reaches 100 % of statements and
-  branches), in a read-only job. The same checks gate every scheduled/manual sync;
+  a bandit security scan, vulture (dead code), the tests under a branch-coverage
+  gate whose floor is 95 %, and a second pass of the suite with the clock ticking
+  on every read (so a test cannot depend on the minute standing still), in a
+  read-only job. The same checks gate every scheduled/manual sync;
   only the separate sync job gets write permissions. A README-only change runs no
   checks: no test reads this file, so prose edits never spend a check run.
 - **Pinned actions** — the workflow uses each action at a commit SHA, not at a
@@ -227,6 +235,19 @@ python3 -m pip install --group ci
 python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m unittest discover -s tests -v
 python3 -m coverage report
 ```
+
+Or without coverage, the suite alone:
+
+```
+python3 -X warn_default_encoding -W error::EncodingWarning -m unittest discover -s tests
+```
+
+It expects a normal CPython 3.14 with SSL support, the same one CI runs. In an
+environment without SSL, one test in `tests/test_sources.py` cannot pass
+(it relies on the HTTP layer rejecting a control character before any
+network traffic); it fails there on the unmodified default branch too, and
+passes anywhere with SSL. Lint and formatting are the pinned ruff in the `ci`
+group (`ruff check scripts tests`, `ruff format --check scripts tests`).
 
 Python 3.14 — one version, used by both the checks and the sync job, pinned as
 `PYTHON_VERSION` in the workflow. Nothing here is published as a library, so

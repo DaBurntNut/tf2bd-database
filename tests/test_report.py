@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Tests for the Vorobey hackerpolice sync tool."""
+"""Tests for the Markdown report rendering."""
 
 from __future__ import annotations
 
@@ -96,10 +95,10 @@ class ReportTests(unittest.TestCase):
         """The report fits the budget by shrinking tables, not by being cut off.
 
         Five tests feed render_report() something pathological -- two hundred
-        900-character names, a 5,000-character name, two thousand links, an
-        absurd path -- and every one of them then checked these same three
-        things. Naming the invariant says what is being tested; repeating it
-        only said how.
+        900-character names; 150 changes carrying ten long links each; an
+        absurd path; a 5,000-character name; two thousand links in one row --
+        and every one of them then checked these same three things. Naming
+        the invariant says what is being tested; repeating it only said how.
 
         The middle assertion reads the sentence from report.py rather than
         repeating it. Spelled out by hand it was the weakest kind of check:
@@ -296,7 +295,7 @@ class ReportTests(unittest.TestCase):
             "\u00ad",  # Soft hyphen.
             "\u061c",  # Arabic letter mark.
             "\u180e",  # Mongolian vowel separator.
-            "\u206a",  # Deprecated invisible format control.
+            "\u206a",  # Invisible separator (deprecated).
             "\u070f",  # Syriac abbreviation mark.
             "\U000e0041",  # Unicode tag character.
             "\ufff9",  # Interlinear annotation anchor.
@@ -1842,6 +1841,14 @@ class ClosingSentenceShapeTests(unittest.TestCase):
         self.assertNotIn("proof", sentence)
         self.assertNotIn("attribute", sentence)
 
+    def test_a_trailing_newline_cannot_split_the_closing_sentence(self):
+        """A canonical-ID check must not accept ``$`` before a final newline."""
+        change = Change("[U:1:100]\n", "a", ("suspicious",), ("cheater",), kind="promote")
+        sentence = render_closing([change])
+        self.assertNotIn("\n", sentence)
+        self.assertIn(r"\[`U:1:100]` ", sentence)
+        self.assertIn("; nothing else is modified.", sentence)
+
 
 class RemovedProofTableTests(unittest.TestCase):
     """The table naming each proof line a demotion deletes.
@@ -2753,9 +2760,9 @@ class RenderMemoTests(unittest.TestCase):
 
 
 class UnreadableRowTests(unittest.TestCase):
-    """An unreadable row upstream holds back every demotion that day.
+    """Unusable rows upstream are named in the pull request, not just counted.
 
-    The report said how many there were and never what they said, so the one
+    It used to say how many there were and never what they said, so the one
     question a reader has -- "was that player withdrawn, or is this my own
     [U:1:1001] with a typo in it?" -- could not be answered from the PR.
     """

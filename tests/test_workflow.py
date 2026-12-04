@@ -1,5 +1,4 @@
-#!/usr/bin/env python3
-"""Tests for the Vorobey hackerpolice sync tool."""
+"""Tests for the workflows, CI configuration and repository invariants."""
 
 from __future__ import annotations
 
@@ -87,14 +86,15 @@ class WorkflowContractTests(unittest.TestCase):
 
         Deliberately NOT a glob of the directory. A glob applied this suite's
         security rules to every workflow in the repository, including any the
-        maintainer adds for their own purposes -- and an ordinary one fails
-        six of them at once: actions/checkout@v4 is not a SHA, permissions are
+        maintainer adds for their own purposes -- and an ordinary one trips
+        them at once: actions/checkout@v4 is not a SHA, permissions are
         not {}, a continue-on-error step has no handler, a commit message
         reaches a shell. The checks gate the scheduled sync, so adding a
         perfectly normal workflow of their own would have stopped the bot.
 
-        That is the rule in test_a_change_to_any_file_the_suite_reads_runs_the
-        _checks, and the glob broke it in a self-reinforcing way: reading
+        That is the rule in
+        ``test_a_change_to_any_file_the_suite_reads_runs_the_checks``,
+        and the glob broke it in a self-reinforcing way: reading
         every workflow made every workflow a file the suite reads, which then
         required every workflow to sit in the sync's paths filter too.
 
@@ -167,7 +167,7 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn(hidden, options)
 
     def test_every_optional_flag_it_declares_is_actually_passed(self):
-        """A tickbox wired to nothing is worse than no tickbox at all.
+        """A checkbox wired to nothing is worse than no checkbox at all.
 
         Each optional flag travels in two halves: an ``env:`` entry that turns
         the input into a flag or an empty string, and a ``$VAR`` on the sync
@@ -218,16 +218,47 @@ class WorkflowContractTests(unittest.TestCase):
         """Renaming a publishing step must not quietly exempt it from the gate.
 
         The scan finds steps by name, so a rename would match nothing and the
-        loop below would assert nothing. Count the publishing steps a second
-        way -- anything that writes to the repository -- and require the two
-        counts to agree before trusting the result.
+        gate loop would assert nothing. Find the publishing steps a second
+        way -- by what they do rather than by their name: the
+        create-pull-request action, or a git push of a branch -- and require
+        the two sets to name the same steps before trusting the result.
         """
-        blocks = re.findall(
-            r"- name: (?:Open or update pull request|Push branch|Commit directly)([\s\S]*?)(?=\n\s+- name:|\Z)",
-            self.workflow,
+        steps = [step for step in self.workflow.split("\n      - ") if step.startswith("name: ")]
+
+        def step_name(step: str) -> str:
+            return step.split("\n", 1)[0].removeprefix("name: ").strip()
+
+        by_name = [
+            step
+            for step in steps
+            if re.match(r"name: (?:Open or update pull request|Push branch|Commit directly)", step)
+        ]
+        # Whatever a step is called, opening or updating the pull request
+        # (the shared action) or pushing a branch (the fallback and the
+        # direct commit) publishes. Finding the steps this way catches a
+        # rename that would drop one from the name scan, and any publishing
+        # step added later that nobody remembered to add to it.
+        by_effect = [
+            step
+            for step in steps
+            if "uses: peter-evans/create-pull-request@" in step
+            or re.search(r"^\s*git push\b", step, re.MULTILINE) is not None
+        ]
+        self.assertEqual(
+            {step_name(step) for step in by_name},
+            {step_name(step) for step in by_effect},
+            "a step publishes without being one of the three the gate expects, or a publisher was renamed",
         )
-        self.assertEqual(len(blocks), 3, "expected the pull request, the fallback push and the direct commit")
-        for block in blocks:
+        self.assertEqual(
+            {step_name(step) for step in by_effect},
+            {
+                "Open or update pull request",
+                "Push branch and link a manual pull request",
+                "Commit directly to the default branch",
+            },
+            "expected the pull request, the fallback push and the direct commit",
+        )
+        for block in by_effect:
             self.assertIn("steps.sync.outcome == 'success'", block, "publishing must not run after a failed sync")
             self.assertIn("steps.sync.outputs.changed == 'true'", block)
 
@@ -315,10 +346,10 @@ class WorkflowContractTests(unittest.TestCase):
 
         When the brake stops a mass demotion, the note is the only guidance
         anyone gets, and it is read on a run page by someone who has never
-        typed a command. It therefore names the tickbox on the Run workflow
+        typed a command. It therefore names the checkbox on the Run workflow
         dialog -- where GitHub shows an input's description as its label. The
         quoted words and that description have to agree, or the instruction
-        sends a maintainer looking for a control that is labelled something
+        sends a maintainer looking for a control that is labeled something
         else entirely.
         """
         source = inspect.getsource(sync_module._plan_demotion)
@@ -927,12 +958,13 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertEqual([line for line in auto if not is_racist_proof(line)], [])
 
     #: British spellings this project writes the US way, mapped to the US form.
-    #: Checked against every text file the repository ships, so a stray one in
-    #: a docstring cannot drift back in unnoticed.
+    #: Checked against every file this bot owns (see OWN_SOURCES), so a stray
+    #: one in a docstring cannot drift back in unnoticed.
     BRITISH_SPELLINGS: ClassVar[dict[str, str]] = {
         "afterwards": "afterward",
         "backwards": "backward",
         "behaviour": "behavior",
+        "cancelling": "canceling",
         "cancelled": "canceled",
         "colour": "color",
         "colourizes": "colorizes",
@@ -941,14 +973,20 @@ class RepositoryDataTests(unittest.TestCase):
         "honouring": "honoring",
         "honours": "honors",
         "initialise": "initialize",
+        "labelled": "labeled",
+        "labelling": "labeling",
         "licence": "license",
         "normalise": "normalize",
         "organise": "organize",
+        "recognisable": "recognizable",
         "recognise": "recognize",
         "recognised": "recognized",
         "recognises": "recognizes",
         "serialised": "serialized",
         "summarise": "summarize",
+        "summarises": "summarizes",
+        "summarising": "summarizing",
+        "tickbox": "checkbox",
         "towards": "toward",
         "upwards": "upward",
         "whilst": "while",
@@ -1070,11 +1108,11 @@ class RepositoryDataTests(unittest.TestCase):
     def test_a_read_or_write_failure_is_phrased_in_exactly_one_place(self):
         """The sentence, not the literal: a re-typed f-string is the bug here.
 
-        ``cannot read X: Y`` was spelled out at six call sites across four
-        modules and ``cannot write X: Y`` at four more, every one of them free
-        to drift into "Cannot read" or "could not write" on its own. They are
-        published to a public Actions log and into the pull request body, so
-        the drift is visible to anyone reading a failed run.
+        ``cannot read X: Y`` was spelled out at seven call sites across three
+        modules and ``cannot write X: Y`` at seven more in two modules, each
+        free to drift into "Cannot read" or "could not write" on its own.
+        They are published to a public Actions log and into the pull request
+        body, so the drift is visible to anyone reading a failed run.
 
         The shared-literal table above cannot catch this: ``cannot read`` also
         appears in prose and in one genuinely different sentence about pin
@@ -1407,7 +1445,7 @@ class RepositoryDataTests(unittest.TestCase):
         """A red run must never publish, and must never claim "nothing to do".
 
         GitHub runs a step with an explicit `if:` even when an earlier step
-        failed or was skipped, so each of these four steps has to test the
+        failed or was skipped, so each of these five steps has to test the
         sync step's own outcome -- otherwise a failing lint/test step turns
         the job red while a later publishing or cleanup step still runs.
         """

@@ -35,12 +35,13 @@ from playerlist import (
     NESTED_URL_TOO_DEEP,
     PERCENT_ESCAPE_RE,
     REDACTED,
-    SURROGATE_RE,
     _shown,
     display_path,
     error_reason,
     fold_name_for_matching,
+    no_surrogates,
     normalize_steamid,
+    not_a_json_object_message,
     read_bounded_regular_file,
     read_error_message,
     redact_diagnostic_text,
@@ -57,7 +58,8 @@ MAX_SKIPPED_EXAMPLES = 5
 MAX_SKIPPED_EXAMPLES_CHARS = 60
 
 
-# Try sources in order; the first URL serves the original file's raw bytes.
+# Fallback order: the first source that answers serves the file's raw bytes,
+# so the snapshot stays a byte-exact copy of the upstream list.
 DEFAULT_SOURCES: tuple[str, ...] = (
     "https://raw.githubusercontent.com/Nocrex/Tom/refs/heads/main/playerlist.vorobey-hackerpolice.json",
     "https://github.com/Nocrex/Tom/raw/main/playerlist.vorobey-hackerpolice.json",
@@ -95,7 +97,7 @@ __all__ = [
 class SyncError(Exception):
     """A user-facing failure (bad input, unreachable source) rather than a bug.
 
-    ``details`` carries the specific lines behind a summarising message --
+    ``details`` carries the specific lines behind a summarizing message --
     "the file has 3 problems" is not actionable without knowing which three.
     The caller that knows them attaches them; the top-level handler prints
     them where a maintainer will see them.
@@ -151,7 +153,7 @@ _CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie
 
 
 def _same_host(first: str, second: str) -> bool:
-    """Whether two URLs address the same host and port (scheme is HTTPS for both)."""
+    """Whether two URLs address the same host and port (both HTTPS at the call site)."""
     one, two = urllib.parse.urlparse(first), urllib.parse.urlparse(second)
     try:
         # A malformed port raises rather than comparing unequal.
@@ -350,16 +352,13 @@ def _parse_document(raw: bytes, source: str) -> dict[str, Any]:
     try:
         document = strict_json_loads(text)
     except (RecursionError, ValueError) as exc:
-        # ValueError is the whole JSON failure surface: json.JSONDecodeError
-        # subclasses it, and so does Python's integer digit limit. Naming
-        # JSONDecodeError as well would catch nothing extra and would suggest
-        # ValueError could safely be dropped -- it cannot. RecursionError is
-        # a RuntimeError, not a ValueError, so it does need naming.
+        # Both failure classes, exactly as strict_json_loads can raise; its
+        # docstring explains why those two and not JSONDecodeError too.
         # Duplicate-key errors may quote untrusted keys, so redact the detail.
-        detail = _one_line(_no_surrogates(redact_urls_in_text(str(exc))))
+        detail = _one_line(no_surrogates(redact_urls_in_text(str(exc))))
         raise SyncError(f"{_redact_source(source)} is not valid JSON: {detail}") from exc
     if not isinstance(document, dict):
-        raise SyncError(f"{_redact_source(source)} does not contain a JSON object")
+        raise SyncError(not_a_json_object_message(_redact_source(source)))
     return document
 
 
@@ -404,10 +403,15 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
 _SECRET_QUERY_PARAM = re.compile(CREDENTIAL_NAME_MARKERS, re.IGNORECASE)
 _SAFE_QUERY_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 
-# Two more published verdicts, each reached from several places in this file
-# and written out once for the same reason as NESTED_URL_TOO_DEEP above.
+# Three more published verdicts, each written out once for the same reason as
+# NESTED_URL_TOO_DEEP above.
 _MALFORMED_URL = "[malformed URL omitted]"
 _URL_TOO_DEEPLY_ENCODED = "[URL omitted: too deeply encoded to inspect safely]"
+# ``parse_qsl`` raises ValueError past its field limit. Failing closed here
+# keeps a hostile query from escaping redaction as a traceback; today the
+# 4,096-character URL cap makes that unreachable, so this is a guarantee for
+# the future rather than a branch anyone can hit.
+_QUERY_TOO_MANY_FIELDS = "[query omitted: too many parameters to inspect safely]"
 
 
 def _normalized_query_name(name: str) -> str | None:
@@ -439,11 +443,6 @@ def _has_sensitive_query_name(name: str) -> bool:
     return normalized is None or _SECRET_QUERY_PARAM.search(normalized) is not None
 
 
-def _no_surrogates(value: str) -> str:
-    """Replace lone UTF-16 surrogates so the value can always be encoded."""
-    return SURROGATE_RE.sub("\ufffd", value)
-
-
 def _html_unescape_bounded(value: str) -> str | None:
     """Decode a bounded number of nested HTML character-reference layers."""
     for _ in range(_MAX_NESTED_URL_DEPTH):
@@ -463,9 +462,12 @@ _HTTP_URL_WITH_AT_IN_TEXT = re.compile(r"https?:[^\s<>\"'`]*@[^\s<>\"'`]+", re.I
 # Scan query parameters separately when malformed URLs split at whitespace or controls.
 _QUERY_PARAM_IN_TEXT = re.compile(
     r"(?P<separator>[?&#;])"
-    # Include separators ignored by query-key normalization.
+    # Names deliberately allow characters the key normalizer strips
+    # (blanks, invisible format characters), so an obfuscated name is
+    # still isolated.
     r"(?P<name>[^?&#;=]+)="
-    # Extend values to the next delimiter so secret suffixes are not exposed.
+    # Extend values to the next delimiter so replacement removes the whole
+    # secret, not a prefix of it.
     r"(?P<value>[^&;#]*)"
 )
 # Catch userinfo that the URL patterns above cannot match as a single token:
@@ -509,7 +511,7 @@ def _one_line(value: str) -> str:
 
     Format characters include zero-width joiners/non-joiners. They are kept in
     player names where they can be meaningful, but must be visible when they
-    appear in a URL target. ``_no_surrogates`` runs before this function, so
+    appear in a URL target. ``no_surrogates`` runs before this function, so
     every encoded character has a valid UTF-8 representation.
     """
     pieces: list[str] = []
@@ -591,8 +593,8 @@ def _sanitized_pairs(items: list[tuple[str, str]], depth: int) -> tuple[list[tup
         sensitive = _has_sensitive_query_name(name)
         # Redact the whole parameter name when it contains an encoded delimiter or value.
         safe_name = name if not sensitive or _SAFE_QUERY_NAME.fullmatch(name) else REDACTED
-        safe_name = _no_surrogates(safe_name)
-        safe_value = REDACTED if sensitive else redact_diagnostic_text(_no_surrogates(_redact_nested_url(value, depth)))
+        safe_name = no_surrogates(safe_name)
+        safe_value = REDACTED if sensitive else redact_diagnostic_text(no_surrogates(_redact_nested_url(value, depth)))
         changed |= safe_name != name or safe_value != value
         safe_items.append((safe_name, safe_value))
     return safe_items, changed
@@ -665,14 +667,19 @@ def _redacted_path(path: str, depth: int) -> str:
     if safe_path == path:
         return path
     # Keep nested URL separators inside the path; never let a decoded ? or # escape its component.
-    return urllib.parse.quote(_no_surrogates(safe_path), safe="/:@!$&'()*+,;=-._~")
+    return urllib.parse.quote(no_surrogates(safe_path), safe="/:@!$&'()*+,;=-._~")
 
 
 def _redacted_query(query: str, depth: int) -> str:
     """Redact secret-looking parameters and nested URLs in a query string."""
     if not query:
         return query
-    safe_items, changed = _sanitized_pairs(_query_pairs(query), depth)
+    try:
+        safe_items, changed = _sanitized_pairs(_query_pairs(query), depth)
+    except ValueError:
+        # Too many fields for the parser to inspect: omit the query rather
+        # than let a ValueError escape redaction as a traceback.
+        return _QUERY_TOO_MANY_FIELDS
     return urllib.parse.urlencode(safe_items) if changed else query
 
 
@@ -687,7 +694,7 @@ def _redacted_fragment(fragment: str, depth: int) -> str:
 
 def _fit_url_for_display(shown: str) -> str:
     """Make a redacted URL safe to print, on one line and within the display cap."""
-    shown = redact_diagnostic_text(_one_line(_no_surrogates(shown)))
+    shown = redact_diagnostic_text(_one_line(no_surrogates(shown)))
     return shown if len(shown) <= MAX_URL_DISPLAY_CHARS else shown[:MAX_URL_DISPLAY_CHARS] + "…"
 
 
@@ -785,7 +792,7 @@ def _redact_userinfo_span(match: re.Match[str]) -> str:
 def _redact_text_query_parameter(match: re.Match[str], depth: int) -> str:
     """Redact sensitive pairs and inspect nested URLs in malformed prose queries."""
     raw_name = match.group("name")
-    name = urllib.parse.unquote_plus(_no_surrogates(raw_name))
+    name = urllib.parse.unquote_plus(no_surrogates(raw_name))
     value = match.group("value")
     if not _has_sensitive_query_name(name):
         safe_value = _redact_nested_url(value, depth)
@@ -793,9 +800,9 @@ def _redact_text_query_parameter(match: re.Match[str], depth: int) -> str:
 
     # Redact parameter names that contain an encoded delimiter or secret.
     safe_name = raw_name if _SAFE_QUERY_NAME.fullmatch(raw_name) else REDACTED
-    # A semicolon separates parameters here, so it stays with the value. No test
-    # can show the difference -- _QUERY_PARAM_IN_TEXT's value excludes ';', so one
-    # never reaches this trim -- but the lists are kept apart to match the regex.
+    # A semicolon separates parameters here, so it is not trimmed: the value
+    # pattern already stops at ';', so a trailing one never reaches this
+    # point. The lists are kept apart to mirror their regexes.
     end = _prose_tail_start(value, ".,:!?")
     return f"{match.group('separator')}{safe_name}={REDACTED}{value[end:]}"
 
@@ -858,8 +865,9 @@ def _redact_urls_in_text(
 ) -> str:
     """Redact text while carrying the current nested-URL depth."""
     if len(text) > _MAX_URL_PARSE_CHARS:
-        # Prose is bounded for the same reason a URL is, but say so: "URL omitted"
-        # for a long paragraph sent the reader looking for a link that was never there.
+        # Prose is bounded for the same reason a URL is, and the message says
+        # so: a bare "URL omitted" would send the reader looking for a link
+        # that was never there.
         return "[text omitted: too long to inspect safely]"
     if decode_entities:
         from_entities = _redacted_entity_view(text, depth)
@@ -907,7 +915,7 @@ def _redact_source(value: str) -> str:
         # ``http_scheme`` recognizes the http/https prefixes itself, including for a
         # URL too long to parse, so no separate prefix test is needed here.
         return redact_url(value)
-    return _one_line(_no_surrogates(redact_urls_in_text(value)))
+    return _one_line(no_surrogates(redact_urls_in_text(value)))
 
 
 def _too_large(source: str) -> SyncError:
@@ -1113,7 +1121,7 @@ def _github_blob_url(source: str, sha: Any) -> str | None:
     """Git Blob API URL for a GitHub Contents API response, or ``None``.
 
     The Contents API stops returning ``content`` for files over ~1 MB (this
-    list is ~1.9 MB), so the blob endpoint is the only API strategy that
+    list is ~2 MB), so the blob endpoint is the only API strategy that
     still works -- and the only one that does not depend on
     ``raw.githubusercontent.com`` being reachable, which makes it a genuinely
     independent fallback rather than a second link to the same host.
