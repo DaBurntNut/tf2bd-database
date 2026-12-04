@@ -771,9 +771,9 @@ class WriteOrderTests(unittest.TestCase):
 class UnusableStdoutTests(TempDirTestCase):
     """A stdout that cannot accept the summary must not cost the run its writes.
 
-    The summary is also the ``--report`` file, i.e. the pull request body. If a dead
-    stdout aborted the run after that file was written, the report would describe
-    changes that were never applied -- and it would be published as if they had been.
+    The workflow appends ``--report`` to the job summary and uses it as the
+    pull-request body on successful PR-mode runs. A stream error must not leave
+    a report describing database or snapshot writes that never happened.
     """
 
     def setUp(self):
@@ -828,14 +828,14 @@ class UnusableStdoutTests(TempDirTestCase):
 
 
 class IdempotencyTests(unittest.TestCase):
-    """Running the sync again on its own output must find nothing to do.
+    """A second run on the same inputs should leave both data files unchanged.
 
-    The nightly cron consumes the files a previous run wrote. If a second run
-    still found work, every night would open another pull request -- and the
-    two reports would contradict each other.
+    In production, this matters after a pull request is merged or a manual
+    direct commit is made. Workflow tests cover publication; this test reruns
+    the CLI on its own database and snapshot output and checks the fixed point.
     """
 
-    def test_a_second_run_on_its_own_output_changes_nothing(self):
+    def test_a_second_run_leaves_database_and_snapshot_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             upstream = dumps(
@@ -905,11 +905,11 @@ class IdempotencyTests(unittest.TestCase):
 
 
 class StepOutputTests(unittest.TestCase):
-    """The `changed` output is what makes the workflow open a pull request.
+    """The real CLI must report changes accurately for the workflow to publish.
 
-    It was never asserted from a real run: flipping its `or` to `and` (no PR for
-    a database-only change) or dropping the dry-run guard (a PR from a dry run)
-    both left the suite green.
+    These tests run it against temporary files and pin the `changed` output for
+    database-only, snapshot-only, no-op, and dry-run cases. Workflow tests then
+    check that PR and commit steps honor that output.
     """
 
     def run_sync(self, *, database, snapshot, source, dry_run=False, demote=False):
@@ -919,7 +919,7 @@ class StepOutputTests(unittest.TestCase):
         self.assertIsNotNone(outputs)
         return outputs
 
-    def test_a_database_only_change_still_opens_a_pull_request(self):
+    def test_a_database_only_change_sets_changed_output(self):
         database = dumps({"players": [player("[U:1:1]", ["suspicious"])]})
         upstream = dumps({"players": [player("[U:1:1]", ["cheater"])]})
         values = self.run_sync(database=database, snapshot=upstream, source=upstream)
@@ -927,7 +927,7 @@ class StepOutputTests(unittest.TestCase):
         self.assertEqual(values["modified"], "true")
         self.assertEqual(values["snapshot_changed"], "false")
 
-    def test_a_snapshot_only_change_opens_a_pull_request(self):
+    def test_a_snapshot_only_change_sets_changed_output(self):
         database = dumps({"players": [player("[U:1:1]", ["cheater"])]})
         upstream = dumps({"players": [player("[U:1:1]", ["cheater"])]})
         values = self.run_sync(database=database, snapshot=dumps({"players": []}), source=upstream)
@@ -935,14 +935,14 @@ class StepOutputTests(unittest.TestCase):
         self.assertEqual(values["modified"], "false")
         self.assertEqual(values["snapshot_changed"], "true")
 
-    def test_a_dry_run_never_opens_a_pull_request(self):
+    def test_a_dry_run_keeps_changed_output_false(self):
         database = dumps({"players": [player("[U:1:1]", ["suspicious"])]})
         upstream = dumps({"players": [player("[U:1:1]", ["cheater"])]})
         values = self.run_sync(database=database, snapshot=upstream, source=upstream, dry_run=True)
         self.assertEqual(values["changed"], "false")
         self.assertEqual(values["modified"], "true")
 
-    def test_a_run_with_nothing_to_do_opens_nothing(self):
+    def test_a_run_with_nothing_to_do_keeps_changed_output_false(self):
         database = dumps({"players": [player("[U:1:1]", ["cheater"])]})
         upstream = dumps({"players": [player("[U:1:1]", ["cheater"])]})
         values = self.run_sync(database=database, snapshot=upstream, source=upstream)
@@ -1011,11 +1011,11 @@ class StepOutputTests(unittest.TestCase):
 
 
 class FailureSummaryTests(unittest.TestCase):
-    """A blocked run has to say why on the page the maintainer lands on.
+    """A failed sync needs a diagnostic on the summary page.
 
-    The summary step only prints the report, and a run that stops never
-    writes one, so the summary page was blank and the reason lived in the
-    raw step log.
+    A sync can stop before creating its report. The workflow appends that
+    report only when it exists, so the failure handler must write the reason
+    and details to the job summary itself.
     """
 
     def summary_for(self, *players):
@@ -2124,10 +2124,10 @@ class CliTests(TempDirTestCase):
         self.assertNotIn("Updated snapshot", second[2])
 
     def test_the_no_change_log_line_names_the_database(self):
-        """A snapshot-only run writes a file and opens a PR.
+        """A snapshot-only run writes a file, but makes no player changes.
 
         A bare "No changes: nothing to update." then contradicts both the
-        report body ("No database changes (snapshot refresh only)") and the
+        report ("No database changes (snapshot refresh only)") and the
         ``Updated snapshot …`` line that follows it. The upstream entry here
         is not in the database, so nothing is promoted and only the snapshot
         changes.
@@ -2164,13 +2164,12 @@ class CliTests(TempDirTestCase):
         self.assertEqual(code, 0)
         self.assertIn("Indexed 2 Vorobey hackerpolice SteamIDs", stderr)
 
-    def test_a_database_problem_reaches_the_pull_request(self):
-        """The whole point of the warning is that a human sees it.
+    def test_a_database_problem_reaches_the_run_report(self):
+        """Database warnings must reach the report shown to a human.
 
-        validate() warnings went to the Actions log and nowhere else, and on
-        a day upstream has not changed the bot opens no pull request at all,
-        so nobody would ever look. Rendering the section is tested in
-        test_report; this pins the wiring that carries the warnings to it.
+        The workflow includes this report in the job summary and uses it as the
+        pull-request body when one is opened. ``test_report`` covers rendering;
+        this pins the CLI wiring that passes validation warnings into it.
         """
         self.database.write_text(
             dumps(
@@ -2193,26 +2192,28 @@ class CliTests(TempDirTestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("[!WARNING]", report)
 
-    def test_the_count_includes_warnings_validate_never_kept(self):
-        """validate() stops collecting at its own cap and counts the rest.
+    def test_the_count_includes_problems_folded_into_one_warning(self):
+        """The report counts every contradictory entry named by one warning.
 
-        Forwarding only the kept list would under-report the total, so the
-        pull request would say 100 problems when the file has more.
+        ``validate()`` groups all ``cheater`` + ``suspicious`` entries into a
+        single message and records the remaining entries as folded problems.
+        The report must use ``warning_count``, not the one-item warning list,
+        or it would under-report the total.
         """
-        over_cap = playerlist_module.MAX_VALIDATION_MESSAGES + 1
+        problem_count = playerlist_module.MAX_VALIDATION_MESSAGES + 1
         self.database.write_text(
             dumps(
                 {
                     "$schema": "x",
                     "file_info": {},
-                    "players": [player(f"[U:1:{n + 1}]", ["cheater", "suspicious"]) for n in range(over_cap)],
+                    "players": [player(f"[U:1:{n + 1}]", ["cheater", "suspicious"]) for n in range(problem_count)],
                 }
             ),
             encoding="utf-8",
         )
         code, report, _ = self.run_cli("--source", str(self.source), "--dry-run")
         self.assertEqual(code, 0)
-        self.assertIn(f"{over_cap} problems found in", report)
+        self.assertIn(f"{problem_count} problems found in", report)
 
     def test_a_count_of_one_reads_as_one(self):
         """Every count in these lines agrees with its noun.
@@ -2681,7 +2682,7 @@ class LifecycleTests(TempDirTestCase):
         self.git("add", "-A")
         self.git("commit", "-qm", "baseline")
 
-        # Run 1 applies the promotion and commits the updated baseline.
+        # Run 1 applies the promotion; commit its output to simulate an accepted PR.
         self.run_bot()
         self.assertEqual(self.players()["[U:1:100]"]["attributes"], ["cheater"])
         self.git("add", "-A")

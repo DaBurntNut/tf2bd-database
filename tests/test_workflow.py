@@ -1593,9 +1593,10 @@ class RepositoryDataTests(unittest.TestCase):
         Dropping the guard from one step is the mirror image: a dry run quietly
         opens a real pull request against the default branch.
 
-        The checker's own tests never read this file -- they exercise the Python
-        that decides, not the YAML that acts on the decision -- so without this
-        the whole dry-run promise rests on a comment.
+        The version-check tests read this workflow to verify the pin and its
+        one-line rewrite, but they do not cover these publishing guards. This
+        contract test pins the YAML behavior so the dry-run promise is not just
+        a comment.
         """
         check = (self.ROOT / ".github/workflows/python-version-check.yml").read_text(encoding="utf-8")
 

@@ -194,11 +194,11 @@ def _open_github_output(path: str) -> TextIO:
 
 
 def _write_failure_summary(message: str, details: Sequence[str] = ()) -> None:
-    """Put the reason a blocked run stopped on the run's summary page.
+    """Put the reason a failed sync stopped on the run's summary page.
 
-    The summary step only prints a report, and a run that stops never writes
-    one, so a maintainer clicking the failed run lands on a blank page with
-    the reason buried in the raw step log.
+    The workflow appends a report to the summary only when that file exists.
+    A sync failure can happen before the report is written, so this helper
+    publishes the diagnostic instead of leaving it buried in the step log.
 
     Never raises. This runs while the process is already failing, and a
     second failure here would replace a precise diagnostic with a worse one.
@@ -783,16 +783,15 @@ def run(args: argparse.Namespace) -> int:
         demotion_blocked=(bool(args.demote) and previous_index is not None and bool(removed_upstream) and not removed),
     )
 
-    # Print before the report file is written. Showing the summary cannot fail in a way
-    # that needs to abort anything: a closed stdout raises here, and aborting AFTER the
-    # report file was written used to leave a report describing changes that were never
-    # applied -- the file is also the pull request body, so it would have been published
-    # as if the sync had happened. Failing before any file is written keeps the two in
-    # step. Flush before the outcome logging: stdout is block-buffered when it is a pipe
+    # Print before writing the report file. Stdout errors are best-effort here, but
+    # keeping this order means a future fatal-print change cannot leave a report
+    # describing data writes that never ran: the workflow appends --report to the
+    # job summary and uses it as the pull-request body on successful PR-mode runs.
+    # Flush before the outcome logging: stdout is block-buffered when it is a pipe
     # or a workflow log file, while stderr (where log records go) is not, so without this
     # the summary and the "Updated ..." lines could reach the reader out of order.
-    # No usable stdout (closed or broken) is not fatal on its own: the --report file
-    # below still carries the same summary, which is what gets published.
+    # If stdout is unusable, suppress it; when --report is supplied (as in CI), the
+    # file remains available to the workflow summary and pull-request action.
     with contextlib.suppress(OSError, ValueError):
         print(body, end="", flush=True)
     if args.report:

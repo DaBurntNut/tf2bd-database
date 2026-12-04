@@ -24,20 +24,22 @@ default branch (`master`) that change the database or snapshot also trigger the
 workflow; unrelated pushes do not. If a push changes the snapshot, or its
 diff cannot be verified, that push-triggered run stops and requests maintainer
 review instead of syncing with the baseline in that run. When an automatic
-sync has changes to publish, it opens or updates a pull request. The schedule
-asks for **05:23 UTC**, but GitHub queues scheduled jobs, and how long it
-queues depends on the repository rather than on the schedule: one repository
-running this exact cron line started its last ten runs between **06:10 and
-06:53 UTC**, about an hour late, while another, running the identical line,
-started between **12:19 and 16:13 UTC**, a median of **8.5 hours** late. Read it as "once a day"; nothing in the
-bot depends on the time of day. Scheduled runs do not change the default
-branch until you merge their pull request. The bot rebuilds its pull request
-branch from the default branch every time it has something to publish, so a
-commit pushed onto that branch is replaced by the next run: correct the entry
-on the default branch, or merge first and then edit. A manual run from the
-default branch (**Actions → Run workflow**) can instead open a pull request,
-commit directly, or only report a dry run; a dispatch from another branch runs
-read-only checks but never the write-capable sync.
+sync has changes to publish, it tries to open or update a pull request. If PR
+creation fails, the fallback tries to push the bot branch; on success, it adds
+a compare link to the job summary for opening the PR manually. The schedule
+asks for **05:23 UTC**, but GitHub queues scheduled jobs. Their delays depend
+on the repository: one repository running this exact cron line started its
+last ten runs between **06:10 and 06:53 UTC**, about an hour late, while another
+running the identical line started between **12:19 and 16:13 UTC**, a median of
+**8.5 hours** late. Read it as "once a day"; nothing in the bot depends on the
+time of day. Scheduled syncs do not directly change the default branch; merge
+their pull request to publish any changes. In pull-request mode, each sync with
+changes to publish rebuilds the bot branch from the default branch, replacing
+commits pushed onto that branch.
+Correct the entry on the default branch, or merge first and then edit.
+A manual run from the default branch (**Actions → Run workflow**) can instead
+open a pull request, commit directly, or only report a dry run; a dispatch from
+another branch runs read-only checks but never the write-capable sync.
 
 | Existing local attributes for a matching SteamID | Result |
 | --- | --- |
@@ -86,7 +88,8 @@ word mode). The database's stored examples use the form
 format is not validated by the sync beyond the prefix-and-single-line rule
 above.
 
-The pull request summarizes each change in tables with the SteamID, last known
+The run report—shown in the job summary and used as the pull-request body when
+one is opened—summarizes each change in tables with the SteamID, last known
 name, tags before/after, Steam profile and SteamHistory links, and upstream
 proof values. The full diff remains the complete record. The promotion table's
 proof values come from Vorobey's list, never from this database's own `proof`
@@ -111,24 +114,25 @@ is the last accepted byte-for-byte copy of Vorobey's list. When it can safely
 advance the baseline, the sync refreshes the snapshot with the current upstream
 bytes. If upstream removals are present while demotion is disabled, or the
 guard vetoes those candidates, the baseline stays put so the IDs remain
-candidates. When refreshed, the snapshot
-is published with any database changes from that run (in the same pull request
-or direct commit). Upstream
-proof values stay in the pull request for review and are never written into the
-database.
+candidates. When refreshed, the snapshot is published with any database
+changes from that run (in the same pull request or direct commit). Upstream
+proof values stay in the report as review evidence and are never written into
+the database.
 
-A promotion only changes `attributes` — never local `proof`. Each promotion
-row displays up to 10 distinct, nonempty string values from the upstream
-`proof` list, after trimming and bounding each value to 501 characters for the
-change record. Duplicate values already shown, blank values and non-string
-values are skipped; after the 10-value cap, further values that do not match
-one already shown are counted as omitted. The change record retains the values
-shown and the omitted count, not the remaining values. Clickable URLs use the
-label `proof` when there is one shown value, or `proof N` for their position
-when several values are shown, regardless of destination. A URL that passes
-the safety checks links to its upstream address, except a recognized YouTube
-video link, which is rewritten to YouTube's short form
-(`https://youtu.be/<id>`), a faithful alias that keeps the Markdown short.
+For the promoted entry, the policy changes `attributes` and never writes
+local `proof`. The policy orders attributes on entries it changes, and the sync
+sorts the player list by SteamID. Each promotion row displays up to 10 distinct,
+nonempty string values from the upstream `proof` list, after trimming and
+bounding each value to 501 characters for the change record. Blank and
+non-string values are skipped, as are duplicates already shown. After the
+10-value cap, each further value not among the shown values increments the
+omitted count. The change record retains the shown values and that count, not
+the remaining values. Clickable URLs use the label `proof` when there is one
+shown value, or `proof N` for their position when several values are shown,
+regardless of destination. A URL that passes the safety checks links to its
+upstream address; a recognized YouTube video link is rewritten to YouTube's
+short form (`https://youtu.be/<id>`), a faithful alias that keeps the Markdown
+short.
 Oversized, malformed or credential-redacted values are shown as inert text or
 code instead of clickable links, and may be shortened.
 
@@ -221,14 +225,15 @@ than from the raw totals, so the line can never contradict itself.
 - **Checked changes** — a pull request touching `scripts/`, `tests/`,
   `playerlist.garou3299.json`, `rules.garou3299.json`,
   the hackerpolice snapshot, `pyproject.toml`, `.gitattributes`, `.gitignore`,
-  `.github/dependabot.yml` or the workflow runs ruff, `mypy --strict`,
-  a bandit security scan, vulture (dead code), the tests under a branch-coverage
-  gate whose floor is 95 %, and a second pass of the suite with the clock ticking
-  on every read (so a test cannot depend on the minute standing still), in a
-  read-only job. The same checks gate every scheduled, data-push-triggered,
-  and manual sync; only the separate sync job gets write permissions. A
-  README-only change runs no checks: no test reads this file, so prose edits
-  never spend a check run.
+  `.github/dependabot.yml`, or any file under `.github/workflows/` runs ruff,
+  `mypy --strict`, a bandit security scan, vulture (dead code), the tests under
+  a branch-coverage gate whose floor is 95 %, and a second pass of the suite
+  with the clock ticking on every read (so a test cannot depend on the minute
+  standing still), in a read-only job. Workflow YAML is scanned for bot
+  ownership; full workflow-contract checks apply to the two bot-owned files.
+  The same checks gate every scheduled, data-push-triggered, and manual sync;
+  only the separate sync job gets write permissions. A README-only change runs
+  no checks: no test reads this file, so prose edits never spend a check run.
 - **Pinned actions** — the workflow uses each action at a commit SHA, not at a
   movable tag, and Dependabot bumps those pins weekly; a compromised release in
   someone else's repository cannot run code here with a write token.
@@ -295,12 +300,14 @@ selects the highest newer series that every pinned tool declares support for;
 if the newest available series is blocked, an earlier newer series can still be
 selected. There is no fixed "newest minus one" rule or requirement to upgrade
 one series at a time. Once every pinned tool declares support for a newer
-target, the workflow prepares a pull request (unless manually dispatched in
-dry-run mode) with the full-suite and real-sync comparison results. The PR
-step is not gated on those evidence checks: a PR can still be opened when the
-suite, proposed-version sync, or comparison fails; its body flags the failure,
-and the workflow run ends red. Review and resolve that
-evidence before treating the version change as ready.
+target, the workflow tries to open a pull request (unless manually dispatched
+in dry-run mode) with the full-suite and real-sync comparison results. If PR
+creation fails, the fallback tries to push the upgrade branch and provides a
+compare link if that push succeeds. The PR step is not gated on those evidence
+checks: a pull request can still be opened when the full suite, proposed-version
+sync, or comparison fails; its body flags the failure, and the workflow run
+ends red. Review and resolve that evidence before treating the version change
+as ready.
 
 The interface (`--help` prints the long version):
 
@@ -328,8 +335,7 @@ or an output that cannot be written. Outputs are
 written in report → database → snapshot order. A failure can leave an earlier
 atomic output updated (including the report, or the database if the final
 snapshot write fails), but the snapshot can never advance before the database.
-A stdout that is closed or broken is the one exception: printing the summary is
-allowed to fail, because `--report` carries the same text, and aborting there
-would have left a report describing changes that were never written.
+A closed or broken stdout is suppressed so it cannot abort the file writes. In
+CI, `--report` carries the same summary independently of stdout.
 Keeping an old snapshot only re-evaluates removals next run; advancing it before
 the database write could lose them.

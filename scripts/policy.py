@@ -33,9 +33,11 @@ current usable-ID index). A local entry whose SteamID is outside the previous
 snapshot is not a demotion candidate; this policy does not infer its origin.
 
 This module never authors proof text. Upstream proof display values are
-carried in ``Change`` records and published in the pull request only, so a
-promotion cannot add a proof value to a local entry. Demotion only removes
-proof values that fail the retention rule and deletes the key when none remain.
+carried in ``Change`` records for review output and are never stored in the
+local database. For a demotion candidate retained with ``racist``, proof
+values that fail the retention rule are removed; if a present ``proof`` key
+has no values left, it is deleted. A candidate tagged ``cheater`` without
+``racist`` is removed whole, including its proof.
 """
 
 from __future__ import annotations

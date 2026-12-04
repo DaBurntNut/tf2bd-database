@@ -1337,9 +1337,9 @@ class DeclaredSchemaTests(unittest.TestCase):
     def test_a_stray_key_outside_the_entries_is_named(self):
         """additionalProperties:false applies to the file, not only to an entry.
 
-        One unexpected key beside "players", or one inside "file_info", and the
-        editor refuses the whole file: every subscriber loses the list rather
-        than one row. Entry-level keys were already reported; these two levels
+        One unexpected key beside "players", or one inside "file_info", makes
+        the entire document fail schema validation, not just the entry that
+        contains it. Entry-level keys were already reported; these two levels
         have no entry to hang the message off and were silent.
         """
         base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
@@ -1403,10 +1403,10 @@ class DeclaredSchemaTests(unittest.TestCase):
             ),
         )
 
-    def test_a_file_info_the_schema_refuses_is_flagged_without_failing(self):
+    def test_invalid_present_file_info_shapes_warn_without_failing(self):
         base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
 
-        for value in ("nope", 7, [], True):
+        for value in (None, "nope", 7, [], True):
             with self.subTest(file_info=value):
                 result = validate({**base, "file_info": value})
                 self.assertEqual(result.errors, [])
@@ -1421,13 +1421,14 @@ class DeclaredSchemaTests(unittest.TestCase):
                     result.warnings,
                 )
 
-    def test_the_envelope_check_stays_quiet_on_what_the_schema_allows(self):
-        """A partial database is a legal input; only *extra* keys are reported.
+    def test_the_envelope_check_does_not_warn_about_omitted_fields(self):
+        """The envelope check is intentionally narrower than JSON Schema.
 
-        Every fixture here is a bare ``{"players": [...]}``, and the sync holds
-        one too while it works. Reporting a missing ``$schema`` or a missing
-        ``file_info`` would make the common case noisy for a mistake a human
-        makes once and the editor names immediately.
+        The declared schema requires ``$schema`` and ``players``, but this
+        runtime validator also sees partial in-memory objects and deliberately
+        ignores a missing ``$schema``. The shipped database's schema URL is
+        checked separately. ``file_info`` is optional in the schema, so it may
+        also be omitted.
         """
         full = {
             "$schema": "https://example.invalid/playerlist.schema.json",

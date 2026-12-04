@@ -132,8 +132,8 @@ SCHEMA_STEAMID = re.compile(r"\[[A-Za-z]:\d:\d+(?::\d+)?\]")
 SCHEMA_LAST_SEEN_KEYS = frozenset({"player_name", "time"})
 SCHEMA_ENTRY_KEYS = frozenset({"attributes", "last_seen", "proof", "steamid"})
 # The schema sets additionalProperties:false at every level, not just inside an
-# entry. A stray key beside "players", or inside "file_info", makes the editor
-# reject the whole file -- every subscriber loses the list, not one row.
+# entry. A stray key beside "players" or inside "file_info" makes the entire
+# document fail schema validation, not just the entry that contains it.
 SCHEMA_TOP_LEVEL_KEYS = frozenset({"$schema", "file_info", "players"})
 SCHEMA_FILE_INFO_KEYS = frozenset({"authors", "description", "title", "update_url"})
 
@@ -1100,28 +1100,30 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
     """Warn about the file-level shape the declared schema refuses.
 
     Per-entry keys are checked beside the entry that owns them. These two
-    levels have no entry to hang off, and the editor treats them exactly as
-    harshly: additionalProperties:false means one stray key at the top, or one
-    inside file_info, and the file will not load at all.
+    levels have no entry to hang off: ``additionalProperties: false`` means one
+    stray key at the top or inside ``file_info`` makes the entire document fail
+    schema validation, not just the entry that contains it.
 
     Warn rather than fail, matching every other schema-shape check here. The
     sync reads and writes the file perfectly well either way, so a typo in a
-    hand-edited header must not stop the bot publishing -- it must only be
-    impossible to miss.
+    hand-edited header must not stop the bot publishing; it should be surfaced
+    as a warning for review.
 
-    Only *unexpected* keys are reported, never missing ones. A caller may hold
-    a partial database -- every fixture in the suite is one -- and the schema's
-    required "$schema" is something a human deletes rather than a bot drops,
-    which the editor reports plainly the moment the file loads. An extra key is
-    the one that is easy to add and invisible afterward.
+    This helper reports unexpected keys and the invalid ``file_info`` shapes
+    it checks, but it is not a full JSON Schema validator. The declared schema
+    requires ``$schema`` and ``players`` (with ``players`` enforced separately
+    by ``validate()``); ``file_info`` is optional. This runtime check
+    intentionally tolerates a missing ``$schema`` because it also sees partial
+    in-memory databases. The sync-owned file's schema URL is checked separately
+    in the test suite. An extra key, by contrast, is easy to add and overlook.
     """
     unexpected_top = sorted(set(database) - SCHEMA_TOP_LEVEL_KEYS)
     if unexpected_top:
         result.add_warning(f"the file has unexpected top-level {_unexpected_keys(unexpected_top)}")
 
-    file_info = database.get("file_info")
-    if file_info is None:
+    if "file_info" not in database:
         return
+    file_info = database["file_info"]
     if not isinstance(file_info, dict):
         result.add_warning("'file_info' is not an object")
         return
