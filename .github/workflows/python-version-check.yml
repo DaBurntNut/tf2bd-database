@@ -1,36 +1,32 @@
-# Propose a Python upgrade once every pinned tool supports a newer series.
+# Propose a Python upgrade only when every pinned tool declares support for a
+# newer series.
 #
-# The sync workflow pins ONE Python version for both its jobs. This decides
-# when that line may move: monthly, it asks each tool pinned in pyproject.toml
-# whether it supports a newer series, and opens a pull request only when they
-# all do. Otherwise it writes a line to the run log and stops.
+# Both jobs in the sync workflow use one Python version. Each month, this check
+# reads that pin and the CI tool pins in pyproject.toml, then proposes the
+# highest available stable series above the current pin that every tool
+# declares support for. If none qualifies, it reports no upgrade and leaves
+# the workflow unchanged.
 #
-# Monthly, not yearly: a checker nobody looks at can sit broken for as long as
-# its interval, and a year of silence is indistinguishable from a year of good
-# news. A month is short enough to notice.
+# The workflow does not commit to the default branch. It opens a pull request
+# for review with two pieces of evidence:
 #
-# It NEVER commits to the default branch. The whole point is a pull request a
-# human reads, with evidence attached:
-#
-#   1. the full suite runs on the proposed version, and
+#   1. the full test suite runs on the proposed version; and
 #   2. the production sync runs on both versions using the same downloaded
-#      upstream snapshot. Database and snapshot bytes must match exactly; the
-#      reports are compared after masking only their run-timestamp line.
+#      upstream snapshot. Database and snapshot bytes must match exactly, and
+#      the reports are compared after masking only their run-timestamp line.
 #
 # The suite uses test inputs; the sync comparison checks one real upstream
-# input. That is additional evidence, not proof of equivalence for every list.
-#
-# Nothing merges itself. A red check means the upgrade needs a human; the pull
-# request waits until one closes or fixes it.
+# input. This is additional evidence, not proof of equivalence for every list.
+# A failed check requires review; the workflow does not merge the pull request.
 
 name: Python version check
 
 on:
   schedule:
     # Nominally 06:00 UTC on the 1st. GitHub may delay scheduled jobs, so read
-    # this as a monthly run, not a precise time. Nothing here depends on running
-    # before or after the daily sync: this job copies the database and snapshot
-    # into a temporary directory and never writes either, so they cannot collide.
+    # this as a monthly run, not a precise time. The sync comparison uses
+    # temporary copies of the database and snapshot, so it does not modify the
+    # data files used by the daily sync.
     - cron: "0 6 1 * *"
   workflow_dispatch:
     inputs:
@@ -39,7 +35,7 @@ on:
         type: boolean
         default: false
 
-# Least privilege by default: no job may read or write more than its own block.
+# Grant no workflow-level token permissions; each job declares what it needs.
 permissions: {}
 
 env:
@@ -69,9 +65,9 @@ jobs:
           # Always the default branch: a manual dispatch may start from another
           # ref, and the version this proposes to change lives on the default one.
           ref: ${{ github.event.repository.default_branch }}
-          # Credentials are kept because the fallback step pushes with git.
-          # The alternative -- pasting a token into the remote URL -- is one
-          # bad error message away from printing it. Matches the sync job.
+          # The fallback push uses checkout's persisted Git credentials. Keep
+          # the token in Git configuration rather than embedding it in a remote
+          # URL, where command output could expose it. This matches the sync job.
 
       - name: Read the pinned version
         id: pinned
@@ -96,9 +92,9 @@ jobs:
         with:
           python-version: ${{ steps.pinned.outputs.current }}
 
-      # A failure here must be loud. A version check that quietly stops checking
-      # looks exactly like a version check that keeps finding nothing.
-      - name: Ask each pinned tool which Pythons it supports
+      # Let failures propagate so the workflow cannot mistake a failed check
+      # for a result with no available upgrade.
+      - name: Check each pinned tool's declared Python support
         id: check
         run: |
           python3 scripts/python_version_check.py \
@@ -115,7 +111,7 @@ jobs:
           fi
 
       # ----------------------------------------------------------------------
-      # Everything below runs only when an upgrade is actually available.
+      # Proposal and comparison steps run only when an upgrade is available.
       # ----------------------------------------------------------------------
 
       - name: Download today's upstream list ONCE
@@ -140,14 +136,13 @@ jobs:
 
       - name: Run the real sync on the CURRENT version
         if: steps.check.outputs.upgrade == 'true'
-        # A real write, not a dry run: the database is the file people download,
-        # and a runtime difference in how it is serialized would never reach the
-        # report. Each version works in its own directory on its own copy, under
-        # IDENTICAL RELATIVE PATHS -- the report prints the path it was given, so
-        # absolute paths would make every comparison fail on filenames alone.
+        # Run a real sync, not a dry run, so the comparison includes serialized
+        # database and snapshot outputs. Each interpreter works on a separate
+        # copy in its own directory, using the same relative paths; the report
+        # includes those paths, so different absolute paths would create a false
+        # comparison failure.
         #
-        # --demote matches the scheduled job. A harness that drops the real
-        # flags stops exercising the behavior it claims to be comparing.
+        # Keep --demote to match the scheduled sync's behavior.
         run: |
           mkdir -p "$RUNNER_TEMP/current"
           cp "$DATABASE" "$RUNNER_TEMP/current/database.json"
@@ -188,28 +183,28 @@ jobs:
       - name: Run the full suite on the proposed version
         id: suite
         if: steps.check.outputs.upgrade == 'true'
-        # Recorded, not fatal. Failing evidence belongs in the pull request
-        # where somebody reads it, not only in a run log nobody opens; the run
-        # is still failed at the end. Standard library only, so no tooling has
-        # to be installed first. ruff, mypy, bandit, coverage and vulture are
-        # left out here because the sync workflow's pull_request checks normally
-        # start automatically for PRs created with a separate BOT_TOKEN. Events
-        # triggered by GITHUB_TOKEN generally do not start follow-on runs:
-        # workflow_dispatch and repository_dispatch are exceptions, and some
-        # automated pull_request runs may require approval. This workflow
-        # records the suite and sync comparison itself in the PR body.
+        # Continue after failures so the workflow can record them in the
+        # proposal body; the final gate still fails the run. This suite uses
+        # only the standard library, so it needs no extra tooling. Ruff, mypy,
+        # bandit, coverage, and vulture are run by the sync workflow's
+        # pull_request checks when those checks are triggered.
+        # PRs created with BOT_TOKEN normally trigger them; GITHUB_TOKEN events
+        # generally do not start follow-on workflows, except
+        # workflow_dispatch and repository_dispatch. Some automated pull_request
+        # runs may also require approval. This workflow records its own suite
+        # and sync-comparison results in the PR body.
         continue-on-error: true
         run: python3 -m unittest discover -s tests -q
 
       - name: Run the real sync on the PROPOSED version
         id: sync_proposed
         if: steps.check.outputs.upgrade == 'true'
-        # Same inputs, same relative paths, same flags -- only the interpreter
-        # differs. That is the whole experiment.
+        # Reuse the same input bytes, relative paths, and flags as the current
+        # version; the interpreter is the only intended difference.
         #
-        # Recorded rather than fatal: the sync failing outright on the new
-        # version is the loudest possible result, and it has to reach the pull
-        # request. The comparison below turns a missing report into a failure.
+        # Continue after a failure so the proposal body can record it. The
+        # comparison step detects a failed sync or missing report, and the
+        # final gate marks the workflow as failed.
         continue-on-error: true
         run: |
           mkdir -p "$RUNNER_TEMP/proposed"
@@ -226,11 +221,10 @@ jobs:
       - name: Compare the two sync outputs
         id: compare
         if: steps.check.outputs.upgrade == 'true'
-        # The decisive evidence, and the reason this is a pull request rather
-        # than a commit. The database and the snapshot are compared RAW -- no
-        # masking, no normalizing, no tolerance. Only the report gets the one
-        # concession it has to: it stamps the minute it ran, and --compare
-        # fails if that line is not found exactly once.
+        # This comparison is part of the review evidence. Compare database and
+        # snapshot files byte-for-byte, without normalization. Mask only the
+        # report's run-timestamp line; --compare fails unless it appears exactly
+        # once.
         #
         # Recorded rather than fatal, for the same reason as the suite above.
         continue-on-error: true
@@ -275,14 +269,14 @@ jobs:
               echo "  The report comparison ignores only its run-timestamp line. Read the run: $RUN_URL"
             fi
             echo
-            echo "Nothing here merges itself. A red check means the upgrade needs a human."
+            echo "This workflow does not merge the pull request. Review any failed evidence before merging."
           } > "$RUNNER_TEMP/pull-request-body.md"
 
       - name: Open a pull request
         id: pr
         if: steps.check.outputs.upgrade == 'true' && !inputs.dry_run
-        # Mirrors the sync workflow: a fork or a blocked token must not fail the
-        # run silently, so the fallback below prints a link instead.
+        # Allow the PR action to fail so the fallback can try a branch push
+        # and provide a compare link if the push succeeds.
         continue-on-error: true
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
@@ -304,11 +298,9 @@ jobs:
 
       - name: Push the branch and link a manual pull request
         if: steps.check.outputs.upgrade == 'true' && !inputs.dry_run && steps.pr.outcome == 'failure'
-        # Mirrors the sync workflow's fallback, including the parts that look
-        # redundant: -B rather than -b because the action may have
-        # created the branch before it failed, and an explicitly fetched lease
-        # because a bare --force-with-lease has nothing to compare against when
-        # the ref was never fetched -- which makes it a plain force push.
+        # Use -B so the branch can be reset if the PR action created it before
+        # failing. Fetch its remote ref explicitly and use that SHA as the lease;
+        # without a fetched ref, a bare --force-with-lease has no expected value.
         env:
           CURRENT: ${{ steps.pinned.outputs.current }}
           TARGET: ${{ steps.check.outputs.target }}
@@ -320,7 +312,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Check the worktree, not only the branch ref; the action may already have committed.
+          # Commit any remaining worktree changes. If the PR action already
+          # committed the file, the branch check below reuses that commit.
           if [ -n "$(git status --porcelain -- "$WORKFLOW")" ]; then
             git checkout -B "$BOT_BRANCH"
             git add -- "$WORKFLOW"
@@ -353,9 +346,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fail the run if the evidence did not hold
-        # Last, after the pull-request attempt and branch fallback, so any
-        # published proposal carries the failure before the run goes red. A
-        # silent pass would leave a changed output looking safe to merge.
+        # Run after the pull-request attempt and fallback so any published
+        # proposal records the evidence results before the workflow fails.
         if: always() && steps.check.outputs.upgrade == 'true'
         env:
           SUITE: ${{ steps.suite.outcome }}
@@ -368,14 +360,10 @@ jobs:
             echo "::error::The test suite did not pass on the proposed Python version."
             failed=1
           fi
-          # Checked here as well as inside the compare step. The compare step
-          # refuses to run when the sync failed, so this is unreachable while
-          # that guard stands -- but it is the guard standing, not this job's
-          # own logic, that keeps a crashed sync from passing. Naming all three
-          # evidence steps in the one place that decides red or green means an
-          # edit to the compare script cannot quietly turn a broken upgrade
-          # green, and the error names the step that actually failed instead of
-          # blaming the comparison for a sync that never produced output.
+          # Check the sync outcome independently of the comparison step. The
+          # comparison also refuses to proceed after a failed sync, but this
+          # gate must still fail if that guard changes. Report sync failures
+          # separately from comparison failures.
           if [ "$SYNC_PROPOSED" != "success" ]; then
             echo "::error::The sync did not complete on the proposed Python version."
             failed=1

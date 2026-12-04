@@ -1092,8 +1092,8 @@ class ValidateTests(unittest.TestCase):
                 self.assertIn("has no attributes", result.errors[0])
 
     def test_unknown_attribute_is_only_a_warning(self):
-        # Any string that is not one of KNOWN_ATTRIBUTES will do; it is spelled
-        # out here so nobody mistakes it for a tag this project recognizes.
+        # Any string outside KNOWN_ATTRIBUTES is suitable; use an explicit
+        # placeholder to distinguish it from a recognized tag.
         result = validate({"players": [{"steamid": "[U:1:1]", "attributes": ["not-a-real-attribute"]}]})
         self.assertEqual(result.errors, [])
         self.assertEqual(len(result.warnings), 1)

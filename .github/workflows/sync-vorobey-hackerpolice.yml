@@ -4,9 +4,11 @@ name: Sync Vorobey hackerpolice
 # Keep upstream evidence in the report, never in the database.
 # Advance the byte-exact snapshot only when safe.
 # Read-only checks gate the write-capable sync job.
-# PR creation needs the Actions PR setting or BOT_TOKEN with contents/pull-requests write access.
-# If automatic PR creation or update fails, the fallback tries to push a branch and links it if that succeeds.
-# Pin actions to commit SHAs; Dependabot updates the pins and release annotations.
+# To create PRs with GITHUB_TOKEN, enable the repository setting; otherwise,
+# provide BOT_TOKEN with contents and pull-requests write access.
+# If automatic PR creation or update fails, the fallback tries to push a branch
+# and adds a compare link if the push succeeds.
+# Pin actions to commit SHAs; Dependabot updates each SHA and version comment.
 
 on:
   schedule:
@@ -64,19 +66,19 @@ on:
       # explicitly named bot-owned workflows.
       - ".github/workflows/**"
 
-# Least privilege by default: no job may read or write more than its own block.
+# Grant no workflow-level token permissions; each job declares what it needs.
 permissions: {}
 
-# The ONE Python version for both jobs: the checks and the write-capable sync.
-# Two numbers only, so every patch release (security fixes included) is picked
-# up without editing anything. Never pin the third number.
+# Use one major.minor version for both jobs so setup-python selects the latest
+# patch release, including security updates, without changing this pin.
 #
 # The monthly checker in .github/workflows/python-version-check.yml proposes
-# the highest available stable series newer than this pin that EVERY tool pinned
-# in pyproject.toml's [dependency-groups.ci] declares support for. It normally
-# opens a human-reviewed pull request when one qualifies (unless manually
-# dispatched in dry-run mode). It does not gate manual pin edits. The bot
-# changes only this version line; evidence checks still need review.
+# the highest available stable series above this pin that every tool in
+# pyproject.toml's [dependency-groups.ci] declares support for. It opens a
+# pull request for review when a target qualifies, except during manual dry
+# runs. Manual changes to the pin remain possible. Automated proposals change
+# only this line; review the recorded test and sync-comparison evidence before
+# merging.
 env:
   PYTHON_VERSION: "3.14"
 
@@ -156,7 +158,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      # contents:write is required to read the default branch AND push the bot branch.
+      # contents:write is needed to push the bot branch or commit directly; it
+      # also permits reading the default branch.
       contents: write
       # pull-requests:write is required to open/close the bot pull request.
       pull-requests: write
@@ -319,7 +322,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Check the worktree, not only the branch ref; the action may already have committed changes.
+          # Commit any remaining worktree changes. If the PR action already
+          # committed the outputs, the branch check below reuses that commit.
           if [ -n "$(git status --porcelain -- "$DATABASE" "$SNAPSHOT")" ]; then
             git checkout -B "$BOT_BRANCH"
             # Stage only the two bot-owned outputs; broad adds could include
@@ -376,7 +380,7 @@ jobs:
       - name: Close a stale bot pull request
         # A later sync can stale an unmerged bot PR; merging it could undo newer upstream state or manual fixes.
         if: steps.sync.outcome == 'success' && env.DRY_RUN_INPUT != 'true' && (steps.sync.outputs.changed != 'true' || (env.MODE == 'commit' && steps.direct_commit.outcome == 'success'))
-        # Keep cleanup best-effort; permission failures must not fail a successful sync.
+        # Keep cleanup best-effort; its failure must not fail a successful sync.
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
@@ -390,25 +394,20 @@ jobs:
             echo "Closed stale bot pull request #$number." >> "$GITHUB_STEP_SUMMARY"
           done
 
-      - name: Correct the summary when the changes could not be saved
-        # The report is appended before anything publishes, and it states the
-        # new entries as fact: "updated", "attributes are changed". If a later
-        # step fails, that page is still the whole story a maintainer gets, and
-        # it reads exactly like a run that worked. A red cross elsewhere in the
-        # interface is not an answer for someone who came here to find out what
-        # happened. Last step in the job, so failure() can see every publisher.
+      - name: Qualify the summary after a post-sync failure
+        # The report is added before publishing and describes the changes the
+        # sync computed. If a later step fails, clarify that the report does not
+        # confirm publication. Keep this last so failure() reflects all earlier
+        # steps.
         if: failure() && steps.sync.outcome == 'success'
         run: |
           set -euo pipefail
           {
             echo ""
             echo "> [!CAUTION]"
-            echo "> **This run saved nothing.**"
+            echo "> **The report does not confirm publication.**"
             echo ">"
-            echo "> The changes in the report above were worked out correctly, but saving"
-            echo "> them failed: \`$DATABASE\` and \`$SNAPSHOT\` on \`$BASE_BRANCH\` are"
-            echo "> unchanged. The next run redoes the same work."
-            echo ">"
-            echo "> Why: see the step with a red cross in this run's log. Usually Actions"
-            echo "> write permission or a branch protection rule, not the player data."
+            echo "> It describes the changes the sync computed. Check the failed step and"
+            echo "> repository state before retrying; an earlier publishing step may have"
+            echo "> pushed a branch or opened a pull request."
           } >> "$GITHUB_STEP_SUMMARY"

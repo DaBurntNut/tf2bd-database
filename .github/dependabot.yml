@@ -1,6 +1,7 @@
-# Dependabot updates SHA-pinned actions and their release annotations, and the
-# CI check tooling pinned in pyproject.toml.
-# Runtime scripts use only the standard library, so nothing here ships to users.
+# Dependabot updates SHA-pinned GitHub Actions references and their version
+# comments, as well as the CI tools pinned in pyproject.toml.
+# Runtime scripts use only the standard library; these updates do not change
+# the tools installed for users of the database.
 version: 2
 
 updates:
@@ -17,8 +18,9 @@ updates:
         patterns:
           - "*"
 
-  # Without this entry the five tool pins have no owner and rot silently: the
-  # workflow installs exact versions, so nothing would ever propose a newer one.
+  # Track the exact CI-tool versions pinned in pyproject.toml so Dependabot
+  # can propose updates. Without this entry, those pins receive no automated
+  # updates.
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
@@ -26,7 +28,7 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "ci"
-    # One pull request per week for the whole toolchain, not five.
+    # Group scheduled CI-tool version updates into one pull request.
     groups:
       check-tools:
         patterns:

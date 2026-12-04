@@ -51,12 +51,12 @@ _NEEDS_CHECKER = "needs scripts/python_version_check.py, which the daily sync ne
 
 
 class WorkflowContractTests(unittest.TestCase):
-    """The workflow is code too, and part of the bot's behavior and security.
+    """Workflow definitions are executable configuration and part of the bot's
+    behavior and security.
 
-    A renamed CLI flag, a step output nobody writes any more, a report path that
-    drifted from the pull-request body, an unpinned action or a check that no
-    longer gates publishing could break the bot silently. Pin the contract in
-    the suite instead.
+    A changed CLI flag, stale step output, mismatched report path, unpinned
+    action, or check that no longer gates publishing can break the bot without
+    an obvious failure. This suite verifies those contracts.
     """
 
     root = Path(__file__).resolve().parent.parent
@@ -225,11 +225,9 @@ class WorkflowContractTests(unittest.TestCase):
             for step in steps
             if re.match(r"name: (?:Open or update pull request|Push branch|Commit directly)", step)
         ]
-        # Whatever a step is called, opening or updating the pull request
-        # (the shared action) or pushing a branch (the fallback and the
-        # direct commit) publishes. Finding the steps this way catches a
-        # rename that would drop one from the name scan, and any publishing
-        # step added later that nobody remembered to add to it.
+        # Any step that opens or updates a pull request or pushes a branch
+        # publishes changes. Finding publishers by effect catches renamed
+        # steps and new publishing steps that are missing from the name scan.
         by_effect = [
             step
             for step in steps
@@ -354,32 +352,28 @@ class WorkflowContractTests(unittest.TestCase):
         )
         self.assertIn("--allow-mass-demotion", source, "keep the flag for anyone running it by hand")
 
-    def test_a_run_that_could_not_save_says_so_on_the_page_it_already_wrote(self):
-        """A red cross is not an explanation; the page has to retract itself.
+    def test_post_sync_failure_marks_the_report_as_unconfirmed(self):
+        """A computed report does not prove that its changes were published.
 
-        The report is appended to the summary before anything publishes, and
-        it states the outcome as fact -- "updated", "attributes are changed".
-        Let the push fail afterward and that page survives unchanged as the
-        only readable account of the run, describing work that was discarded
-        with the runner. The maintainer this is written for has said they
-        would not know where else to look, so the retraction has to land on
-        the same page, and it has to be the last step in the job or failure()
-        cannot have seen the publisher that failed.
+        The workflow adds the report to the summary before publishing. A later
+        step may fail after an earlier publisher has pushed a branch or opened a
+        pull request, so the final notice must qualify the report and direct the
+        maintainer to inspect the failed step and repository state.
         """
         steps = [step for step in self.workflow.split("\n      - ") if step.startswith("name: ")]
         self.assertGreaterEqual(len(steps), 8, "the workflow stopped parsing into steps")
-        retraction = steps[-1]
+        notice = steps[-1]
         self.assertTrue(
-            retraction.startswith("name: Correct the summary"),
-            f"the retraction must be the last step, found: {retraction.splitlines()[0]}",
+            notice.startswith("name: Qualify the summary after a post-sync failure"),
+            f"the notice must be the last step, found: {notice.splitlines()[0]}",
         )
-        condition = next(line for line in retraction.splitlines() if line.strip().startswith("if:"))
+        condition = next(line for line in notice.splitlines() if line.strip().startswith("if:"))
         self.assertIn("failure()", condition)
         self.assertIn("steps.sync.outcome == 'success'", condition, "a failed sync writes its own caution")
-        self.assertIn('>> "$GITHUB_STEP_SUMMARY"', retraction, "the retraction must reach the summary page")
+        self.assertIn('>> "$GITHUB_STEP_SUMMARY"', notice, "the notice must reach the summary page")
         quoted = [
             line.split('echo "', 1)[1].rsplit('"', 1)[0]
-            for line in retraction.splitlines()
+            for line in notice.splitlines()
             if line.strip().startswith('echo "')
         ]
         self.assertIn("> [!CAUTION]", quoted)
@@ -387,15 +381,11 @@ class WorkflowContractTests(unittest.TestCase):
             all(line.startswith(">") for line in quoted if line),
             f"every line must stay inside the callout: {quoted}",
         )
-        self.assertTrue(
-            any("not" in line.lower() and "saved" in line.lower() for line in quoted),
-            f"the retraction must say the changes were not saved: {quoted}",
-        )
-        # "the player list is unchanged" leaves a reader working out which file
-        # on which branch that means, while they are already lost enough to be
-        # reading a failure notice. Name all three.
-        for named in ("$DATABASE", "$SNAPSHOT", "$BASE_BRANCH"):
-            self.assertIn(named, retraction, f"say exactly what was left untouched: {named}")
+        message = "\n".join(quoted).lower()
+        self.assertIn("does not confirm publication", message)
+        self.assertIn("failed step", message)
+        self.assertIn("repository state", message)
+        self.assertIn("pushed a branch or opened a pull request", message)
 
     def test_the_pull_request_carries_both_files_and_uses_the_report_as_its_body(self):
         block = self.workflow[self.workflow.index("add-paths:") :]
@@ -486,25 +476,17 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertGreaterEqual(scanned, 20, "the workflows run far more shell than this; the scan is not finding it")
 
     def test_a_step_allowed_to_fail_is_either_handled_or_declared_best_effort(self):
-        """``continue-on-error`` turns a failure into silence. Silence needs a plan.
+        """Every ``continue-on-error`` step must have an explicit failure policy.
 
-        The flag is right for two different reasons and the difference matters.
-        Evidence steps use it so the run can keep going and attach the failure
-        to a pull request a human reads -- their outcome must then be read back
-        somewhere, or the job goes green with a broken result. Housekeeping
-        steps use it because their failure genuinely does not matter, and that
-        has to be said out loud rather than inferred from the absence of a
-        reader.
+        Evidence steps continue so the workflow can record their outcomes in
+        the pull-request body; the final gate must still fail when evidence does
+        not pass. Housekeeping steps may be best-effort when their failure is
+        nonfatal, but the workflow must handle that policy explicitly.
 
-        Without this test the two are indistinguishable in review: adding a
-        fourth evidence step and forgetting to name it in the final gate looks
-        exactly like deliberate best-effort cleanup, and the only symptom is a
-        green tick on an upgrade nobody verified.
-
-        Read with the same plain-text scan the other checks here use: PyYAML is
-        not a dependency of this suite, and adding one so a test can read a
-        workflow would put the bot's checks at the mercy of a package it does
-        not otherwise need.
+        This check prevents a new evidence step from being treated like
+        best-effort cleanup and omitted from the final gate. It uses the same
+        plain-text scan as the other workflow checks, avoiding a PyYAML test
+        dependency that the bot does not otherwise need.
         """
         for path in self.workflow_files():
             text = path.read_text(encoding="utf-8")

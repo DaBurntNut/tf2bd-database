@@ -395,8 +395,8 @@ class BadInputTests(unittest.TestCase):
         """One over is refused; the limit itself has to be accepted.
 
         Testing only the rejecting side leaves the comparison free to be
-        off by one, which would turn a legal pin list into a hard failure
-        of the monthly check for no reason a reader could see.
+        off by one, which could make the monthly check reject a pin list at
+        the documented limit.
         """
         pins = "".join(f'    "tool{index}==1.0",\n' for index in range(checker.MAX_TOOLS))
         tools = checker.pinned_tools(f"[dependency-groups]\nci = [\n{pins}]\n")

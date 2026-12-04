@@ -938,10 +938,9 @@ def _is_retryable_status(code: int) -> bool:
 def _pause_before_retry(attempt: int, exc: Exception) -> None:
     """Back off before the next attempt, or return at once after the last one.
 
-    Every transient branch of the fetch loop needs the same three steps, and
-    the "is there another attempt?" guard is the one that matters: without it
-    the final failure still sleeps, delaying the fallback to the next source
-    for no reason.
+    Centralize the attempt limit, retry log, and delay so each transient-error
+    path uses the same behavior. Do not sleep after the final failure; no retry
+    will follow, and the fallback would be delayed.
     """
     if attempt >= FETCH_ATTEMPTS:
         return
@@ -1242,9 +1241,9 @@ def load_first_available_raw(sources: Iterable[str]) -> tuple[dict[str, Any], st
             failures.append(f"{_redact_source(source)}: no usable SteamIDs in its 'players' array")
             continue
         if failures:
-            # A failover that nobody reports looks exactly like a healthy run: the
-            # only trace is a different URL on the report's "Fetched from" line.
-            # Say it out loud so a broken upstream shows up in the nightly log.
+            # A fallback can otherwise look like a healthy fetch: the report
+            # records only the selected source. Log failed sources and the
+            # chosen fallback explicitly.
             for failure in failures:
                 LOGGER.warning("Skipped an unusable source: %s", failure)
             LOGGER.warning("Fell back to source %s.", _redact_source(source))

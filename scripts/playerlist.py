@@ -150,9 +150,8 @@ _DIAGNOSTIC_FIELD_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq
 _DIAGNOSTIC_VALUE_DELIMITERS = frozenset(",;&\r\n\t ")
 _AUTHORIZATION_HEADER = re.compile(r"(?i)(?P<header>\b(?:proxy-)?authorization\s*:\s*)[^\r\n]*", re.ASCII)
 # ``Bearer <token>``, also written ``Bearer = <token>`` or ``Bearer: <token>``.
-# The separator is captured because it separates a credential from English: nobody
-# writes "Bearer = of", so an explicit separator always means a credential, while a
-# bare space has to be judged on the word that follows.
+# Capture the separator so _looks_like_credential can distinguish explicit
+# credential markers (":" or "=") from ordinary prose after a bare space.
 _BEARER_CREDENTIAL = re.compile(
     r"(?i)\b(?P<scheme>Bearer|Basic)(?P<separator>\s*[:=]\s*|\s+)(?P<credential>[^\s,;&]+)", re.ASCII
 )
