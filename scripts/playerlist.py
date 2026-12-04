@@ -109,8 +109,8 @@ MAX_VALIDATION_MESSAGES = 100
 # this is counted rather than listed -- see _unexpected_keys.
 _MAX_SHOWN_KEYS = 3
 # Bound how many SteamIDs the 'cheater' + 'suspicious' warning spells out.
-# That warning names every offender in one sentence instead of repeating
-# itself once per entry, and a hand-broken file could hold hundreds.
+# It groups the first N IDs in one sentence and counts any remaining offenders
+# instead of repeating the explanation or building an unbounded list.
 MAX_CONTRADICTION_IDS = 20
 
 # CPython refuses to build an int from more than 4,300 digits by default; cap
@@ -906,12 +906,12 @@ def _reject_out_of_range_float(text: str) -> float:
     """Refuse a number that overflows a double into infinity.
 
     ``1e999`` is valid JSON *syntax* and ``json`` quietly turns it into ``inf``
-    -- which is not a number this tool can write back out (``dumps`` refuses
-    it, exactly as TF2BD's strict parser would). Such a file could never be
-    round-tripped, and the failure surfaced as an uncaught ``ValueError`` deep
-    inside the writer, i.e. as a traceback. Refusing it here names the file
-    instead. The literal is quoted through ``_shown``: it can be as long as the
-    file, and this message goes to a terminal.
+    -- which this tool's ``dumps(..., allow_nan=False)`` refuses to write. Such
+    a file could not be round-tripped through this tool, and the failure used
+    to surface as an uncaught ``ValueError`` deep inside the writer, i.e. as a
+    traceback. Refusing it here names the file instead. The literal is quoted
+    through ``_shown``: it can be as long as the file, and this message goes to
+    a terminal.
     """
     value = float(text)
     if not math.isfinite(value):
@@ -1132,13 +1132,13 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
 
 
 def _warn_contradictory(result: ValidationResult, steamids: list[str]) -> None:
-    """Report every ``cheater`` + ``suspicious`` entry in a single sentence.
+    """Report all contradictory entries in one warning, with a bounded ID list.
 
     One warning per entry repeated the same two sentences of explanation down
     the page -- in the log, and again as a bullet each in the pull request --
-    while the only part that differed was the SteamID. The IDs are what the
-    reader acts on, so they are listed together and the explanation is said
-    once.
+    while the only part that differed was the SteamID. The first
+    ``MAX_CONTRADICTION_IDS`` IDs are listed together; any remainder is counted
+    in the same warning instead of extending the unbounded list.
     """
     if not steamids:
         return

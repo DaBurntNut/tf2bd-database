@@ -557,7 +557,7 @@ def _overflow_note(total: int, limit: int, singular: str, plural_form: str) -> s
     hidden = total - limit
     return (
         f"… and {_count(hidden)} more {plural(hidden, singular, plural_form)} not shown here "
-        "(the table would make the pull request body too long)."
+        "(the table's row limit was reached)."
     )
 
 

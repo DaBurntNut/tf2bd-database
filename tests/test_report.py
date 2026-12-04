@@ -1245,14 +1245,18 @@ class ReportTests(unittest.TestCase):
                 self.assertNotIn("@", shown)  # No mention ping.
 
     def test_change_tables_are_capped(self):
+        """The row cap can apply even when the full short report fits the byte budget."""
         changes = [
             Change(f"[U:1:{1000 + n}]", f"n{n}", ("suspicious",), ("cheater",))
             for n in range(MAX_CHANGE_TABLE_ROWS + 3)
         ]
-        report = render_report(self.info(changes))
+        info = self.info(changes)
+        report = render_report(info)
         rows = [line for line in report.splitlines() if line.startswith("| `[U:1:")]
         self.assertEqual(len(rows), MAX_CHANGE_TABLE_ROWS)
-        self.assertIn("… and 3 more entries not shown here", report)
+        self.assertIn("… and 3 more entries not shown here (the table's row limit was reached).", report)
+        uncapped_report = report_module._render_body(info, len(changes), MAX_REMOVED_TABLE_ROWS)
+        self.assertLessEqual(len(uncapped_report.encode("utf-8")), MAX_REPORT_BYTES)
 
     def test_a_huge_report_shrinks_its_tables_instead_of_losing_its_tail(self):
         """This input fits after row reduction, preserving its 100-ID table and closing sentence."""
@@ -2932,9 +2936,10 @@ class DatabaseWarningTests(unittest.TestCase):
     def test_the_heading_counts_entries_when_one_warning_names_several(self):
         """One message can speak for several SteamIDs; the count follows them.
 
-        The 'cheater' + 'suspicious' warning lists every offender in one
+        The 'cheater' + 'suspicious' warning groups offenders in one
         sentence rather than repeating itself per entry, so counting lines
-        would announce three broken entries as one problem.
+        would announce three broken entries as one problem. Its display list
+        is bounded separately; this small case fits in full.
         """
         body = render_report(
             self.info(

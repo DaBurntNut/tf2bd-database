@@ -1467,10 +1467,13 @@ class SourceFetchTests(unittest.TestCase):
         """A --source can contain any byte; a printed URL must stay one line.
 
         A raw newline in a log line forges a second one, and U+2028 splits a
-        table row. Both are percent-encoded instead of being printed raw.
+        table row. Both are percent-encoded instead of being printed raw. An
+        HTML character reference can decode to a newline during redaction, so
+        the final display pass must neutralize decoded controls too.
         """
         for url in (
             "https://example.invalid/x?y=\nforged",
+            "https://example.invalid/a&#10;b/token=ENTITY_LINEBREAK_SECRET",
             "https://example.invalid/a\u2028b",
             "https://example.invalid/a\x85b",
             "https://example.invalid/a\u009b31mb",
@@ -1485,12 +1488,16 @@ class SourceFetchTests(unittest.TestCase):
             self.assertNotIn("\u202e", shown)
             self.assertNotIn("\u200b", shown)
             self.assertNotIn("\u009b", shown)
+            self.assertNotIn("ENTITY_LINEBREAK_SECRET", shown)
+            if "&#10;" in url:
+                self.assertIn("%0A", shown)
 
     def test_http_scheme_is_case_insensitive_and_blank_for_a_local_path(self):
-        """RFC 3986 schemes are case-insensitive, and urllib agrees."""
+        """HTTP schemes are case-insensitive; this helper only returns HTTP(S)."""
         self.assertEqual(sources.http_scheme("https://example.invalid/x"), "https")
         self.assertEqual(sources.http_scheme("HTTPS://example.invalid/x"), "https")
         self.assertEqual(sources.http_scheme("HTTP://example.invalid/x"), "http")
+        self.assertEqual(sources.http_scheme("ftp://example.invalid/file"), "")
         self.assertEqual(sources.http_scheme("playerlist.garou3299.json"), "")
         self.assertEqual(sources.http_scheme("https://[::1/x"), "")  # Malformed IPv6 returns an empty scheme.
 

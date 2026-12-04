@@ -201,8 +201,10 @@ than from the raw totals, so the line can never contradict itself.
   the next fallback. Database, snapshot and local-source files use the same
   64 MiB cap. FIFOs and devices are refused before reading: a FIFO cannot
   block the run, and a device cannot stream without bound.
-  Credentials in a URL (including nested links in proof text) are redacted before
-  anything is printed or published; overlong URLs are omitted before parsing.
+  Recognized URL credentials—userinfo and sensitive-named query or fragment
+  parameters, including in nested proof links—are redacted in log/report output.
+  If a URL cannot be inspected safely, it or its unsafe component is omitted;
+  overlong URLs are omitted before parsing.
   The URL text shown in the report is escaped so `@handle` cannot trigger a
   mention. A malformed `Content-Length`
   header cannot crash a fetch, and a recognized non-HTTP(S) URL scheme such as

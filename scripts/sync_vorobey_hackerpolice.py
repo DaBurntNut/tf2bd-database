@@ -9,11 +9,13 @@ is a removal candidate only if it is in the previous snapshot (``--snapshot``,
 default ``snapshot/playerlist.vorobey-hackerpolice.json``) and absent from the
 current usable-ID index. IDs outside the previous snapshot are not candidates,
 regardless of how a local entry was created. When it is safe to advance and
-``--no-update-snapshot`` is not set, differing upstream bytes refresh the
-snapshot with the RAW BYTES of the current file (an exact replica, never
-decoded/re-serialized). Pull-request mode proposes the resulting file changes;
-manual direct-commit mode publishes them on the default branch. A held-back
-snapshot remains unchanged even if other safe database changes are published.
+``--no-update-snapshot`` is not set, differing upstream file-content bytes
+refresh the snapshot. The loader decodes a separate UTF-8 view for parsing but
+passes the retained bytes through unchanged, so the snapshot is an exact copy
+of the upstream file rather than a re-serialized document. Pull-request mode
+proposes the resulting file changes; manual direct-commit mode publishes them
+on the default branch. A held-back snapshot remains unchanged even if other
+safe database changes are published.
 
 The snapshot is deliberately NOT advanced when the removals it found could
 not be applied -- demotion disabled (``--demote`` missing) or vetoed by the
@@ -388,12 +390,12 @@ def write_database(path: Path, rendered: str, *, modified: bool, dry_run: bool) 
 
 
 def write_snapshot(path: Path, raw: bytes, *, changed: bool, dry_run: bool) -> None:
-    """Overwrite the snapshot with the source's RAW bytes, if it changed.
+    """Overwrite the snapshot with the supplied source-file bytes, if changed.
 
-    The bytes are written verbatim -- never decoded, parsed or
-    re-serialized -- so after an update the snapshot is an exact replica of
-    the original upstream file, byte for byte. As above, whether it changed
-    is the caller's answer, not a second opinion formed here.
+    The loader parses a separate UTF-8 view but passes the retained file bytes
+    here. This function writes that buffer verbatim instead of serializing the
+    parsed document, preserving the upstream file exactly. As above, whether it
+    changed is the caller's answer, not a second opinion formed here.
     """
     if changed and not dry_run:
         try:
