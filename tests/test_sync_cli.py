@@ -1319,10 +1319,9 @@ class CliTests(TempDirTestCase):
         temporary file into place, so a rewrite always lands on a new inode
         and a new mtime -- that is what makes "did not touch it" checkable.
 
-        It matters beyond tidiness: the list changes on perhaps one run in
-        three, so the other two should leave the worktree alone rather than
-        churn two files, one of them a two-megabyte snapshot, on every
-        scheduled run.
+        It matters beyond tidiness: a successful no-op run should leave the
+        worktree alone rather than replacing the database and the large
+        snapshot without a change to publish.
         """
         snapshot = self.root / "snapshot.json"
         first, _, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
@@ -1553,7 +1552,8 @@ class CliTests(TempDirTestCase):
                 self.assertIn(expected, stderr)
                 self.assertNotIn(forbidden, stderr)
 
-    def test_dry_run_does_not_write(self):
+    def test_dry_run_preserves_database_contents_and_still_writes_report(self):
+        """The report is allowed; the database contents must remain unchanged."""
         original = self.database.read_text(encoding="utf-8")
         code, stdout, _ = self.run_cli("--source", str(self.source), "--dry-run", "--report", str(self.root / "r.md"))
         self.assertEqual(code, 0)
@@ -2102,8 +2102,8 @@ class CliTests(TempDirTestCase):
         self.assertIn("no tag changes: the file was normalized", stderr)
         self.assertNotIn("No changes.", stderr)
 
-    def test_dry_run_never_writes_the_snapshot(self):
-        """A dry run must leave BOTH files alone, not just the database."""
+    def test_dry_run_preserves_snapshot_contents(self):
+        """The earlier dry-run test covers database contents; this covers snapshot."""
         snapshot = self.write_snapshot_fixture(hackerpolice_entry("[U:1:999]"))
         before = snapshot.read_bytes()
         code, _, stderr = self.run_cli(

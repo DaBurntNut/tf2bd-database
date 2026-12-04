@@ -1041,21 +1041,21 @@ def _fetch_bytes(url: str) -> bytes:
     raise SyncError(f"could not fetch {redact_url(url)}: {reason}")
 
 
-# ``scheme:`` prefixes that name a URL rather than a Windows drive letter.
+# Known URL schemes that should not be mistaken for local paths. HTTP(S) is handled separately.
 _RESERVED_URL_SCHEMES = frozenset(
     {"http", "https", "ftp", "ftps", "file", "data", "ssh", "git", "sftp", "gopher", "ws", "wss"}
 )
 
 
 def _looks_like_url(value: str) -> bool:
-    """True when ``value`` uses a real URL scheme instead of naming a local file.
+    """True for a recognized non-HTTP(S) URL scheme, not a local path.
 
-    Only ``http(s)`` is ever fetched, but anything carrying a scheme must be
-    REPORTED as a URL: ``ftp://host/list.json`` used to fall through to the
-    local-file path and fail with "cannot read ftp://...: No such file or
-    directory", which sent the operator looking for a missing file. A Windows
-    drive path (``C:\\list.json``) is a single character before the colon, and
-    the schemes above are never drive letters, so neither is misclassified.
+    Only HTTPS is fetched. Plain HTTP is rejected by ``_fetch_bytes``; the
+    recognized non-HTTP(S) schemes such as ``ftp://`` are refused here instead
+    of being read as local paths. This finite list does not catch every possible
+    URI scheme: an unlisted scheme-like prefix follows the local-path path. A
+    Windows drive path (``C:\\list.json``) has a single character before the
+    colon and is therefore left for the local-file path.
     """
     scheme = value.partition(":")[0]
     if not scheme or len(scheme) == 1 or http_scheme(value):

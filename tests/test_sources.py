@@ -2409,8 +2409,8 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(document["players"][0]["steamid"], "[U:1:100]")
         self.assertEqual(raw, payload)  # The mark survives into the snapshot unchanged.
 
-    def test_a_url_scheme_is_named_instead_of_reported_as_a_missing_file(self):
-        """'cannot read ftp://...: No such file' described the wrong problem."""
+    def test_recognized_non_http_url_schemes_are_not_reported_as_missing_files(self):
+        """Known non-HTTP(S) schemes should not masquerade as missing local paths."""
         for source, scheme in (
             ("ftp://example.invalid/list.json", "ftp"),
             ("sftp://example.invalid/list.json", "sftp"),

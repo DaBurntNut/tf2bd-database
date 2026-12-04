@@ -5,7 +5,7 @@ name: Sync Vorobey hackerpolice
 # Advance the byte-exact snapshot only when safe.
 # Read-only checks gate the write-capable sync job.
 # PR creation needs the Actions PR setting or BOT_TOKEN with contents/pull-requests write access.
-# If PR creation fails, the fallback pushes a branch and adds a compare link.
+# If PR creation fails, the fallback tries to push a branch and adds a compare link if it succeeds.
 # Pin actions to commit SHAs; Dependabot updates the pins and release annotations.
 
 on:

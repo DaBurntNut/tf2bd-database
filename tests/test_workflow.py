@@ -797,7 +797,8 @@ class WorkflowContractTests(unittest.TestCase):
         for name, block in jobs.items():
             self.assertIn("permissions:", block, f"the {name} job inherits the default token")
 
-    def test_the_checks_job_does_not_download_history_it_never_reads(self):
+    def test_the_checks_job_fetches_a_one_commit_shallow_checkout(self):
+        """Fetch the working tree without the full Git history."""
         checks = self.jobs()["checks"]
         self.assertIn("fetch-depth: 1", checks)
         self.assertNotIn("fetch-depth: 0", checks)  # 0 means the entire history.

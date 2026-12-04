@@ -27,15 +27,12 @@ review instead of syncing with the baseline in that run. When an automatic
 sync has changes to publish, it tries to open or update a pull request. If PR
 creation fails, the fallback tries to push the bot branch; on success, it adds
 a compare link to the job summary for opening the PR manually. The schedule
-asks for **05:23 UTC**, but GitHub queues scheduled jobs. Their delays depend
-on the repository: one repository running this exact cron line started its
-last ten runs between **06:10 and 06:53 UTC**, about an hour late, while another
-running the identical line started between **12:19 and 16:13 UTC**, a median of
-**8.5 hours** late. Read it as "once a day"; nothing in the bot depends on the
-time of day. Scheduled syncs do not directly change the default branch; merge
-their pull request to publish any changes. In pull-request mode, each sync with
-changes to publish rebuilds the bot branch from the default branch, replacing
-commits pushed onto that branch.
+asks for **05:23 UTC**, but GitHub may delay scheduled jobs, so treat that as a
+requested time rather than a clock. Read it as "once a day"; nothing in the bot
+depends on the time of day. Scheduled syncs do not directly change the default
+branch; merge their pull request to publish any changes. In pull-request mode,
+each sync with changes to publish rebuilds the bot branch from the default
+branch, replacing commits pushed onto that branch.
 Correct the entry on the default branch, or merge first and then edit.
 A manual run from the default branch (**Actions → Run workflow**) can instead
 open a pull request, commit directly, or only report a dry run; a dispatch from
@@ -152,7 +149,7 @@ at 150 rows and the removed-ID table at 300, with an `… and N more` overflow
 note. To fit the body budget, the renderer first reduces the removed-ID table
 to 100 rows, then reduces change tables, and finally can reduce the removed-ID
 table further; the removed-proof table also shrinks with the change tables. If
-the smallest tables still exceed the budget, a last-resort 60 KB byte cap uses
+the smallest tables still exceed the budget, a last-resort 60,000-byte cap uses
 a line-boundary cut and adds a truncation note, so it can omit later report
 content. The tables aid review; the repository diff remains the complete
 record.
@@ -205,9 +202,8 @@ than from the raw totals, so the line can never contradict itself.
   Credentials in a URL (including nested links in proof text) are redacted before
   anything is printed or published; overlong URLs are omitted before parsing,
   and a URL cannot ping a user with `@handle`. A malformed `Content-Length`
-  header cannot crash a fetch, and a source that names a scheme other than
-  `https://` (say `ftp://`) is reported as an unsupported scheme instead of a
-  missing local file.
+  header cannot crash a fetch, and a recognized non-HTTP(S) URL scheme such as
+  `ftp://` is reported as unsupported instead of as a missing local file.
 - **Safe messages** — every value that reaches a log line or the pull request is
   escaped and bounded: a player name or a path cannot start a second log line,
   repaint the terminal, hide itself behind invisible or bidirectional characters
