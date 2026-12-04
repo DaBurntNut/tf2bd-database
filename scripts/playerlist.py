@@ -264,13 +264,13 @@ def _normalized_field_name(name: str) -> str | None:
             break
         decoded = next_decoded
     else:
-        # Still decoding at the depth limit. Fail closed rather than match on a
-        # spelling that is not the one a server would end up with.
+        # Still decoding at the depth limit. Do not guess a field name from a
+        # partial decode; callers leave this spelling unclassified.
         return None
     decoded = fold_name_for_matching(decoded)
     if not _FIELD_NAME_CHARS.fullmatch(decoded):
         # It decodes to something that is not a field name any more (an embedded
-        # URL, say). Fail closed instead of guessing what a server would do.
+        # URL, say). Return None rather than guessing what a server would do.
         return None
     return decoded
 

@@ -944,22 +944,18 @@ class RealRepositoryTests(unittest.TestCase):
 
     root = Path(__file__).resolve().parent.parent
 
-    def test_it_can_read_this_repository_s_own_workflow_and_pins(self):
+    def test_it_can_read_this_repository_s_own_workflow(self):
         workflow = (self.root / checker.DEFAULT_WORKFLOW).read_text(encoding="utf-8")
         self.assertRegex(checker.current_series(workflow), r"^\d+\.\d+$")
 
-    #: The pins file belongs to the maintainer: the sync's scripts never read
-    #: it, only this monthly check's script does.
-    #: test_no_test_reads_a_file_the_bot_does_not_need in test_workflow.py bars
-    #: tests from depending on such a file --
-    #: the checks gate the scheduled run, so anything that can go red over a
-    #: maintainer's file is an off-switch for the bot. That rule is enforced by
-    #: searching the tests for the file's NAME, and the test below reaches it
-    #: through checker.DEFAULT_PYPROJECT instead, which is how it slipped past.
-    #: Gated on its presence now: in CI the file is there and it runs exactly
-    #: as before, and a missing one can no longer stop the sync.
+    #: The pins file is maintainer-owned and is not read by the sync runtime;
+    #: the monthly version checker does consume it. This integration test
+    #: intentionally validates the real pins through checker.DEFAULT_PYPROJECT
+    #: rather than hard-coding the path, and skips when the file is absent.
+    #: The sync workflow's dependency install still requires project metadata,
+    #: so the skip only keeps this optional assertion from failing on its own.
     _PINS = root / checker.DEFAULT_PYPROJECT
-    _NEEDS_PINS = "needs the pins file, which belongs to the maintainer and the sync never reads"
+    _NEEDS_PINS = "optional pins-file integration check; project metadata is normally supplied by CI"
 
     def test_the_default_workflow_path_exists(self):
         """The workflow the monthly check edits is the bot's own file."""

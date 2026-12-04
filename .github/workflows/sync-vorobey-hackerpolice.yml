@@ -44,7 +44,7 @@ on:
         type: boolean
         default: false
 
-  # Run PR checks when files used by the sync or its tests change.
+  # Run PR checks for sync inputs, CI tooling, and workflow changes.
   pull_request:
     paths:
       - "scripts/**"
@@ -55,21 +55,17 @@ on:
       - "playerlist.garou3299.json"
       - "rules.garou3299.json"
       - "snapshot/playerlist.vorobey-hackerpolice.json"
-      # rules.garou3299.json and the Dependabot config are read by no test.
-      # The pins file is read by one test in tests/test_python_version_check.py,
-      # which skips itself when the file is absent. They are listed so a tooling
-      # or data change still runs the checks -- not because anything asserts on
-      # them. README.md is not listed at all. Only the sync's own inputs -- the
-      # database, the snapshot, the code, and the two git settings that govern its
-      # commits -- are allowed to fail a test, because only those can break the bot.
+      # rules.garou3299.json and the Dependabot config are not read by tests,
+      # but changes to data or dependency tooling still run the checks. The
+      # pins file is also read by one optional integration test in
+      # tests/test_python_version_check.py and by the dependency install; that
+      # test skips when the file is absent. README.md is intentionally not listed.
       - ".github/dependabot.yml"
-      - ".github/workflows/sync-vorobey-hackerpolice.yml"
-      # Both workflows this bot owns are listed above because the checks read
-      # them -- SHA-pinned actions, no global permissions, no untrusted text
-      # reaching a shell. A file the checks read has to trigger them, or a
-      # bad edit lands unchecked and fails somebody else's unrelated pull
-      # request later.
-      - ".github/workflows/python-version-check.yml"
+      # The ownership check scans workflow YAML for references to our entry-point
+      # scripts, so include the directory: a new or renamed bot workflow must
+      # trigger that check. Full workflow-contract rules apply only to the
+      # explicitly named bot-owned workflows.
+      - ".github/workflows/**"
 
 # Least privilege by default: no job may read or write more than its own block.
 permissions: {}
@@ -329,13 +325,9 @@ jobs:
           # Check the worktree, not only the branch ref; the action may already have committed changes.
           if [ -n "$(git status --porcelain -- "$DATABASE" "$SNAPSHOT")" ]; then
             git checkout -B "$BOT_BRANCH"
-            # --force survives an ignore rule the maintainer added for their
-            # own reasons. Such a rule never applies to these two files --
-            # both are tracked -- but a pathspec that merely looks ignored
-            # still exits non-zero, and set -e would end the job right here
-            # with the changes staged and uncommitted. The pathspec stays
-            # these two files, so --force cannot widen what is staged.
-            git add --force -- "$DATABASE" "$SNAPSHOT"
+            # Stage only the two bot-owned outputs; broad adds could include
+            # unrelated files left in the runner's worktree.
+            git add -- "$DATABASE" "$SNAPSHOT"
             git commit -m "Sync the Vorobey hackerpolice matches"
           fi
           if ! git rev-parse --verify --quiet "refs/heads/$BOT_BRANCH" > /dev/null; then
@@ -375,8 +367,8 @@ jobs:
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # --force for the reason given on the same command in the step above.
-          git add --force -- "$DATABASE" "$SNAPSHOT"
+          # Stage only the two files the sync owns.
+          git add -- "$DATABASE" "$SNAPSHOT"
           git commit -m "Sync the Vorobey hackerpolice matches"
           git push
 

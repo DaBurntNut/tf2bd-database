@@ -668,9 +668,9 @@ class DisplayPathTests(unittest.TestCase):
                 self.assertNotIn(secret, shown)
                 self.assertIn("REDACTED", shown)
 
-    def test_a_field_name_that_never_finishes_decoding_fails_closed(self):
-        # Nested escapes deeper than the decode budget: no guess, but no plain
-        # name either, so the value is left alone rather than mis-parsed.
+    def test_a_field_name_that_never_finishes_decoding_is_not_guessed(self):
+        # Nested escapes deeper than the decode budget are not classified from
+        # a partial decode; no plain field name is guessed.
         deep = "%" + "25" * (playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH + 4) + "74oken"
         self.assertIsNone(playerlist_module._normalized_field_name(deep))
         # And a name that decodes to something that is not a field name at all.
@@ -1215,13 +1215,14 @@ class ContradictoryAttributeTests(unittest.TestCase):
 
 
 class DeclaredSchemaTests(unittest.TestCase):
-    """The playerlist files name a TF2BD schema; warn where they do not meet it.
+    """Warn about schema-shape mismatches that the sync can still handle.
 
     ``normalize_steamid`` reads legacy and SteamID64 spellings on purpose, so
     an upstream list in any format can be matched. A database that *stores*
     one of those spellings still loads here but fails validation in an editor
-    pointed at the schema the file itself declares. Every check below is a
-    warning: none of them stops a sync.
+    pointed at the schema the file itself declares. Those compatibility
+    warnings do not stop a sync; unusable SteamIDs and core structural
+    invariants remain hard errors, as some tests below pin explicitly.
     """
 
     def _only_warnings(self, entry):
@@ -1308,8 +1309,12 @@ class DeclaredSchemaTests(unittest.TestCase):
                     [],
                 )
 
-    def test_a_non_string_player_name_is_flagged_but_still_renders(self):
-        """The report prints whatever is there; the schema still wants a string."""
+    def test_a_non_string_player_name_is_flagged_without_crashing_name_lookup(self):
+        """Schema warnings must coexist with safe extraction of malformed names.
+
+        Integers display as names; unsupported values such as lists, objects,
+        booleans, or ``None`` produce an empty name instead of raising.
+        """
         for value in (7, None, ["x"], {"a": 1}, True):
             with self.subTest(player_name=value):
                 entry = {
@@ -1319,7 +1324,8 @@ class DeclaredSchemaTests(unittest.TestCase):
                 }
                 warnings = self._only_warnings(entry)
                 self.assertTrue(any("non-string 'last_seen.player_name'" in w for w in warnings), warnings)
-                playerlist_module.player_name(entry)
+                expected = str(value) if isinstance(value, int) and not isinstance(value, bool) else ""
+                self.assertEqual(playerlist_module.player_name(entry), expected)
 
     def test_unexpected_keys_are_named(self):
         warnings = self._only_warnings(
@@ -1433,8 +1439,8 @@ class DeclaredSchemaTests(unittest.TestCase):
         self.assertEqual(validate({k: v for k, v in full.items() if k != "file_info"}).warnings, [])
         self.assertEqual(validate({k: v for k, v in full.items() if k != "$schema"}).warnings, [])
 
-    def test_the_shipped_files_satisfy_their_own_declared_schema(self):
-        """The real database and snapshot must stay loadable by the editor."""
+    def test_the_shipped_files_have_no_validation_errors_or_schema_warnings(self):
+        """The custom validator must report no issues for either shipped file."""
         root = Path(__file__).resolve().parent.parent
         for name in ("playerlist.garou3299.json", "snapshot/playerlist.vorobey-hackerpolice.json"):
             with self.subTest(name=name):
@@ -1455,12 +1461,13 @@ class DeclaredSchemaTests(unittest.TestCase):
                 self.assertEqual(playerlist_module.player_name(entry), "")
 
 
-class ShippedDataMatchesItsDeclaredSchemaTests(unittest.TestCase):
-    """The file the bot writes must satisfy the schema it points at.
+class ShippedDatabaseSchemaShapeTests(unittest.TestCase):
+    """The sync-owned database must stay within the schema constraints checked here.
 
-    The bot only ever rewrites ``attributes``, so a violation here means a
-    hand edit introduced one. Catching it in CI is the whole point: the
-    maintainer's editor would show it, but a commit need not go through one.
+    The sync can reorder attributes and players; demotions can also remove
+    entries and prune proof values. This check guards the maintained file's
+    schema-facing shape against drift, especially from hand edits, without
+    running the external JSON Schema validator itself.
     """
 
     ROOT = Path(__file__).resolve().parent.parent

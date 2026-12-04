@@ -74,33 +74,26 @@ class WorkflowContractTests(unittest.TestCase):
         "sync-vorobey-hackerpolice.yml",
     )
 
-    #: A workflow that runs one of these is running this bot, whatever it is
-    #: called, so it must be listed above and held to the same rules.
+    #: Text markers for the bot's entry points. The ownership scan looks for
+    #: these paths in workflow files, regardless of the workflow's filename.
     OWN_ENTRY_POINTS: ClassVar[tuple[str, ...]] = (
         "scripts/sync_vorobey_hackerpolice.py",
         "scripts/python_version_check.py",
     )
 
     def workflow_files(self) -> list[Path]:
-        """The bot's own workflows, by name, with the rules below applied to all.
+        """The bot-owned workflows subject to the full contract checks.
 
-        Deliberately NOT a glob of the directory. A glob applied this suite's
-        security rules to every workflow in the repository, including any the
-        maintainer adds for their own purposes -- and an ordinary one trips
-        them at once: actions/checkout@v4 is not a SHA, permissions are
-        not {}, a continue-on-error step has no handler, a commit message
-        reaches a shell. The checks gate the scheduled sync, so adding a
-        perfectly normal workflow of their own would have stopped the bot.
+        Deliberately NOT a glob of the directory. The SHA, permissions, and
+        shell-interpolation rules below are for workflows that run this bot,
+        not every workflow a maintainer may add. The separate ownership scan
+        examines workflow text for our entry-point paths, and the pull-request
+        path filter includes the directory so a new or renamed bot workflow
+        gets checked on the change that introduces it.
 
-        That is the rule in
-        ``test_a_change_to_any_file_the_suite_reads_runs_the_checks``,
-        and the glob broke it in a self-reinforcing way: reading
-        every workflow made every workflow a file the suite reads, which then
-        required every workflow to sit in the sync's paths filter too.
-
-        Naming the files cannot let one of OUR new workflows escape the rules
-        either -- test_no_workflow_of_ours_escapes_these_rules fails if a
-        workflow runs the bot without being listed here.
+        A workflow is listed here before the full contract is enforced on it;
+        ``test_no_workflow_of_ours_escapes_these_rules`` fails when the scan
+        finds an unlisted workflow that mentions one of the bot entry points.
         """
         directory = self.root / ".github" / "workflows"
         paths = [directory / name for name in self.OWN_WORKFLOWS if (directory / name).is_file()]
@@ -108,15 +101,14 @@ class WorkflowContractTests(unittest.TestCase):
         return paths
 
     def test_no_workflow_of_ours_escapes_these_rules(self):
-        """A workflow that runs the bot must be on the list above.
+        """A workflow mentioning a bot entry point must be on the list above.
 
-        The list is what keeps the rules off the maintainer's workflows; this
-        is what keeps ours from slipping out of them. Ownership is decided by
-        what a workflow RUNS, not by its name, so renaming one changes
-        nothing. A file that merely sits in the directory is read here and
-        nowhere else, and is never held to any rule -- undecodable bytes and
-        unreadable files included, both of which are skipped rather than
-        raised.
+        This ownership check is a text scan, not a YAML or shell parser: a
+        workflow is treated as bot-owned if its text contains one of the entry
+        point paths, regardless of its filename. Unlisted workflow files are
+        checked only for those references, not against the full contract
+        rules. Unreadable files are skipped; invalid UTF-8 bytes are ignored
+        during decoding while the remaining text is still scanned.
         """
         directory = self.root / ".github" / "workflows"
         runs_the_bot = []
@@ -420,11 +412,12 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(body.group(1), reported.group(1))
 
     def test_every_action_is_pinned_to_a_commit_and_says_which_release_it_is(self):
-        """Scans EVERY workflow, not just the sync.
+        """Scan every bot-owned workflow, not just the sync.
 
         These rules were written for the sync because it was the only workflow.
-        A second one arrived and inherited none of them -- an unpinned action in
-        it would have been just as exploitable, and nothing would have said so.
+        The monthly version-check workflow is bot-owned too; an unpinned action
+        there would be just as exploitable, so both explicit entry points are
+        checked while maintainer-owned workflows remain outside this contract.
         """
         workflows = self.workflow_files()
         total = 0
@@ -440,10 +433,10 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertGreaterEqual(total, 3)
 
     def test_the_same_action_is_pinned_to_the_same_commit_everywhere(self):
-        """Two workflows on two SHAs of one action is a half-finished update.
+        """Two bot-owned workflows on different SHAs is a half-finished update.
 
-        Whichever is older keeps running, and an audit of one file says the
-        repository is current while the other is not.
+        Whichever is older keeps running, and an audit of one owned workflow
+        says the bot is current while the other is not.
         """
         pins: dict[str, set[str]] = {}
         for path in self.workflow_files():
@@ -455,14 +448,14 @@ class WorkflowContractTests(unittest.TestCase):
                 self.assertEqual(len(shas), 1, f"{repository} is pinned to {len(shas)} different commits")
 
     def test_no_workflow_grants_permissions_globally(self):
-        """Least privilege is a property of the repository, not of one file."""
+        """Each bot-owned workflow starts from no permissions, not just the sync."""
         for path in self.workflow_files():
             text = path.read_text(encoding="utf-8")
             with self.subTest(workflow=path.name):
                 self.assertIn("\npermissions: {}\n", text, f"{path.name} must start from no permissions")
 
     def test_no_workflow_interpolates_untrusted_text_into_a_shell(self):
-        """``${{ }}`` inside run: is how a workflow gets a shell injected.
+        """Untrusted ``${{ }}`` interpolation inside a bot shell step is an injection risk.
 
         Values that an outside account can influence -- a title, a branch name,
         a body -- must reach the shell through env:, where they stay data.
@@ -618,8 +611,8 @@ class WorkflowContractTests(unittest.TestCase):
                 break
         return name, identifier
 
-    # Files that belong to the maintainer and not to the sync. Spelled in halves
-    # so this tuple does not match itself when the scan below reads this file.
+    # Maintainer-owned files that sync-focused tests should not hard-code.
+    # Spelled in halves so this tuple does not match itself in the source scan.
     MAINTAINER_OWNED = (
         "READ" + "ME.md",
         "pyproj" + "ect.toml",
@@ -627,19 +620,22 @@ class WorkflowContractTests(unittest.TestCase):
         "depend" + "abot.yml",
     )
 
-    def test_no_test_reads_a_file_the_bot_does_not_need(self):
-        """A check that can fail over the README is an off-switch for the sync.
+    def test_tests_do_not_hardcode_maintainer_owned_file_names(self):
+        """Catch literal dependencies on files the sync runtime does not need.
 
-        This is not hypothetical. A merge deleted a data file that one test
-        still loaded, the checks went red, and because the scheduled run is
-        gated on them the bot stopped publishing until someone noticed days
-        later. Nothing the sync does not read may be allowed to fail a test.
+        This is a lexical guard, not a complete filesystem-I/O analyzer: it
+        keeps tests from hard-coding selected maintainer-owned paths, which
+        once made an unrelated file deletion stop the scheduled sync. The
+        monthly version-check has one intentional integration exception: its
+        test reads the real pins file through ``checker.DEFAULT_PYPROJECT``
+        and skips when that file is absent. The pins file is separately
+        included in the pull-request path filter because CI installs its tool
+        group and the version check consumes those pins.
 
         Prose is exempt, so the rule can be explained where it is enforced:
         unparsing the tree drops comments, and the docstrings come off first.
-        Every function is scanned, not only the tests, because the read that
-        caused that outage sat two helpers deep and a scan of test bodies
-        alone would have missed it.
+        Every test function is scanned, including nested helpers, because the
+        read that caused the earlier outage sat two helpers deep.
         """
         test_files = sorted((self.root / "tests").glob("*.py"))
         self.assertGreaterEqual(len(test_files), 5, "the test glob matched almost nothing; this scan is not running")
@@ -655,29 +651,23 @@ class WorkflowContractTests(unittest.TestCase):
             for name in self.MAINTAINER_OWNED:
                 found = [line.strip()[:90] for line in lines if name in line]
                 with self.subTest(path=path.name, name=name):
-                    self.assertEqual(found, [], f"{path.name} reads {name}, which the bot never does")
+                    self.assertEqual(found, [], f"{path.name} hard-codes maintainer-owned path {name}")
 
-    def test_a_change_to_any_file_the_suite_reads_runs_the_checks(self):
-        """Every file these tests read must be able to trigger them.
+    def test_changes_to_check_inputs_and_contract_files_trigger_the_suite(self):
+        """Changes to the inputs and files covered by these checks must trigger them.
 
-        If one of these paths fell out of the workflow filter, a change to it
-        could bypass the assertion that guards it.
+        If one of the named paths fell out of the workflow filter, a change to
+        it could bypass the assertion that guards it. This includes the sync's
+        database/snapshot and code, Git settings used by its commits, and the
+        version-check's pins file that the CI install and one optional
+        integration test consume. The rules data and Dependabot config are also
+        listed as data/tooling changes that should still run checks, although
+        no test reads them. README.md is intentionally outside this filter.
 
-        The list below is deliberately short: it holds only what the sync
-        actually needs -- the database it edits, the snapshot it compares
-        against, the code, and the two git settings that govern its own
-        commits. Everything else in this repository belongs to the
-        maintainer. README.md, rules.garou3299.json, pyproject.toml and the
-        Dependabot config may be rewritten or deleted outright and no test
-        here will object, because a test that fails over one of them would
-        take the bot offline over a file the bot never reads.
-
-        Both of OUR workflows are on the list, because the assertions above
-        read them. A workflow the maintainer adds is not: nothing here reads
-        it, so by the rule in this docstring it must not be able to fail a
-        check. That is why workflow_files() names our two rather than globbing
-        the directory -- globbing made every workflow a file the suite reads,
-        which dragged the maintainer's into this list too.
+        The ownership scan inspects workflow YAML for bot entry-point paths, so
+        every workflow file must trigger it; this does not apply the full
+        contract rules to maintainer workflows. ``workflow_files()`` keeps that
+        stricter contract scope to the two explicitly bot-owned workflows.
         """
         block = self.workflow.split("  pull_request:\n", 1)[1].split("\npermissions:", 1)[0]
         patterns = re.findall(r'^\s+- "([^"]+)"', block, re.MULTILINE)
@@ -686,13 +676,16 @@ class WorkflowContractTests(unittest.TestCase):
         def covered(name: str) -> bool:
             return any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns)
 
-        # Derived from OWN_WORKFLOWS, so a workflow of ours is covered as soon
-        # as it is listed there -- and one the maintainer adds never is,
-        # because no assertion here reads it.
+        # The explicit bot workflows and a hypothetical new workflow must all
+        # be covered; the latter is how the directory-wide ownership scan runs.
         workflows = [f".github/workflows/{path.name}" for path in self.workflow_files()]
         self.assertGreaterEqual(len(workflows), 2)
         for name in (
             *workflows,
+            ".github/workflows/future-bot-workflow.yml",
+            ".github/depend" + "abot.yml",
+            "rules.garou" + "3299.json",
+            "pyproj" + "ect.toml",
             ".gitattributes",
             ".gitignore",
             "playerlist.garou3299.json",
@@ -861,10 +854,9 @@ class WorkflowContractTests(unittest.TestCase):
                 self.assertNotIn("matrix:", job)
 
     # Deliberately NOT tested here: that ruff's target-version in pyproject.toml
-    # equals PYTHON_VERSION above. Reading a maintainer-owned file would make a
-    # lint setting able to fail the checks, and the sync job is gated on them --
-    # see test_no_test_reads_a_file_the_bot_does_not_need for the outage that
-    # rule came from. The coupling is a comment in both files instead.
+    # equals PYTHON_VERSION above. target-version is a parser floor for linting,
+    # not the runtime selected for the bot; the two settings are documented at
+    # their definitions rather than coupled by this workflow contract test.
     #
     # target-version is a floor, so the two drift safely in one direction only:
     # raising PYTHON_VERSION above it costs nothing, while dropping PYTHON_VERSION
@@ -921,8 +913,9 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertNotIn("if: github.event_name == 'pull_request'", jobs["checks"])
         self.assertIn("if: github.event_name != 'pull_request'", jobs["sync"])
         self.assertIn("needs: checks", jobs["sync"])
-        for watched in ("scripts/**", "tests/**", ".github/workflows/sync-vorobey-hackerpolice.yml"):
-            self.assertIn(watched, self.workflow)
+        pull_request = self.workflow.split("  pull_request:\n", 1)[1].split("\npermissions:", 1)[0]
+        for watched in ("scripts/**", "tests/**", ".github/workflows/**"):
+            self.assertIn(f'      - "{watched}"', pull_request)
 
     def test_default_branch_push_trigger_matches_only_the_two_data_paths(self):
         """One default-branch push event covers both files without watching the rest of the repo."""
@@ -1045,35 +1038,35 @@ class RepositoryDataTests(unittest.TestCase):
         "whilst": "while",
     }
 
-    #: Where this bot's own prose lives: the code, and the workflows that run
-    #: it. Read as a fixed list rather than by walking the repository, so that
-    #: a file this tool does not own cannot reach the guard below.
+    #: Where this bot's own prose lives: all Python code/tests and its two
+    #: explicitly owned workflows. Do not glob this directory; it may also
+    #: contain workflows that belong to the maintainer.
     OWN_SOURCES: ClassVar[tuple[tuple[str, str], ...]] = (
         ("scripts", "*.py"),
         ("tests", "*.py"),
-        (".github/workflows", "*.yml"),
-        (".github/workflows", "*.yaml"),
+        (".github/workflows", "python-version-check.yml"),
+        (".github/workflows", "sync-vorobey-hackerpolice.yml"),
     )
 
     def test_the_project_is_written_in_us_english(self):
-        """Every file this bot owns uses US spellings.
+        """Files selected by ``OWN_SOURCES`` use US spellings.
 
         The owner asked for US English. Prose rots silently, so this reads the
-        real files rather than trusting a note: comments and docstrings count,
-        because they are what a contributor copies the next sentence from.
+        selected source and bot-owned workflow files rather than trusting a
+        note: comments and docstrings count because contributors copy them.
 
-        Scoped to the paths above, NOT the whole repository, for the reason
-        given at test_no_test_reads_a_file_the_bot_does_not_need: a check that
-        can fail over a file the sync never reads is an off-switch for the
-        sync. That rule is enforced by searching the tests for the names of
-        maintainer-owned files, and a walk of the tree slipped past it by
-        naming nothing -- it reached README.md, pyproject.toml and the
-        Dependabot config anyway, the three the rule exists to exclude.
+        The scope is deliberately not the whole repository. The static path
+        guard above prevents sync-focused tests from hard-coding maintainer
+        files; one version-check integration test separately reads the pins
+        file through the checker's path constant and skips if it is absent.
+        Other workflow YAML is scanned only by the ownership check for our
+        entry-point paths; it is not included in this spelling or full-contract
+        check. README, rules data, and Dependabot configuration are not opened
+        by these tests.
 
-        So this repository can carry anything else: a vendored library, notes,
-        an image, a game binary, a file that is not even UTF-8. None of it is
-        opened here, none of it can turn the bot off, and none of it has to be
-        present either -- every path below is matched only if it exists.
+        Every path selected below is matched only if it exists, so unrelated
+        repository assets, notes, binaries, and non-UTF-8 data are outside this
+        check and cannot fail it.
         """
         paths = sorted(
             path
@@ -1106,12 +1099,11 @@ class RepositoryDataTests(unittest.TestCase):
         # after a manual formatting-only change.
         self.assertEqual(dumps(database), original)
 
-    # rules.garou3299.json is deliberately not read here at all. It is TF2BD's
-    # file, used by the detector and never by this bot, so holding it to this
-    # tool's idea of valid or canonical would only fail CI over an edit that has
-    # nothing to do with the sync -- and a failing check stops the scheduled run,
-    # so that edit would silently take the bot offline. The same reasoning keeps
-    # README.md, pyproject.toml and the Dependabot config out of this suite.
+    # rules.garou3299.json is deliberately outside these repository-data checks.
+    # It belongs to TF2BD's detector, not this sync, so this tool's formatting
+    # rules must not make its edits fail. README.md and the Dependabot config
+    # are also not read by tests. pyproject.toml is a separate, optional input
+    # to the monthly version-check integration test described above.
 
     # Text more than one place needs: redaction patterns, and the sentences the
     # bot publishes when it refuses to show a value. Each must appear exactly
@@ -1321,20 +1313,17 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertIn("timeout-minutes:", sync_block)  # Bound the job so a stalled fetch cannot run indefinitely.
 
     def test_publishing_steps_stage_only_the_two_data_files(self):
-        """`git add -A` would publish whatever else happens to be in the workspace.
+        """Broad adds could publish unrelated files left in the worktree.
 
-        --force is required on both, and widens nothing: the pathspec is still
-        these two files. It is there because an ignore rule the maintainer
-        added for their own reasons -- "snapshot/" is enough -- makes the
-        command exit non-zero even though both files are tracked and stage
-        correctly. Under set -e that ends the publishing step, so an unrelated
-        line in .gitignore would stop the bot publishing anything.
+        Both outputs are tracked, so the explicit pathspec is sufficient even
+        if a maintainer adds an ignore rule. Keep the option separator and only
+        the database/snapshot paths at each publishing site.
         """
         workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
         self.assertNotIn("git add -A", workflow)
         self.assertNotIn("git add .", workflow)
-        self.assertNotIn('git add -- "$DATABASE"', workflow)  # The unforced form; see above.
-        self.assertEqual(workflow.count('git add --force -- "$DATABASE" "$SNAPSHOT"'), 2)
+        self.assertEqual(workflow.count('git add -- "$DATABASE" "$SNAPSHOT"'), 2)
+        self.assertNotIn("git add --force", workflow)
         self.assertIn("compare/$BASE_BRANCH...$BOT_BRANCH?expand=1", workflow)
 
     def test_fallback_fetch_populates_the_remote_tracking_ref_before_a_leased_push(self):
@@ -1519,14 +1508,14 @@ class RepositoryDataTests(unittest.TestCase):
 
     @unittest.skipUnless(_HAS_CHECKER, _NEEDS_CHECKER)
     def test_the_shell_and_the_checker_are_equally_strict_about_PYTHON_VERSION(self):
-        """Two parsers read the same line; the looser one runs first.
+        """Both readers must reject a missing or duplicate version line.
 
         ``current_series`` refuses a workflow with anything but exactly one
-        PYTHON_VERSION line. The shell step that feeds setup-python reads it
-        earlier with grep, and a plain grep happily returns two matches -- the
-        step would then write a two-line ``current=`` into $GITHUB_OUTPUT and
-        fail obscurely, before the checker could report the real problem.
-        Same input, same verdict, whichever parser sees it first.
+        PYTHON_VERSION line. The shell step runs first; its ``grep -cP`` guard
+        counts matches and exits before extraction or output unless the count
+        is one. Without that guard, the later ``grep -oP`` could produce
+        multiple lines and corrupt ``GITHUB_OUTPUT`` before the checker runs.
+        Pin both readers to the same exactly-one rule.
         """
         two = 'on:\n  schedule: []\n\nenv:\n  PYTHON_VERSION: "3.14"\n  PYTHON_VERSION: "3.15"\n\njobs: {}\n'
         with self.assertRaises(sync_module.SyncError):
@@ -1594,7 +1583,7 @@ class RepositoryDataTests(unittest.TestCase):
         )
 
     def test_a_dry_run_of_the_version_check_publishes_nothing(self):
-        """Every step that writes to GitHub must be gated on ``!inputs.dry_run``.
+        """Every PR or branch-publishing step must honor ``!inputs.dry_run``.
 
         This breaks silently in two opposite directions and neither is visible
         in a diff. Declaring the input as ``type: string`` makes
