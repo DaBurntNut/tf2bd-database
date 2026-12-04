@@ -201,6 +201,8 @@ def _write_failure_summary(message: str, details: Sequence[str] = ()) -> None:
     The workflow appends a report to the summary only when that file exists.
     A sync failure can happen before the report is written, so this helper
     publishes the diagnostic instead of leaving it buried in the step log.
+    Other failures happen after earlier outputs were written, so the note does
+    not claim that nothing was written.
 
     Never raises. This runs while the process is already failing, and a
     second failure here would replace a precise diagnostic with a worse one.
@@ -209,7 +211,12 @@ def _write_failure_summary(message: str, details: Sequence[str] = ()) -> None:
     if not path:
         return
     # The message can quote the database, so bound it and keep it to one line.
-    lines = ["> [!CAUTION]", "> **The sync stopped. Nothing was written.**", ">", f"> {_one_line_message(message)}"]
+    lines = [
+        "> [!CAUTION]",
+        "> **The sync stopped. Some outputs may already have been written.**",
+        ">",
+        f"> {_one_line_message(message)}",
+    ]
     if details:
         lines.append(">")
         # Bounded: a broken file can produce one of these per entry.

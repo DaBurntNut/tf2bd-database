@@ -248,9 +248,9 @@ than from the raw totals, so the line can never contradict itself.
   manual sync. Within the sync workflow, only its separate sync job gets write
   permissions. A README-only PR does not match the automatic path filter; no
   test reads the file, so prose edits do not start a check run automatically.
-- **Pinned actions** — the workflow uses each action at a commit SHA, not at a
-  movable tag, and Dependabot bumps those pins weekly; a compromised release in
-  someone else's repository cannot run code here with a write token.
+- **Pinned actions** — third-party actions use immutable commit SHAs rather
+  than movable tags, so moving a release tag alone cannot change the revision
+  this workflow runs. Dependabot proposes pin updates weekly.
 - **Least-privilege workflow** — the workflow itself grants no permissions at
   all (`permissions: {}`); each job opts in to exactly what it needs, so a job
   added later cannot inherit a write token by accident. The checks job fetches

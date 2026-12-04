@@ -741,7 +741,9 @@ class WriteOrderTests(unittest.TestCase):
             # A dangling link passes path checks and snapshot loading; writing resolves it
             # and fails at the missing target, even when tests run as root.
             (root / "snap.json.link").symlink_to(root / "nodir" / "snap.json")
+            summary = root / "summary.md"
             with (  # The CLI prints the report even with --report set.
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}),
                 contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
@@ -760,6 +762,8 @@ class WriteOrderTests(unittest.TestCase):
                     ]
                 )
             self.assertEqual(code, 2)
+            self.assertIn("Some outputs may already have been written.", summary.read_text(encoding="utf-8"))
+            self.assertTrue((root / "r.md").is_file())  # Report precedes both data files.
             self.assertEqual(
                 (root / "db.json").read_bytes(),
                 dumps({"players": [player("[U:1:1]", ["cheater"])]}).encode("utf-8"),
@@ -1055,7 +1059,7 @@ class FailureSummaryTests(unittest.TestCase):
         )
         self.assertEqual(code, 2)
         self.assertIn("[!CAUTION]", summary)
-        self.assertIn("The sync stopped. Nothing was written.", summary)
+        self.assertIn("The sync stopped. Some outputs may already have been written.", summary)
         self.assertIn("has 2 problems, nothing was written", summary)
         self.assertIn("- [U:1:100] has no attributes", summary)
         self.assertIn("- [U:1:200] has duplicate attributes", summary)
@@ -1186,7 +1190,7 @@ class FailureSummaryTests(unittest.TestCase):
                 code = main(["--database", str(root / "db.json"), "--snapshot", str(root / "s.json")])
             body = summary.read_text(encoding="utf-8")
         self.assertEqual(code, 2)
-        self.assertIn("The sync stopped. Nothing was written.", body)
+        self.assertIn("The sync stopped. Some outputs may already have been written.", body)
         self.assertIn("permission denied", body)
 
     def test_no_github_environment_means_no_file(self):
