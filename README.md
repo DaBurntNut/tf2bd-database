@@ -87,13 +87,14 @@ format is not validated by the sync beyond the prefix-and-single-line rule
 above.
 
 The run report—shown in the job summary and used as the pull-request body when
-one is opened—summarizes each change in tables with the SteamID, last known
-name, tags before/after, Steam profile and SteamHistory links, and upstream
-proof values. The report is a review summary; the database and snapshot files
-committed in the pull request carry the complete persisted state. The promotion
-table's proof values come from Vorobey's list, never from this database's own
-`proof` fields. In a successful sync report, the **proof removed** table is the
-only place the database's proof text is shown: for a demoted `cheater` +
+one is opened—summarizes promotions and demotions in tables with the SteamID,
+last known name, tags before/after, and Steam profile and SteamHistory links.
+Promotion rows may also show upstream proof values. The report is a review
+summary; the database and snapshot files committed in the pull request carry
+the complete persisted state. Promotion-table proof values come from Vorobey's
+list, never from this database's own `proof` fields. In a successful sync
+report, the **proof removed** table is the only place the database's proof
+text is shown: for a demoted `cheater` +
 `racist` entry, it lists removed values in separate rows with their SteamID,
 clipped to at most the first 200 characters plus an ellipsis when needed. It
 shows up to 100 rows; the renderer can lower that row limit and adds an overflow
@@ -197,10 +198,10 @@ than from the raw totals, so the line can never contradict itself.
   URLs over 4,096 characters are refused. API-provided follow-up URLs stay on
   the same origin except for GitHub Contents API downloads from `api.github.com`
   to `raw.githubusercontent.com`. Responses are capped at 64 MiB; each request
-  has a 30-second timeout, and transient failures get up to 3 attempts before
-  the next fallback. Database, snapshot and local-source files use the same
-  64 MiB cap. FIFOs and devices are refused before reading: a FIFO cannot
-  block the run, and a device cannot stream without bound.
+  uses a 30-second socket timeout. Transient failures get up to 3 attempts
+  before the next fallback. Database, snapshot and local-source files share
+  the same 64 MiB cap. FIFOs and devices are refused before reading: a FIFO
+  cannot block the run, and a device cannot stream without bound.
   Recognized URL credentials—userinfo and sensitive-named query or fragment
   parameters, including in nested proof links—are redacted in log/report output.
   If a URL cannot be inspected safely, it or its unsafe component is omitted;
