@@ -844,15 +844,11 @@ class WorkflowContractTests(unittest.TestCase):
     # spells that out at the line itself, where anyone editing it will read it.
 
     def test_the_suite_does_not_inherit_the_runners_output_file(self):
-        """GITHUB_OUTPUT is exported by every CI step, including the test step.
+        """Verify that importing the test helpers removes ``GITHUB_OUTPUT``.
 
-        Inheriting it made the suite append ~300 lines to the runner's real
-        output file: the tests then depended on their environment, and a step
-        reading its own outputs would be reading values produced by the tests.
-
-        Checked in a CHILD interpreter, because that is the only place the
-        import-time behavior can be observed -- and because asserting on this
-        file's own text would match this test's own source and never fail.
+        The environment guard runs during import. A child process sets the
+        variable before importing ``test_sources`` (which imports ``_support``),
+        confirming the guard without changing the parent test runner's environment.
         """
         code = (
             "import os, sys;"
