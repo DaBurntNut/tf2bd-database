@@ -60,8 +60,8 @@ from sources import SyncError
 
 LOGGER = logging.getLogger("python_version_check")
 
-# Which Pythons actions/setup-python can actually install. Asking the runner
-# images themselves beats hardcoding a release calendar that goes stale.
+# Read available releases from actions/python-versions instead of hard-coding
+# a release calendar that can go stale.
 MANIFEST_URL = "https://api.github.com/repos/actions/python-versions/contents/versions-manifest.json"
 PYPI_URL = "https://pypi.org/pypi/{name}/{version}/json"
 
@@ -269,7 +269,7 @@ def _default_fetch(url: str) -> bytes:
 
 
 def fetch_manifest(fetch: Fetch) -> object:
-    """Read the runner image manifest, unwrapping GitHub's base64 envelope."""
+    """Read the actions/python-versions manifest, unwrapping GitHub's base64 envelope."""
     document = _decode_json(fetch(MANIFEST_URL), MANIFEST_URL)
     if isinstance(document, dict):
         # The Contents API answers with the file wrapped, not the file itself.

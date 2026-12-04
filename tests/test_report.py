@@ -123,12 +123,13 @@ class ReportTests(unittest.TestCase):
     def test_the_header_keeps_a_hostile_path_readable_and_on_one_line(self):
         """``--database`` and ``--snapshot`` arrive from the command line.
 
-        Credentials in them are already handled: the code span redacts what it
-        wraps. What only ``display_path`` does here is BOUND and FLATTEN. Drop
-        it and a 5,000-character path is replaced wholesale by "[text omitted:
+        ``display_path`` redacts URL userinfo and common bare credentials,
+        bounds the value, and flattens it to one line; ``_code`` renders it in
+        a code span. Without ``display_path``, a 5,000-character path is
+        replaced wholesale by "[text omitted:
         too long to inspect safely]" -- the line loses the one fact it exists
         to carry -- while a newline inside the path becomes a blank instead of
-        a visible ``\n``. Planted changes proved nothing else noticed.
+        a visible ``\n``. The assertions below pin both behaviors.
         """
         huge = self.info(
             database_path=Path("l" * 5000 + ".json"),
@@ -2155,10 +2156,10 @@ class ReportBoundaryTests(unittest.TestCase):
         self.assertEqual(report_module._fit_body(text), text)
 
     def test_multi_byte_names_cannot_overflow_the_byte_budget(self):
-        """GitHub's limit is bytes: 30,000 Cyrillic characters are 60,000 bytes.
+        """Thirty thousand copies of U+044B use 60,000 UTF-8 bytes.
 
-        Measuring characters (the old behavior) would have shipped a body
-        twice the allowed size for any database full of non-Latin names.
+        Measuring characters instead would let non-Latin text exceed the
+        configured byte budget.
         """
         text = "\u044b" * (MAX_REPORT_BYTES + 1)
         fitted = report_module._fit_body(text)

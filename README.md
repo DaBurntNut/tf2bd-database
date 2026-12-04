@@ -220,18 +220,25 @@ than from the raw totals, so the line can never contradict itself.
   and its real append happens before the report, database or snapshot is written.
   If the runner's output file fails during the append, the run cannot leave an
   unpublished database or snapshot change behind.
-- **Checked changes** — a pull request touching `scripts/`, `tests/`,
-  `playerlist.garou3299.json`, `rules.garou3299.json`,
-  the hackerpolice snapshot, `pyproject.toml`, `.gitattributes`, `.gitignore`,
-  `.github/dependabot.yml`, or any file under `.github/workflows/` runs ruff,
+- **Checked changes** — the `pull_request` path filter selects ruff,
   `mypy --strict`, a bandit security scan, vulture (dead code), the tests under
   a branch-coverage gate whose floor is 95 %, and a second pass of the suite
   with the clock ticking on every read (so a test cannot depend on the minute
-  standing still), in a read-only job. Workflow YAML is scanned for bot
-  ownership; full workflow-contract checks apply to the two bot-owned files.
-  The same checks gate every scheduled, data-push-triggered, and manual sync;
-  only the separate sync job gets write permissions. A README-only change runs
-  no checks: no test reads this file, so prose edits never spend a check run.
+  standing still) when a PR changes `scripts/`, `tests/`,
+  `playerlist.garou3299.json`, `rules.garou3299.json`,
+  the hackerpolice snapshot, `pyproject.toml`, `.gitattributes`, `.gitignore`,
+  `.github/dependabot.yml`, or any file under `.github/workflows/`. These run
+  in a read-only job. Workflow YAML is scanned for bot ownership; full
+  workflow-contract checks apply to the two bot-owned files. The sync and
+  Python-version workflows can create PRs with `GITHUB_TOKEN` when repository
+  settings allow it, but GitHub does not trigger follow-on workflows for events
+  created with that token. Their PRs receive these `pull_request` checks only
+  when a separate `BOT_TOKEN` is used. The Python-version workflow still runs
+  the full test suite and real-sync comparison itself and records both results
+  in the PR body when it opens one. The same checks gate every scheduled,
+  data-push-triggered, and manual sync; within the sync workflow, only its
+  separate sync job gets write permissions. A README-only change does not match this filter: no test reads
+  the file, so prose edits do not start a check run.
 - **Pinned actions** — the workflow uses each action at a commit SHA, not at a
   movable tag, and Dependabot bumps those pins weekly; a compromised release in
   someone else's repository cannot run code here with a write token.

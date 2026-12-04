@@ -347,11 +347,12 @@ def _is_url(text: str) -> bool:
 def _markdown_link(url: str, label: str) -> str:
     """Render a link, escaping the characters that would end the target early.
 
-    Control, bidi and invisible characters cannot appear in a URL, so they are
-    percent-encoded rather than dropped: the link stays faithful and nothing
-    lands raw in a terminal or in front of a reader (an ESC would repaint it, a
-    bidi override would reverse the rest of the line, and a zero-width space
-    would make two different targets look identical).
+    Control, bidi, and invisible characters can occur in upstream URL text but
+    are unsafe as raw link-target characters. Encode them as UTF-8 percent
+    escapes rather than dropping them, preserving the supplied characters
+    without leaving them raw in the report or terminal (an ESC could repaint a
+    terminal, a bidi override could reorder displayed text, and a zero-width
+    space could hide a difference between targets).
     """
     encoded = url.translate(_LINK_ESCAPES)
     encoded = "".join(
