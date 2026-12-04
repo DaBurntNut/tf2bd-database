@@ -209,17 +209,17 @@ than from the raw totals, so the line can never contradict itself.
   mention. A malformed `Content-Length`
   header cannot crash a fetch, and a recognized non-HTTP(S) URL scheme such as
   `ftp://` is reported as unsupported instead of as a missing local file.
-- **Safe messages** — every value that reaches a log line or the pull request is
-  escaped and bounded: a player name or a path cannot start a second log line,
-  repaint the terminal, hide itself behind invisible or bidirectional characters
-  in the review table, or flood the CI log, and one bad entry cannot bury the
-  error that explains it. The review text is also *inert* as Markdown: a name or
-  a path cannot render bold or struck-through, cannot forge a link, and cannot
-  spell an HTML entity (`&#x202E;`, `&#8203;`, `&#64;handle`) that the renderer
-  would turn back into an override, an invisible character or a mention.
-- **Atomic writes** — each report, database and snapshot file is replaced in one
-  step, so a crash or a full disk never leaves a partial file. These are separate
-  atomic writes, not a multi-file transaction.
+- **Safe messages** — untrusted values that reach logs or pull-request output
+  are sanitized and bounded. Log previews escape controls so they cannot add
+  lines or terminal control sequences. The report neutralizes bidirectional
+  controls and most invisible format characters, preserving joiners used in
+  scripts and emoji; Markdown escaping keeps names and paths from creating
+  formatting, links or active HTML entities. Per-value caps keep a bad entry
+  from flooding the log or burying its diagnostic.
+- **Atomic writes** — each destination is replaced only after a same-directory
+  temporary file is written and synced, so a failed write does not leave a
+  partially written destination. A crash or cleanup failure may leave a
+  temporary file. These are separate atomic writes, not a multi-file transaction.
 - **Step-output safety** — `$GITHUB_OUTPUT` cannot alias an input or output file,
   and its real append happens before the report, database or snapshot is written.
   If the runner's output file fails during the append, the run cannot leave an
@@ -342,14 +342,14 @@ The interface (`--help` prints the long version):
 - `--quiet` / `--verbose` — log level (`-q` / `-v`)
 - `--help`
 
-Exit `0` means success. Exit `130` means you interrupted it (Ctrl-C; no report,
-database or snapshot file is left half-written, and the handler cleans up its
-temporary files). Exit `2` means the run refused or failed: bad input, two paths
-pointing at the same file, an invalid/unreadable source (plain HTTP is refused),
-or an output that cannot be written. Outputs are
-written in report → database → snapshot order. A failure can leave an earlier
-atomic output updated (including the report, or the database if the final
-snapshot write fails), but the snapshot can never advance before the database.
+Exit `0` means success. Exit `130` means you interrupted it (Ctrl-C; atomic
+replacement keeps destinations from being partially written, and the writer
+attempts to remove its temporary file). Exit `2` means the run refused or failed:
+bad input, two paths pointing at the same file, an invalid/unreadable source
+(plain HTTP is refused), or an output that cannot be written. File writes occur
+in report → database → snapshot order. A failure can leave an earlier atomic
+output updated (including the report, or the database if the final snapshot
+write fails), but the snapshot can never advance before the database.
 A closed or broken stdout is suppressed so it cannot abort the file writes. In
 CI, `--report` carries the same summary independently of stdout.
 Keeping an old snapshot only re-evaluates removals next run; advancing it before

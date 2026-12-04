@@ -556,10 +556,12 @@ def display_raw(value: Any) -> str:
 def display_path(path: Any) -> str:
     """Return a bounded, one-line path preview with recognized credentials redacted.
 
-    URL userinfo and common credential fields are checked before clipping so
-    truncation cannot cut a secret off before its delimiter. Use
-    ``display_raw`` for messages that have already been redacted; applying the
-    redactor again could misclassify quoted text in the message itself.
+    The bounded input preview is inspected before display escaping. Credential
+    fields within it are redacted; a recognized URL-userinfo span or
+    percent-encoded URL extending beyond the inspection window is omitted
+    rather than shown partially. Use ``display_raw`` for finished messages
+    whose untrusted inputs were already redacted; applying the redactor again
+    could misclassify quoted text.
     """
     return display_raw(_redact_diagnostic_preview(str(path), MAX_SHOWN_PATH_CHARS))
 
