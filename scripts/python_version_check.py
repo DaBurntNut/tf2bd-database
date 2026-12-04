@@ -1,32 +1,21 @@
 #!/usr/bin/env python3
-"""Propose a Python upgrade once every pinned check tool supports a newer series.
+"""Propose a Python-version upgrade when every pinned check tool declares support.
 
-The sync workflow pins ONE Python version (``PYTHON_VERSION``) for both the
-checks and the write-capable sync job. This decides when that line may move.
-
-The rule is a measurement, not a calendar: read the stable series available
-from the workflow's Python installer and the support classifiers for the exact
-tool versions pinned in ``pyproject.toml``. The target is the highest available
-series above the current pin that every tool declares support for. If a tool
-blocks the newest stable series, an earlier stable series can still qualify
-when it is newer than the current pin and all tools support it. There is no
-fixed "newest minus one" policy or requirement to step through every series.
-
-Support is read from each tool's own PyPI classifiers, for the EXACT version
-pinned today -- the one CI installs, not the newest one. A tool that works on a
-new series without declaring it reads as "not yet", which holds back any
-series that tool does not claim to support.
-
-Never pin the patch number: the workflow carries two numbers so security
-releases arrive without an edit. This script preserves that.
+The sync workflow uses one Python minor version for its read-only checks and
+write-capable sync job. This checker reads stable releases from the workflow's
+Python installer manifest and Python support classifiers for the exact tool
+versions pinned in ``pyproject.toml``. It selects the highest stable series
+above the current pin that every tool declares support for; missing
+classifiers do not count as support. The checker changes the minor series, not
+the patch number, so patch-level security updates remain automatic.
 
 Usage:
     python3 scripts/python_version_check.py --report out.md
     python3 scripts/python_version_check.py --report out.md --write
     python3 scripts/python_version_check.py --compare old.md new.md
 
-Exit codes: 0 = the check ran (whether or not it proposes an upgrade),
-1 = ``--compare`` found the two reports differ, 2 = the check could not run,
+Exit codes: 0 = the check ran, whether or not an upgrade was proposed;
+1 = ``--compare`` found different reports; 2 = the check could not run;
 130 = interrupted (Ctrl-C).
 """
 
@@ -150,11 +139,10 @@ def newest_releases(manifest: object) -> dict[str, str]:
 
 
 def supported_series(metadata: object, tool: str) -> frozenset[str]:
-    """The series a PyPI release declares support for, from its classifiers.
+    """Return the Python series named by a PyPI release's support classifiers.
 
-    No classifiers means no claim, which reads as "supports nothing" and holds
-    the upgrade. A tool that stops publishing classifiers would freeze the
-    version rather than wave an untested runtime through.
+    Missing or non-list classifier data yields an empty set; malformed entries
+    are ignored, so they cannot qualify a tool as supporting a series.
     """
     if not isinstance(metadata, dict):
         raise SyncError(f"PyPI returned no object for {tool}")
@@ -175,13 +163,11 @@ def supported_series(metadata: object, tool: str) -> frozenset[str]:
 
 
 def pinned_tools(config_text: str) -> dict[str, str]:
-    """Read every exact pin in the TOML ``dependency-groups.ci`` array.
+    """Return exact ``name==version`` pins from ``dependency-groups.ci``.
 
-    Parse TOML rather than searching quoted text, so literal-quoted entries
-    and comments are handled correctly and no valid array item can disappear
-    from the check. Every item must be a simple ``name==version`` string; an
-    extra, environment marker, range, include-group object or non-string item
-    stops the check instead of silently dropping a tool from the verdict.
+    TOML parsing handles quoted strings and comments. The checker rejects
+    non-string entries, repeated names as written, and entries that are not
+    simple exact pins rather than silently omitting them from the verdict.
     """
     try:
         config = tomllib.loads(config_text)
@@ -228,7 +214,7 @@ def rewrite_version(workflow_text: str, target: str) -> str:
 
 
 def choose_target(current: str, available: Mapping[str, str], support: Mapping[str, frozenset[str]]) -> str | None:
-    """The newest installable series above ``current`` that every tool backs."""
+    """Return the newest available series above ``current`` supported by every tool."""
     common = set(available)
     for series in support.values():
         common &= series
@@ -241,30 +227,18 @@ def choose_target(current: str, available: Mapping[str, str], support: Mapping[s
 def _decode_json(raw: bytes, url: str) -> object:
     """Parse a fetched body as JSON, naming the source when it is not."""
     try:
-        # strict_json_loads, not json.loads: it rejects NaN/Infinity, duplicate
-        # keys and unbounded integers, which are remote inputs here like any other.
+        # Strict parsing rejects nonstandard constants, duplicate keys, and
+        # integers beyond the configured limit in this network-supplied JSON.
         return strict_json_loads(raw.decode("utf-8"))
     except (RecursionError, ValueError) as exc:
-        # RecursionError, like the two callers of strict_json_loads in
-        # sources.py and playerlist.py: a deeply nested body is bad input from
-        # the network, and bad input is an exit code with a message, never a
-        # traceback. It is not a ValueError, so it needs naming here.
-        # UnicodeDecodeError is one, so it does not: .decode() and every error
-        # strict_json_loads raises both land in ValueError.
-        # The reason text quotes the remote body, so it goes through the same
-        # one-line redaction as sources._parse_document instead of reaching a
-        # public log raw.
+        # Treat excessive nesting as invalid remote input, not an uncaught
+        # traceback. Redact and flatten the parser detail before logging it.
         detail = sources._one_line(no_surrogates(sources.redact_urls_in_text(str(exc))))
         raise SyncError(f"{sources.redact_url(url)} did not return readable JSON: {detail}") from exc
 
 
 def _default_fetch(url: str) -> bytes:
-    """Fetch over the sync's own hardened HTTPS path.
-
-    Reusing it keeps one place that enforces HTTPS-only, refuses redirect
-    downgrades, bounds the response and retries transient failures. A second
-    fetcher here would be a second thing to get wrong.
-    """
+    """Fetch bytes with the sync module's shared HTTP client."""
     return sources._fetch_bytes(url)
 
 
@@ -287,14 +261,10 @@ def fetch_manifest(fetch: Fetch) -> object:
 
 
 def gather(workflow_text: str, config_text: str, fetch: Fetch) -> Decision:
-    """Run the whole check: read the pins, ask the network, decide.
+    """Read configured pins, fetch version metadata, and choose an upgrade target.
 
-    ``fetch`` is required even though ``run()`` defaults it, and for two
-    reasons. A default here would be a second copy of run()'s, free to
-    drift from it; and because the default would be the real network
-    fetcher, a test that forgot to pass a stub would quietly call
-    api.github.com instead of failing. Every call site that means to run
-    already passes one.
+    Callers must provide ``fetch`` so tests can supply a stub and production
+    uses the fetcher selected by ``run``.
     """
     current = current_series(workflow_text)
     tools = pinned_tools(config_text)
@@ -325,13 +295,12 @@ def _running(decision: Decision, series: str) -> str:
 
 
 def render_report(decision: Decision, checked_at: str) -> str:
-    """Render the proposal or hold report from the measured decision.
+    """Render the proposal or hold report, including support verdicts.
 
-    "Newest stable" is the highest stable series in the installer manifest;
-    "Target" is the highest newer series every pinned tool declares support
-    for, so it may be earlier than the newest. The tool table covers that target,
-    or the newest newer candidate when no target qualifies. With no newer
-    candidate, the report says so and omits the support table.
+    The target is the newest newer stable series supported by all pinned
+    tools. When no target qualifies but a newer series exists, the table shows
+    support for the newest candidate. If no newer stable series is available,
+    the report omits the table.
     """
     measured = decision.target or decision.candidate
     lines = [
@@ -379,14 +348,10 @@ def render_report(decision: Decision, checked_at: str) -> str:
 
 
 def mask_clock(text: str, label: str) -> str:
-    """Blank the one wall-clock line in a sync report so two runs can be compared.
+    """Replace the single run-time line with a fixed marker.
 
-    The report stamps the minute it ran, so a raw ``cmp`` can reject otherwise
-    matching output when the runs land in different minutes. Exactly one line
-    is masked and the count is checked: if that line ever vanishes, moves, or
-    gains a twin, this raises instead of quietly widening what it ignores.
-    Masking more than intended is how a comparison starts passing through real
-    differences.
+    Raises ``SyncError`` unless exactly one matching line is present, so a
+    changed report format cannot silently broaden the comparison's exclusions.
     """
     masked, count = _RUN_AT.subn("- Run at: <masked for comparison>", text)
     if count != 1:
@@ -398,13 +363,10 @@ def mask_clock(text: str, label: str) -> str:
 
 
 def _invisible_difference(old_text: str, new_text: str) -> list[str]:
-    """Describe a difference that a line-by-line diff cannot show.
+    """Describe a text difference when ``splitlines`` produces an empty diff.
 
-    ``str.splitlines()`` drops the terminator it split on and treats U+2028,
-    U+000B and U+000C as line breaks, so two texts can differ in bytes and
-    still produce identical line lists -- a diff of which is empty. Reporting
-    "identical" there would be the one wrong answer this whole check exists to
-    avoid, so the mismatch is described by offset instead.
+    Line splitting can discard a differing line separator or trailing newline,
+    so the character offset and nearby text are reported as a fallback.
     """
     pair = (old_text, new_text)
     offset = next((index for index, (a, b) in enumerate(zip(*pair, strict=False)) if a != b), min(map(len, pair)))
@@ -419,11 +381,10 @@ def _invisible_difference(old_text: str, new_text: str) -> list[str]:
 
 
 def compare_reports(old_text: str, new_text: str) -> list[str]:
-    """Diff sync reports after masking only their run-timestamp line.
+    """Compare reports while ignoring their run-time lines.
 
-    An empty result means the masked strings match. The verdict is taken from
-    those strings themselves, never from the rendered diff: a readable diff is
-    a nicety, and an empty one must never be mistaken for agreement.
+    Returns an empty list only when the masked texts match; otherwise returns
+    a bounded line diff or a character-offset description of the difference.
     """
     old_masked = mask_clock(old_text, "the report from the current version")
     new_masked = mask_clock(new_text, "the report from the proposed version")
@@ -521,16 +482,7 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
 
 
 def _write_outputs(decision: Decision) -> None:
-    """Expose the decision to later workflow steps, when running in Actions.
-
-    The sync's writer does this job already: it refuses a non-regular path (a
-    FIFO at $GITHUB_OUTPUT would hang the job until the 10-minute timeout) and
-    flattens every value to one line, so a value carrying a newline cannot
-    declare a second, unasked-for step output. This file used to repeat that
-    code without the flattening, leaning on the version regexes to guarantee
-    one line -- true today, and silently untrue the first time an output is
-    added that is not a version number.
-    """
+    """Write the decision to GitHub Actions outputs via the sync helper."""
     sync._write_github_outputs(
         upgrade=decision.upgrade,
         current=decision.current,

@@ -77,11 +77,10 @@ def _tick_the_clock_on_every_read() -> None:
 
     Enabled only by TF2BD_TICKING_CLOCK=1, which CI sets for a second pass
     over the suite. Only ``gmtime`` moves, and only when called with no
-    argument: that is the single clock the published report reads, so
-    timeouts, retries and logging keep their real time and a failure here
-    means a genuine dependency on the displayed minute. A call that passes an
-    explicit timestamp is converting a known moment, not reading the clock,
-    and is answered truthfully.
+    argument: those reads generate the sync and version-check report
+    timestamps, while timeouts, retries, and logging keep their real time. A
+    call that passes an explicit timestamp is converting a known moment, not
+    reading the clock, and is answered truthfully.
     """
     real_gmtime = _time.gmtime
     elapsed = itertools.count(60, 60)

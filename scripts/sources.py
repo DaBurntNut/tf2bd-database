@@ -169,10 +169,9 @@ class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
     """Follow HTTPS redirects without downgrading or forwarding credentials
     to a target that fails the host/port check.
 
-    ``urllib`` happily follows an ``https://`` -> ``http://`` redirect, which
-    would let anything on the network path swap the list we are about to
-    snapshot (and act on: promotions come from this file). Refusing the
-    downgrade keeps every fetched byte HTTPS-protected end to end.
+    ``urllib`` follows ``https://`` to ``http://`` redirects by default.
+    Rejecting those downgrades keeps the redirected fetch on HTTPS; current
+    membership drives promotions and the snapshot difference used for demotion.
 
     The base redirect handler copies ordinary request headers onto the next
     request, including ``Authorization`` (except ``Content-Length`` and
@@ -288,12 +287,10 @@ class HackerpoliceIndex:
 
     @classmethod
     def build(cls, document: dict[str, Any], *, what: str = "the Vorobey hackerpolice list") -> HackerpoliceIndex:
-        """Index a hackerpolice-shaped document.
+        """Index a document's usable player entries by canonical SteamID.
 
-        ``what`` names the document in the error. This class indexes BOTH the
-        live upstream list and the previous snapshot, and a snapshot with no
-        'players' array used to be reported as a broken upstream list -- sending
-        the operator to look at a file that was perfectly fine.
+        ``what`` identifies the document in validation errors. The same
+        builder handles the live upstream list and the previous snapshot.
         """
         entries = document.get("players")
         if not isinstance(entries, list):
@@ -365,12 +362,11 @@ def _parse_document(raw: bytes, source: str) -> dict[str, Any]:
 def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
     """Load the previous hackerpolice snapshot, or ``None`` if there is none.
 
-    Returns the index and the file's raw bytes. A missing snapshot is not an
-    error: it just means "no baseline yet", so no removal can be proven and
-    demotion must be skipped for this run. A snapshot that exists but is
-    unreadable IS an error -- guessing here could demote the wrong players,
-    so the run aborts instead. The file is read once, as bytes, and the index
-    is parsed from exactly the bytes handed back.
+    Returns the index and the file's raw bytes. A missing snapshot means no
+    baseline is available, so the run cannot prove removals and skips demotion.
+    An existing but unreadable snapshot raises ``SyncError`` rather than
+    allowing demotion against an uncertain baseline. The file is read once;
+    the returned index is parsed from those same bytes.
     """
     try:
         # Resolve without requiring a target to exist. Some pathlib versions report
@@ -408,20 +404,17 @@ _SAFE_QUERY_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 # NESTED_URL_TOO_DEEP above.
 _MALFORMED_URL = "[malformed URL omitted]"
 _URL_TOO_DEEPLY_ENCODED = "[URL omitted: too deeply encoded to inspect safely]"
-# ``parse_qsl`` raises ValueError past its field limit. Failing closed here
-# keeps a hostile query from escaping redaction as a traceback; today the
-# 4,096-character URL cap makes that unreachable, so this is a guarantee for
-# the future rather than a branch anyone can hit.
+# Message used if ``parse_qsl`` exceeds its parameter-count limit.
 _QUERY_TOO_MANY_FIELDS = "[query omitted: too many parameters to inspect safely]"
 
 
 def _normalized_query_name(name: str) -> str | None:
     """Remove invisible/control/separator characters before checking a key name.
 
-    URL-decoding can reveal a tab, newline, zero-width character or other
-    Unicode format character embedded in a sensitive name (``to%0Aken``).
-    Some servers normalize these before looking up credentials; redaction must
-    use at least as broad a normalization so encoding cannot bypass it.
+    URL-decoding can reveal a tab, newline, zero-width character, or other
+    Unicode format character inside a sensitive name such as ``to%0Aken``.
+    The shared name normalizer removes these characters before marker matching,
+    so they cannot split a credential marker and bypass this check.
     """
     decoded = name
     # Inspect bounded additional percent/HTML decoding layers for obfuscated keys and delimiters.
@@ -471,37 +464,16 @@ _QUERY_PARAM_IN_TEXT = re.compile(
     # secret, not a prefix of it.
     r"(?P<value>[^&;#]*)"
 )
-# Catch userinfo that the URL patterns above cannot match as a single token:
-# a line break (urlsplit ignores raw newlines) or a quote, angle bracket or
-# backtick. Those quoting characters delimit URLs in prose and markup, which is
-# why the patterns above stop at them -- but ``'`` is a legal sub-delimiter in
-# userinfo (RFC 3986), so a password beside one used to survive the scan
-# (``https://us'er:SECRET@h``), including by prefixing a quote to reach a line
-# break. One pattern covers both: anything between ``//`` and ``@`` is dropped
-# whole rather than parsed.
+# Handle userinfo when whitespace or quoting characters split a URL before
+# ``urlsplit`` can parse its authority. Quotes, angle brackets, and backticks
+# may delimit URLs in prose but can also appear inside userinfo; the closing
+# ``@`` may be percent-encoded. Redact the whole span rather than parsing it.
 #
-# The run before the break character must exclude break characters itself.
-# Spelling it ``[^/@?#]*[<>"'`\s]+[^/@?#]*@`` instead lets a blank match the
-# leading class as well as the separator; without a closing ``@``, the engine
-# can split a long blank run among overlapping repeats and backtrack cubically.
-# Proof strings arrive from the upstream list. Requiring the leading class to
-# stop at the first break character preserves the matched span without that
-# ambiguity.
-#
-# The ``//`` is optional after an explicit ``http:``/``https:``, because the
-# slashes are not what hides the credential: ``https:user name:SECRET@h.test``
-# has no authority for ``urlsplit`` to parse, no ``//`` for the pattern above,
-# and a blank that stops ``_HTTP_URL_WITH_AT_IN_TEXT`` -- so the password rode
-# through into the pull request body. Only ``http``/``https`` may drop the
-# slashes: allowing it for any scheme would turn ordinary prose such as
-# ``note: jane doe@example.com`` into a redacted span.
-#
-# The closing ``@`` may also be percent-encoded, at any number of layers
-# (``%40``, ``%2540``, ...): the blank already stopped every pattern that
-# parses the string as one URL, and ``_netloc_without_encoded_userinfo`` --
-# which does decode ``%40`` -- never sees it, because the blank split the
-# token before parsing. Whoever decodes the string later still reads a
-# password, so the span is dropped here as well.
+# The no-``//`` form is restricted to HTTP(S). For example, ``https:user
+# name:SECRET@host`` has no authority for ``urlsplit`` to inspect, while
+# treating ``note: jane doe@example.com`` as a URL would redact ordinary prose.
+# The first character class excludes split characters to avoid overlapping
+# backtracking on malformed text with no closing ``@``.
 _SPLIT_USERINFO_IN_TEXT = re.compile(
     r"(?P<prefix>(?:[a-z][a-z0-9+.-]*:)?//|https?:)[^/@?#<>\"'`\s]*[<>\"'`\s][^/@?#]*(?:@|%(?:25)*40)",
     re.IGNORECASE | re.ASCII,
@@ -1098,13 +1070,12 @@ def _read_bytes(source: str) -> bytes:
 
 
 def _unwrap_github_contents_envelope(document: dict[str, Any]) -> bytes | None:
-    """Decode a GitHub Contents/Blob API envelope to the file bytes it wraps.
+    """Decode the base64 file content in a GitHub JSON API envelope.
 
-    Blob endpoints return the file itself, but a Contents/Blob response can
-    also be a JSON envelope with the file base64-encoded in ``content``.
-    Unwrapping it
-    keeps the API fallback usable AND keeps the snapshot an exact copy of
-    the file (the envelope itself is never written anywhere).
+    Contents and Git Blob API responses can wrap the file in a JSON envelope
+    with base64-encoded ``content``. A ``download_url`` may instead return raw
+    file bytes. Returning the decoded content keeps the snapshot tied to the
+    file itself rather than to an API envelope.
     """
     content = document.get("content")
     if document.get("encoding") != "base64" or not isinstance(content, str):
@@ -1117,17 +1088,17 @@ def _unwrap_github_contents_envelope(document: dict[str, Any]) -> bytes | None:
         # binascii.Error, which b64decode raises for a non-Base64 character,
         # subclasses ValueError; catching both would name one thing twice.
         return None
-    # The Contents API omits large file content; try download_url or the Git Blob endpoint.
+    # ``None`` lets the caller try a download URL or Git Blob endpoint when no usable inline bytes exist.
     return decoded or None
 
 
 def _github_blob_url(source: str, sha: Any) -> str | None:
-    """Git Blob API URL for a GitHub Contents API response, or ``None``.
+    """Return the Git Blob API URL for a Contents response, or ``None``.
 
-    The JSON Contents response omits ``content`` for files over ~1 MB (this
-    list is ~2 MB). The blob endpoint is an API fallback that does not depend
-    on ``raw.githubusercontent.com`` being reachable, so it remains independent
-    when a ``download_url`` on that host cannot be fetched.
+    The Contents API may omit inline content for large files. The Git Blob
+    endpoint is an API fallback that does not depend on
+    ``raw.githubusercontent.com`` being reachable when a ``download_url`` on
+    that host cannot be fetched.
     """
     if not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{40,64}", sha) is None:
         return None

@@ -1,27 +1,15 @@
-"""Markdown report rendering for sync results.
+"""Render sync results as Markdown for a pull-request body or job summary.
 
-Produces the pull request body / job summary from a :class:`RunInfo`.
+The renderer escapes untrusted database and upstream values and redacts
+recognized credentials. Proof URLs are clickable only when they are within the
+display limit, pass the URL checks, and need no redaction. Tables have row
+limits, and the report has a UTF-8 byte budget. If reducing row counts is not
+enough, the renderer adds a truncation note and may omit later content. A
+non-empty database label, when supplied, prefixes the closing sentence once.
 
-The report is the bot's human-readable change summary, treated as
-untrusted-output as well as untrusted-input territory:
-
-* values from the database or upstream list (names, proofs, SteamIDs) are
-  escaped for Markdown table cells -- pipes and newlines cannot break a table,
-  brackets cannot forge a link, angle brackets cannot inject HTML, and ``@``
-  cannot trigger a mention;
-* credentials in URLs embedded in proof text are redacted before they reach
-  the report; changed text is not shown as a misleading link;
-* tables have row caps, and the whole body is constrained to the renderer's
-  configured UTF-8 byte budget. The renderer first drops rows, with overflow
-  notes; if even its smallest tables exceed that budget, a final line-boundary
-  cut adds a truncation note and can omit later content;
-* when a database label is supplied, the closing sentence names it exactly
-  once.
-
-Intended order of the body before any last-resort cut: header bullets,
-promotions, demotions, removed proof values, SteamIDs removed from the upstream
-list (``| SteamID | Profile Link | SteamHistory |``), then the closing sentence
-plus any proof-link note.
+Before any last-resort cut, the report orders content as follows: header,
+promotions, demotions, removed proof values, upstream removals, closing
+sentence, and proof-link attribution.
 """
 
 from __future__ import annotations
@@ -76,10 +64,7 @@ MAX_CLOSING_STEAMIDS = 150
 MAX_DATABASE_WARNINGS = 20
 # Measure the shared report budget in UTF-8 bytes.
 MAX_REPORT_BYTES = 60_000
-# The last-resort cut says so rather than silently losing the tail. Named
-# once because the tests that assert a report was NOT cut have to match on it
-# exactly -- several spell the sentence out by hand, so rewording it would
-# leave those passing on a report that was in fact truncated.
+# Appended when the report must be cut to fit the byte budget.
 _TRUNCATION_NOTE = "\n\n… report truncated to fit the pull request body limit."
 # Cap row counts and cell lengths so large values cannot crowd out closing details.
 MAX_NAME_CHARS = 80
@@ -123,14 +108,8 @@ _ESCAPES = {
     "`": "\\`",
     # Encode @ to prevent mention notifications.
     "@": "&#64;",
-    # Encode # for the same reason, and one more. A player name reaches the
-    # bot's pull request body verbatim, and GitHub reads "#12" there as a
-    # reference -- which posts a backlink on that issue -- while "Fixes #12"
-    # is a closing keyword that shuts the issue when the pull request merges.
-    # A player chooses their own name, so leaving # literal lets a stranger
-    # close this repository's issues through the bot. An entity renders as a
-    # plain # and matches neither parser. It also defuses a leading # being
-    # read as a heading.
+    # Encode # so untrusted text cannot create issue references, closing
+    # keywords, or headings in the pull-request body.
     "#": "&#35;",
     # Escape emphasis and strikethrough markers.
     "*": "\\*",
@@ -161,7 +140,7 @@ DEFAULT_SNAPSHOT_LABEL = "snapshot/playerlist.vorobey-hackerpolice.json"
 # Neutralize controls and line separators before displaying untrusted text.
 _TEXT_CONTROLS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
 
-# Replace bidi controls so displayed text cannot reorder adjacent content.
+# Replace bidirectional formatting controls to prevent visual reordering.
 _BIDI_CONTROLS = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069]")
 
 # Invisible format characters (category Cf) become U+FFFD -- except these
@@ -388,25 +367,17 @@ _YOUTUBE_TIME = re.compile(r"^(?=\d)(?:\d+h)?(?:\d+m)?(?:\d+s?)?$", re.ASCII)
 
 
 def _youtube_short_url(link: str) -> str | None:
-    """The ``youtu.be`` spelling of a YouTube video link, or ``None``.
+    """Return a canonical ``youtu.be`` URL for a supported YouTube link.
 
-    YouTube's own short domain is how a video is normally shared. The rewrite
-    is pure text: it makes no network request and uses no third-party shortener,
-    so URL normalization does not depend on an external service. Only the exact
-    YouTube hosts are rewritten -- a lookalike such as
-    ``youtube.com.evil.invalid`` is not a YouTube link and keeps its label.
+    Recognizes ``youtu.be`` and the exact hosts in ``_YOUTUBE_HOSTS``. Long
+    URLs must use ``/watch?v=...`` or a path in ``_YOUTUBE_ID_PATH``; video IDs
+    must contain only ASCII letters, digits, underscores, or hyphens. Watch
+    URLs with zero or multiple ``v`` parameters are not rewritten.
 
-    ONE rule for every YouTube spelling, short or long: the result is
-    ``youtu.be/<id>`` plus a timestamp if -- and only if -- the input carried a
-    real one (``t`` or ``start`` on the way in, any form YouTube accepts,
-    always written back as ``t``). Every other query
-    parameter is dropped, including the ``si=`` share tag, so
-    ``youtu.be/ID?si=abc`` and ``youtube.com/watch?v=ID&si=abc`` both become
-    ``youtu.be/ID`` while ``youtu.be/ID?si=abc&t=326`` becomes
-    ``youtu.be/ID?t=326``. A timestamp is a position in the video that a proof
-    usually relies on, so it survives; a share tag identifies nothing and is
-    noise. No timestamp is ever invented. A link without exactly one usable id
-    is left alone rather than guessed at.
+    This text rewrite makes no network request. It keeps the first valid
+    ``t`` or ``start`` timestamp as ``t`` and drops every other query
+    parameter. It returns ``None`` when the host, path, or video ID is not
+    accepted.
     """
     pairs: list[tuple[str, str]]
     video_id: str | None = None
@@ -434,16 +405,8 @@ def _youtube_short_url(link: str) -> str | None:
                 video_id = by_path.group("id")
     if video_id is None or not _VIDEO_ID.match(video_id):
         return None
-    # Keep the FIRST real timestamp and drop everything else, including any
-    # later one: two positions cannot both be the moment a proof means, and
-    # repeating the key would only make the reader guess which one counts.
-    #
-    # Always write it back as "t", whichever key it arrived under. The result
-    # is a youtu.be link, and "t" is the parameter that domain reads; "start"
-    # belongs to the embed player, so copying that spelling onto a short link
-    # would hand the reviewer a link that silently opens at 0:00. Rewriting
-    # the key is safe in the other direction too, because "t" is understood
-    # everywhere this function can emit.
+    # Keep only the first valid timestamp and normalize its key to ``t`` for
+    # the resulting youtu.be URL.
     moment = next(
         (value for key, value in pairs if key in _YOUTUBE_TIMESTAMP_KEYS and _YOUTUBE_TIME.match(value)), None
     )
@@ -462,18 +425,9 @@ def _evidence_link_status(link: str) -> tuple[str, bool]:
     return safe_link, clickable
 
 
-# Per-run memo for ``_evidence_link_status``.
-#
-# Why it is worth a module global: a report is re-rendered once per shrink
-# rung while it shrinks to fit, and each render processes every proof value
-# shown plus every value checked for a clickable-link note. Redaction may
-# parse and re-encode URLs, decode entities or inspect nested layers; because
-# it is a pure function of the link text, the cache lets later renders reuse the
-# result instead of repeating that work. The cache is cleared by
-# ``render_report``; a caller that uses the renderers directly still gets
-# correct output, it just does not benefit from the memo.
+# Per-report memo for repeated proof-link checks. ``render_report`` clears it.
 _EVIDENCE_STATUS_CACHE: dict[str, tuple[str, bool]] = {}
-# Bounds the memo: a hostile list cannot grow it without limit during one report.
+# Bound memory use when a report contains many distinct proof links.
 _MAX_EVIDENCE_STATUS_CACHE = 20_000
 
 
@@ -507,15 +461,8 @@ def _evidence_cell(links: Sequence[str], omitted: int = 0) -> str:
     for position, link in enumerate(shown, start=1):
         safe_link, clickable = _evidence_link_status_cached(link)
         if clickable:
-            # One uniform label scheme: "proof" for a lone link, "proof N" when
-            # there are several. A single label shape for every target is what
-            # lets a reader tell the entries apart in a mixed row: naming each
-            # target instead ("YouTube", "Discord") would make the same row read
-            # differently per host for no gain, since both are one click away.
+            # Keep labels independent of the URL host; shorten only YouTube targets.
             label = "proof" if single else f"proof {position}"
-            # A YouTube target is shortened to YouTube's own domain, a faithful
-            # alias of the same video, so the Markdown stays short. The label is
-            # already uniform, so this only shortens the target, not the name.
             target = _youtube_short_url(link) or link
             rendered.append(_markdown_link(target, label))
         else:
@@ -567,11 +514,10 @@ def _row(cells: Sequence[str]) -> str:
 
 
 def _table(header: Sequence[str], rows: Sequence[str], overflow_note: str | None) -> list[str]:
-    """Render a Markdown table, plus an overflow note underneath, or None.
+    """Render a Markdown table and, when provided, its overflow note.
 
-    The note has no default: every caller has already worked out whether
-    its table overflowed, so a default would only let a new caller forget
-    to say and silently publish a truncated table as a complete one.
+    Callers pass ``None`` when no rows were omitted, so table completeness is
+    decided alongside the row limit rather than inferred here.
     """
     lines = [
         "| " + " | ".join(header) + " |",
@@ -589,17 +535,10 @@ def _sorted_steamids(steamids: Sequence[str]) -> list[str]:
 
 
 def _safe_steamid(steamid: str) -> str:
-    """A SteamID for RUNNING PROSE, where no code span protects it.
+    """Escape a SteamID used in running text rather than a code span.
 
-    Every other untrusted string in this file goes through the one escape
-    table; the closing sentence pasted SteamIDs in raw. That is safe only
-    because ``normalize_steamid`` returns ``[U:1:<digits>]`` and nothing
-    else, so the sentence depends on an invariant held in another module --
-    exactly the "safe in one place and not the other" split the escaping
-    policy exists to prevent.
-
-    A canonical SteamID is returned verbatim, so real reports are unchanged
-    to the byte. Anything else is escaped like any other untrusted text.
+    Return text matching ``[U:1:<digits>]`` unchanged; escape other values
+    with the standard Markdown text rules.
     """
     return steamid if _CANONICAL_STEAMID.fullmatch(steamid) else _text(steamid)
 
@@ -672,12 +611,7 @@ def render_removed_table(steamids: Sequence[str], limit: int = MAX_REMOVED_TABLE
 
 
 def _with_removed_table(lines: list[str], steamids: Sequence[str], limit: int) -> list[str]:
-    """Append the removed table to an already rendered report body.
-
-    ``limit`` is required: render_removed_table() below already defaults it
-    to MAX_REMOVED_TABLE_ROWS, and a second default here would be the same
-    number written twice, free to disagree with it. Both callers pass one.
-    """
+    """Append the removed-ID table using the row limit selected by the caller."""
     table = render_removed_table(steamids, limit)
     if not table:
         return lines
@@ -687,36 +621,21 @@ def _with_removed_table(lines: list[str], steamids: Sequence[str], limit: int) -
 
 
 def render_closing(changes: Sequence[Change], database: str | None = None) -> str:
-    """Build the present-tense closing sentence describing what changed.
+    """Summarize changed attributes, proof values removed from surviving entries, and deleted entries.
 
-    With a database name the friendly label scopes the whole sentence and is
-    named exactly once, up front::
-
-        In the Garou3299 database: attribute is changed for this SteamID: ...;
-        proof value is removed for this SteamID: ...; entry is removed
-        for this SteamID: ...; nothing else is modified.
-
-    The label rather than the file name, because the table headlines use it too
-    and the exact path is already named in the header bullet -- repeating a
-    code-span path here made the summary the clumsiest line in the report.
-
-    Without one (callers that only have the changes) it falls back to the
-    standalone phrasing: "Attribute is changed for this SteamID: ...; Entry
-    is removed from the database for this SteamID: ...; nothing else is
-    modified."
+    Clauses appear in that order, with SteamIDs sorted numerically. A surviving
+    ``cheater`` + ``racist`` entry may appear in both the attribute and proof
+    clauses because both can change during demotion. A non-empty ``database``
+    label prefixes the sentence once; without it, the clauses stand alone.
+    With no changes, it returns ``Nothing has changed.`` or the prefixed
+    equivalent for a non-empty label.
     """
-    # Use the same numeric SteamID order as the tables above.
-    # Fixed clause order: attributes, then proof removal, then entry removal.
-    # A demoted entry that survives is named twice on purpose -- once because
-    # its attributes changed and once because one or more proof values were
-    # removed. Those are two different changes; within this closing sentence,
-    # the proof clause states the second.
+    # Keep the clause order consistent with the report tables.
     changed_steamids = _sorted_steamids(
         [change.steamid for change in changes if (change.kind == "promote") or change.after]
     )
-    # Demoting cheater+racist removes values that fail the single-line prefix
-    # rule. Their authorship and meaning are unknown; saying only that an
-    # attribute changed would understate what the merge removes.
+    # Report proof removals separately from attribute changes because both
+    # may occur during a surviving ``cheater`` + ``racist`` demotion.
     proof_steamids = _sorted_steamids([change.steamid for change in changes if change.removed_proofs])
     proof_count = sum(len(change.removed_proofs) for change in changes)
     removed_steamids = _sorted_steamids(
@@ -842,8 +761,7 @@ def _header_lines(info: RunInfo) -> list[str]:
         source_note += f", {_count(info.source_skipped)} unusable"
     skipped_note = ""
     if info.source_skipped_examples:
-        # _code, not _text: a SteamID in running text is read as a URI scheme
-        # and comes out mangled, and this value is the thing to go looking for.
+        # Use code spans so URI-like SteamID strings remain intact and searchable.
         shown = [_code(value) for value in info.source_skipped_examples]
         hidden = info.source_skipped - len(shown)
         label = plural(info.source_skipped, "Unusable ID", "Unusable IDs")
@@ -895,16 +813,8 @@ def _header_lines(info: RunInfo) -> list[str]:
         # Escape data-derived paths included in the demotion note.
         lines.append(f"- Demotion: **{_text(info.demotion_note)}**")
     if info.snapshot_note:
-        # Snapshot notes contain code-authored Markdown; preserve their formatting.
-        #
-        # Deliberately NOT escaped through _text() the way the demotion note above
-        # is, and that asymmetry is intentional: a demotion note interpolates a
-        # filesystem path (data), while every snapshot note is assembled from fixed
-        # wording plus integers in _plan_demotion -- it never carries upstream text,
-        # so there is nothing here to neutralize. Escaping it would publish a
-        # literal "\*\*not refreshed\*\*" and "\`--demote\`" instead of bold text
-        # and a code span. If a snapshot note ever starts embedding a value that
-        # came from the network, escape that value at the point it is built.
+        # Preserve the Markdown in notes built from fixed wording, counts, and
+        # an optional date-shaped snapshot stamp. Sanitize new external values.
         lines.append(f"- Snapshot: {info.snapshot_note}")
     elif info.snapshot_changed:
         verb = "would be updated" if info.dry_run else "updated"
@@ -927,24 +837,19 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
     if not info.database_warnings:
         return []
 
-    # This block speaks only for the problems it lists. An earlier revision
-    # added "and nothing was blocked", which is a claim about the whole run -- and a run
-    # can go ahead while refusing part of its work, so the line sat four lines
-    # under "Demotion: skipped ..." contradicting it. Whether anything was
-    # refused is reported once, in the header, by the code that decided it.
+    # Keep this callout limited to validation warnings; run-level decisions
+    # such as skipped demotions are reported separately in the header.
     shown = info.database_warnings[:MAX_DATABASE_WARNINGS]
-    # "...and N more" counts lines this block does not print. The heading
-    # counts entries to fix, which is a larger number whenever one message
-    # names several of them, so the two are not the same subtraction.
+    # Combine validation's omitted-problem count with any retained messages
+    # beyond the display cap. The heading counts problems; a single displayed
+    # warning can represent several entries, so these counts may differ.
     hidden = info.database_warnings_omitted + max(0, len(info.database_warnings) - len(shown))
     total = info.database_warning_count
     if total is None:
         total = len(info.database_warnings) + info.database_warnings_omitted
     lines = [
         "> [!WARNING]",
-        # "in the Garou3299 database", the same way the change headlines and
-        # the closing sentence name it -- escaped running text, because a file
-        # name is data: a database called "<b>x.json" must not open a tag.
+        # Escape the filename-derived label before interpolating it into prose.
         (
             f"> **{_count(total)} {plural(total, 'problem', 'problems')} found in "
             f"the {_text(info.database_label)} database.** {plural(total, 'This', 'These')} did not stop the sync. "
@@ -952,11 +857,8 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
         ),
         ">",
     ]
-    # A code span, not escaped running text: a warning names the entry as
-    # "entry 1 ([U:1:2002])", and _text() reads "U:1:2002" as a URI scheme
-    # and fences part of it, which mangles the SteamID -- the one thing a
-    # reader needs to find the row. _code() keeps it intact and is just as
-    # safe; it widens its own fence around any backticks in the value.
+    # Use code spans to keep SteamID-like text intact and escape any embedded
+    # backticks in warning messages.
     lines += [f"> - {_code(warning)}" for warning in shown]
     if hidden:
         lines.append(f"> - ...and {_count(hidden)} more")
@@ -1056,11 +958,11 @@ def _removed_proof_lines(
 
 
 def _utf8_len(text: str) -> int:
-    """UTF-8 length of the text, counting (never raising on) lone surrogates.
+    """Return the UTF-8 byte length, counting each surrogate code point as three bytes.
 
-    ``_fit_body`` runs before ``no_surrogates`` replaces lone surrogates, so the
-    measurement must not choke on them; "surrogatepass" gives each one the 3
-    bytes it will occupy once replaced by U+FFFD.
+    ``_fit_body`` measures the text before ``no_surrogates`` replaces
+    surrogate code points with U+FFFD. ``surrogatepass`` assigns each one the
+    same three-byte length as that replacement character.
     """
     return len(text.encode("utf-8", "surrogatepass"))
 
@@ -1140,11 +1042,8 @@ def _render_body(
         lines += _promotion_lines(promotions, change_limit, database=info.database_label)
     if demotions:
         lines += _demotion_lines(demotions, change_limit, database=info.database_label)
-        # Shrink with the ladder like every other table. Left at its own fixed
-        # cap, a hundred proof rows of escape-heavy text (every "&" costs five
-        # bytes) could hold the body over budget after the change and removed
-        # tables had given up everything they had, and _fit_body would then cut
-        # the closing sentence and the removed-SteamID table off the end.
+        # Apply the same shrink limit as other tables; a fixed proof-row cap
+        # could otherwise force the final byte-budget cut to drop later sections.
         lines += _removed_proof_lines(
             demotions, min(change_limit, MAX_REMOVED_PROOF_ROWS), database=info.database_label
         )
@@ -1177,25 +1076,11 @@ def _render_body(
     return "\n".join(lines)
 
 
-# Row caps tried in order when the body is over budget.
-#
-# The removed-ID list gives ground first, but only down to _REMOVED_TABLE_FLOOR.
-# A long list of bare SteamIDs is the cheapest thing to shorten -- every row
-# costs the same and says the same kind of thing -- whereas the change table is
-# the review record of what happened to THIS database, so it is kept whole for
-# as long as possible. Once the removed list is down to its floor, change rows
-# shrink, and only then does the removed list give up the rest; the last resort
-# (``_fit_body``) cuts text the tables could not give up.
-#
-# Shrinking the change table first would be the wrong trade: it would answer "we
-# removed 300 IDs upstream" in full while hiding which of your own entries were
-# deleted for it.
-#
-# The removed-list rungs descend in even steps rather than halving. Coarse rungs
-# make a SMALLER cap print MORE names: with a 200 -> 100 jump, a run of 200
-# removals and 150 changes overflows at 200 rows and lands on 100, while a cap of
-# 150 renders all 150 first time. Even steps keep a larger cap from ever losing
-# to a smaller one.
+# Row-limit pairs tried in order when the report exceeds its byte budget.
+# First reduce upstream-removal rows to the 100-row floor while keeping the
+# change-row cap at its maximum. Then reduce change rows, followed by the
+# remaining removal-row cap. The initial 50-row steps avoid skipping
+# intermediate removal caps that may fit more rows than a lower limit.
 _REMOVED_TABLE_FLOOR = 100
 _SHRINK_STEPS: tuple[tuple[int, int], ...] = (
     (MAX_CHANGE_TABLE_ROWS, 250),
@@ -1233,10 +1118,6 @@ def render_report(info: RunInfo) -> str:
                 break
             text = _render_body(info, change_limit, removed_limit, promotions, demotions, closing_sentence)
     finally:
-        # The memo only has to live as long as this report; dropping it here keeps a
-        # long-lived caller (or the test suite) from holding onto proof text. In a
-        # ``finally`` because a render that does not finish is exactly when that
-        # matters: Ctrl-C between the two renders above used to leave every proof
-        # link of a half-built report sitting in a module global.
+        # Clear cached proof text whether rendering succeeds or raises.
         _EVIDENCE_STATUS_CACHE.clear()
     return no_surrogates(_fit_body(text))

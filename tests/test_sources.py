@@ -1420,7 +1420,7 @@ class SourceFetchTests(unittest.TestCase):
             self.assertIn("example.invalid", redacted)
 
     def test_an_oversized_database_is_refused_not_read_into_memory(self):
-        """A 4 GB file must be a clean refusal, not a MemoryError traceback."""
+        """An oversized file must be refused cleanly, not cause a MemoryError."""
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "big.json"
             path.write_bytes(b"{}" + b" " * 32)

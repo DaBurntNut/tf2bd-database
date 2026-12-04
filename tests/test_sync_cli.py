@@ -433,10 +433,11 @@ class UntouchedPathTests(TempDirTestCase):
         """A writer must not *create* state the operator never asked for.
 
         It used to ``mkdir -p`` for any target, so a typo'd ``--snapshot``
-        silently produced a fresh baseline in a brand-new tree -- and a fresh
-        baseline can never prove a removal, so ``--demote`` would quietly do
-        nothing forever. The CLI refuses such a path up front (by name); the
-        writer itself must not paper over it either.
+        silently produced a fresh baseline in a brand-new tree. That baseline
+        cannot prove removals that happened before it was created, so those
+        existing local entries would remain; future removals from the new
+        baseline could still be detected. The CLI refuses such a path up front
+        (by name); the writer itself must not paper over it either.
         """
         nested = self.root / "a" / "b" / "list.json"
         with self.assertRaises(OSError):
@@ -2439,11 +2440,13 @@ class CliTests(TempDirTestCase):
         """A writer must not invent a directory.
 
         It used to ``mkdir -p`` for any output, so a typo'd ``--snapshot``
-        silently produced a FRESH baseline in a brand-new tree. That looks
-        harmless but is not: a fresh baseline proves no removal (previous
-        minus current is empty), so ``--demote`` would quietly do nothing
-        forever -- the same silent stall the --source==--snapshot guard
-        prevents, reached from the other side.
+        silently produced a FRESH baseline in a brand-new tree. That baseline
+        has no earlier IDs to prove removals from, so existing local entries
+        for IDs already absent upstream would stay; future removals from the
+        new baseline could still be detected. This loses pending removals
+        the old snapshot would have identified; the --source==--snapshot guard
+        prevents the separate case where comparing a source to itself produces
+        no removals.
         """
         missing = self.root / "typo" / "snapshot.json"
         code, _, stderr = self.run_cli("--snapshot", str(missing))

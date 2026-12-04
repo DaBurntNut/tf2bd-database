@@ -96,20 +96,17 @@ DEFAULT_SNAPSHOT = "snapshot/playerlist.vorobey-hackerpolice.json"
 # many of those the page prints.
 MAX_SUMMARY_DETAILS = 20
 
-# Veto demotion if removals exceed both the minimum count and fraction thresholds.
+# Snapshot-relative safeguard: require both a minimum count and fraction.
 MASS_DEMOTION_MIN_IDS = 50
 MASS_DEMOTION_MAX_FRACTION = 0.2
-# Also veto when the removal would demote a large share of THIS database's own
-# demotable entries. The snapshot is an order of magnitude larger than the
-# database, so a purge of every demotable entry is still a small fraction of
-# the snapshot, and the snapshot-relative rule alone would let it pass. No
-# figures are quoted here: both files grow every run, so any would go stale.
+# Local-impact safeguard: prevent demoting a large share of snapshot-backed
+# cheater entries, even when the removals are a small fraction of the snapshot.
 MASS_DEMOTION_MAX_DATABASE_FRACTION = 0.25
 MASS_DEMOTION_MIN_DATABASE_IDS = 5
 
 
 def _one_line_message(value: str) -> str:
-    """Redact and flatten a message that quotes a path, escaping it exactly once."""
+    """Redact recognized secrets and return a bounded, one-line display message."""
     return playerlist.display_raw(redact_urls_in_text(value))
 
 
@@ -320,7 +317,7 @@ def load_database(path: Path) -> tuple[PlayerList, str]:
 
 
 def _fsync_directory(directory: Path) -> None:
-    """Best-effort fsync of a directory so a rename survives an OS crash."""
+    """Attempt to flush directory metadata after a rename."""
     # Directory fsync is best-effort; some platforms do not support it.
     with contextlib.suppress(OSError):
         fd = os.open(directory, os.O_RDONLY)
@@ -331,12 +328,12 @@ def _fsync_directory(directory: Path) -> None:
 
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    """Write bytes via a temp file in the same directory, then atomically replace.
+    """Atomically replace ``path`` with ``data`` using a same-directory temporary file.
 
-    A crash mid-write can never leave a half-written file behind, and the
-    bytes land on disk exactly as given -- this is what makes the snapshot
-    an exact replica of the upstream file (no encoding/newline translation
-    ever touches them).
+    The temporary file is flushed and synced before replacement, so a failed
+    write does not partially overwrite the destination. The supplied bytes are
+    written without encoding or newline conversion. Cleanup attempts to remove
+    the temporary file; a crash or cleanup failure may leave it behind.
     """
     # Resolve a symlink so the replacement lands on its target, not on the link itself.
     target = path
@@ -373,9 +370,9 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             mode = existing_mode
         tmp.chmod(mode)
         tmp.replace(target)
-        _fsync_directory(target.parent)  # Persist the rename.
+        _fsync_directory(target.parent)  # Best-effort flush of the rename metadata.
     finally:
-        # Always remove the temp file on exit; after a successful rename this is a no-op.
+        # Attempt cleanup on exit; after a successful rename this is a no-op.
         tmp.unlink(missing_ok=True)
 
 
@@ -412,11 +409,10 @@ def write_snapshot(path: Path, raw: bytes, *, changed: bool, dry_run: bool) -> N
 
 
 def _log_outcome(changes: list[Change], path: Path, *, modified: bool, dry_run: bool) -> None:
-    """Log what the run did to the database, in the tense the run deserves.
+    """Log whether the database changed, needs normalization, or is unchanged.
 
-    The three outcomes are kept apart on purpose: nothing to do, a rewrite
-    that changed no tags, and a real set of changes. Each reads differently
-    under --dry-run, so a log line never claims a write that did not happen.
+    Dry-run messages describe proposed changes without claiming that files
+    were written.
     """
     count = len(changes)
     what = f"{count} {plural(count, 'entry', 'entries')}"
@@ -506,14 +502,11 @@ def _require_output_directories(args: argparse.Namespace, snapshot_path: Path) -
 
 
 def _guard_paths(args: argparse.Namespace) -> tuple[Path, Path]:
-    """Refuse any arrangement where the tool would overwrite its own inputs.
+    """Validate input/output paths before the run reads or writes files.
 
-    Every check exists because each one is a real way to lose the database or
-    to make a run succeed while doing nothing: the report is written before
-    the database, so an aliased report path would destroy it; a --source
-    pointing at the database would compare the file with itself and then
-    rewrite it; and output paths in missing directories are rejected before
-    the run starts writing anything.
+    Rejects report aliases with the database, snapshot, or local sources;
+    database/snapshot aliases; local sources that alias either; and GitHub
+    output aliases with any of them. Output directories must already exist.
     """
     _reject_empty_paths(args)
     database_path = Path(args.database)
@@ -581,16 +574,16 @@ def _demotion_impact(
 
 
 def _looks_like_mass_removal(removed: int, baseline: int, to_demote: int, at_risk: int) -> bool:
-    """True when either configured count-based mass-removal threshold is crossed.
+    """Return whether either mass-demotion safety threshold is exceeded.
 
-    The two checks cover different quantities; neither diagnoses whether the
-    source list is incorrect:
-
-    * removals as a share of the SNAPSHOT. This measures all upstream ID
-      removals, even if this database tracks few of them.
-    * demotions as a share of the local entries whose IDs are in the snapshot.
-      The snapshot is much larger than the database, so a drop affecting most
-      tracked entries can be a small fraction of the baseline.
+    The snapshot-relative check requires a nonzero ``baseline`` and
+    ``removed`` to exceed both ``MASS_DEMOTION_MIN_IDS`` and
+    ``MASS_DEMOTION_MAX_FRACTION * baseline``. The database-relative check
+    requires ``at_risk`` to be nonzero, ``to_demote`` to reach
+    ``MASS_DEMOTION_MIN_DATABASE_IDS``, and ``to_demote`` to exceed
+    ``MASS_DEMOTION_MAX_DATABASE_FRACTION * at_risk``. The first measures all
+    upstream removals; the second measures local entries that could be
+    demoted. Neither check determines whether the upstream list is incorrect.
     """
     if removed > MASS_DEMOTION_MIN_IDS and baseline and removed > MASS_DEMOTION_MAX_FRACTION * baseline:
         return True
@@ -622,10 +615,9 @@ def _plan_demotion(
     rows appear in the run report, but do not veto candidate removals.
 
     ``demotion_impact`` is ``(to_demote, at_risk)`` for this database (see
-    :func:`_demotion_impact`). It is a separate guard from the snapshot-relative
-    one because the snapshot is an order of magnitude larger than the database:
-    a removal that looks like a rounding error of the baseline can still wipe
-    out most of the database's tracked cheaters.
+    :func:`_demotion_impact`). It catches a large share of snapshot-backed
+    local entries being demoted even when those removals are a small share of
+    the upstream snapshot.
     """
     demotion_note: str | None = None
     # Hold the snapshot when demotion is vetoed, or skipped removals would be lost.
@@ -652,18 +644,13 @@ def _plan_demotion(
                 and _looks_like_mass_removal(len(removed), len(previous_index.by_steamid), *demotion_impact)
             ):
                 demotion_note = (
-                    # No count or percentage here. The snapshot is deliberately
-                    # frozen while demotions are paused, so the total missing
-                    # against it can grow or shrink as the upstream list changes;
-                    # it is not a daily rate or a diagnosis. The snapshot-diff
-                    # lines above already give the current figures and baseline.
+                    # Omit a count here because the snapshot stays frozen while
+                    # demotion is paused, so the missing-ID total can change with
+                    # the upstream list. The report header gives the current diff.
                     "skipped - candidate removals exceed the mass-demotion safety thresholds; "
                     "review the upstream change before applying them "
-                    # Name the control a maintainer can actually reach. This line
-                    # is read on a run page by someone who has never typed a
-                    # command, and "--allow-mass-demotion" is a dead end there:
-                    # the workflow offers the same thing as a checkbox, so say so
-                    # and keep the flag for anyone running it by hand.
+                    # Name the workflow checkbox and the equivalent CLI flag so
+                    # maintainers can use the override from either interface.
                     '(to demote anyway: start this workflow again with "Allow mass demotion" '
                     "ticked, or pass --allow-mass-demotion by hand)"
                 )
@@ -821,32 +808,23 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _force_plain_output() -> None:
-    """Keep the interpreter from inspecting stdout to decide about color.
+    """Set argparse's default color policy before building its parser.
 
-    Python 3.14 colorizes argparse's help and error text, and it works out
-    whether to by calling ``os.isatty(sys.stdout.fileno())`` -- from inside
-    ``ArgumentParser.__init__``. On a stdout that cannot answer, that raises
-    while the first exception is still being handled, and the run dies in
-    ``build_parser()``: before the arguments are read, before anything is
-    written. The suppressed ``print`` further down exists precisely so a dead
-    stdout cannot cost the run its writes, and 3.14 moved the failure to a
-    point upstream of it.
-
-    Setting the variable is checked before the stream is, so the question is
-    never asked. Plain output is what this bot wants anyway: everything it
-    prints is read from a workflow log or pasted into a pull request body, and
-    neither is improved by escape codes.
+    When ``PYTHON_COLORS`` is unset, Python 3.14 may call
+    ``sys.stdout.fileno()`` to detect terminal support. Some redirected and
+    test streams do not provide a usable file descriptor. ``setdefault`` sets
+    the variable to ``0`` before parser construction while preserving an
+    explicit caller setting.
     """
     os.environ.setdefault("PYTHON_COLORS", "0")
 
 
 def _force_utf8_streams() -> None:
-    """Make stdout/stderr UTF-8 so the report can never crash the run.
+    """Configure stdout and stderr for UTF-8 output when supported.
 
-    The report contains arrows and non-ASCII player names; on an ASCII or
-    legacy-codepage stream (e.g. Windows cp1252, PYTHONIOENCODING=ascii)
-    printing it would raise UnicodeEncodeError mid-run. Unencodable
-    characters fall back to backslash escapes instead of an exception.
+    ``backslashreplace`` renders unencodable characters as escapes instead of
+    raising ``UnicodeEncodeError``. Streams without ``reconfigure`` are left
+    unchanged.
     """
     for stream in (sys.stdout, sys.stderr):
         # Test streams may not support reconfiguration; leave them unchanged.
@@ -856,8 +834,8 @@ def _force_utf8_streams() -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the sync and return the process exit status."""
-    # Both of these run BEFORE the parser is built: 3.14 reads stdout while
-    # constructing it, and an unusable stdout must not abort the run.
+    # Set the color policy before argparse's terminal detection, then configure
+    # output streams before any command output is written.
     _force_plain_output()
     _force_utf8_streams()
     args = build_parser().parse_args(argv)

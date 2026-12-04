@@ -31,34 +31,17 @@ _BYTES_PER_MIB = 1024 * 1024
 
 
 def size_limit_message(subject: str, limit_bytes: int) -> str:
-    """The one phrasing for "this thing is over the size limit".
-
-    Three call sites across two modules spelled out the same sentence and
-    the same ``// (1024 * 1024)``, and no test checked the number in any of
-    them -- so all three could print the limit in BYTES ("67108864 MiB")
-    and the suite stayed green. One sentence, tested once.
-    """
+    """Format the standard size-limit message using whole mebibytes."""
     return f"{subject} is larger than the {limit_bytes // _BYTES_PER_MIB} MiB safety limit"
 
 
 def read_error_message(subject: str, reason: str) -> str:
-    """The one phrasing for "this input could not be read".
-
-    Seven call sites in three modules spelled out this sentence, each one
-    free to drift into "Cannot read", "could not read" or a different
-    separator -- and the bot would then describe the same failure differently
-    depending on which file hit it first. One sentence, tested once.
-    """
+    """Return ``cannot read {subject}: {reason}``."""
     return f"cannot read {subject}: {reason}"
 
 
 def write_error_message(subject: str, reason: str) -> str:
-    """The same, for output. ``subject`` carries any extra words.
-
-    Callers that name what they were writing pass it in the subject --
-    "report <path>", "the GitHub step outputs at <path>" -- so the
-    sentence around them stays in one place.
-    """
+    """Return ``cannot write {subject}: {reason}``."""
     return f"cannot write {subject}: {reason}"
 
 
@@ -137,48 +120,27 @@ SCHEMA_ENTRY_KEYS = frozenset({"attributes", "last_seen", "proof", "steamid"})
 SCHEMA_TOP_LEVEL_KEYS = frozenset({"$schema", "file_info", "players"})
 SCHEMA_FILE_INFO_KEYS = frozenset({"authors", "description", "title", "update_url"})
 
-# What replaces a secret once one is found. Every redactor in this repository
-# writes this exact word -- the reader learns one marker, and a search for it
-# finds every place a value was withheld -- so it is named once here rather
-# than re-typed at each substitution site that produces it.
+# Shared replacement marker used by the diagnostic and URL redactors.
 REDACTED = "REDACTED"
 
-# Substrings that make a field or query-parameter name look like a credential.
-#
-# This is the single vocabulary both redactors share: ``sources`` applies it to
-# URL query names and this module applies it to free-form diagnostic text. Two
-# hand-maintained copies drifted apart once already (``key``, ``pass`` and
-# ``passphrase`` were redacted in URLs but printed in diagnostics), so the list
-# lives here, in the module both importers depend on.
-#
-# Matching is deliberately by substring, so ``pass`` also covers ``password``,
-# ``passwd`` and ``passphrase``, and ``key`` covers ``api_key``, ``ssh-key`` and
-# ``appkey``. That over-matches ordinary words such as ``monkey``: a redundant
-# ``REDACTED`` costs nothing, while a missed credential cannot be recalled once
-# it is in a public log.
+# Substrings used to identify credential-like field and query-parameter names.
+# Both redactors use this vocabulary. Substring matching also catches compound
+# names such as ``api_key`` and ``passphrase``, but may redact benign names such
+# as ``monkey`` when they contain a marker.
 CREDENTIAL_NAME_MARKERS = (
     r"token|secret|pass|pwd|auth|credential|session|sid|cookie|csrf|xsrf|code|sig|key|"
     r"jwt|bearer|hmac|nonce|state|ticket|otp|mfa|assertion|saml|x-amz|x-goog"
 )
 
-# Two more patterns both redactors need, shared here for the same reason as the
-# vocabulary above: each module compiles its own object with its own flags, but
-# a second hand-written copy of the SOURCE is a place to drift. The scheme one
-# counts repeated encoding layers (``%3a``, ``%253a``, ``%25253a``...), so a
-# copy that learns about a new layer alone would leave the other redactor blind.
+# Shared percent-escape patterns used by both redactors.
 PERCENT_ESCAPE_PATTERN = r"%[0-9a-f]{2}"
+# Matches HTTP(S) schemes with a percent-encoded colon or following slash.
 ENCODED_HTTP_SCHEME_PATTERN = r"https?(?:%(?:25)*3a|:(?:%(?:25)*2f))"
 
-# What the bot prints when a value stayed encoded after the inspection limit.
-# Both redactors reach this verdict, and the sentence is published -- it goes
-# into a public Actions log and the pull request body -- so it is written out
-# once. Two copies could be reworded apart and the bot would then describe the
-# same refusal two different ways.
+# Shared message used when nested URL decoding exceeds the inspection limit.
 NESTED_URL_TOO_DEEP = "[nested URL omitted: too deep to inspect safely]"
 
-# The strerror behind the EINVAL raised when a path turns out not to be a
-# regular file. It reaches the operator through error_reason(), so it is one
-# sentence for the same reason as the verdicts above.
+# Message used when a path fails the regular-file check.
 NOT_A_REGULAR_FILE = "not a regular file"
 
 # Diagnostics can contain free-form values, not just URLs. Redact common
@@ -226,36 +188,30 @@ SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 
 def no_surrogates(value: str) -> str:
-    """Replace lone UTF-16 surrogates with U+FFFD so the value is always UTF-8 encodable."""
+    """Replace surrogate code points with U+FFFD so the value can be encoded as UTF-8."""
     return SURROGATE_RE.sub("\ufffd", value)
 
 
 def fold_name_for_matching(name: str) -> str:
-    """Fold a field or query-parameter name to the spelling a matcher should see.
+    """Normalize a field name before matching credential markers.
 
-    Compatibility normalization first, so full-width and look-alike spellings
-    (``\uff54oken``, ``\u212aey``, ``\u017fecret``) collapse onto the ASCII letters they
-    imitate, then every control, format and separator character is dropped -
-    by Unicode category, so a newly assigned invisible character is covered
-    the day it exists rather than whenever the list is next updated. An
-    enumerated list of such characters used to be maintained by hand and
-    omitted U+00AD SOFT HYPHEN, so ``to<shy>ken=`` walked straight past the
-    diagnostic redactor while the same name was caught inside a URL.
-
-    Shared with ``sources`` so a name cannot be sensitive in a URL and
-    harmless in a diagnostic.
+    Applies Unicode NFKC normalization, removes characters in Unicode
+    categories C and Z, and case-folds the result. This handles compatibility
+    forms such as full-width letters and removes control, format, separator,
+    surrogate, private-use, and unassigned characters. ``sources`` uses the
+    same function for URL query names and diagnostic fields.
     """
     folded = unicodedata.normalize("NFKC", name)
     return "".join(char for char in folded if unicodedata.category(char)[0] not in {"C", "Z"}).casefold()
 
 
 def _normalized_field_name(name: str) -> str | None:
-    """Decode an obfuscated field name, or ``None`` if it is not a plain name.
+    """Decode and normalize a field name, or return ``None`` if it is unsafe to classify.
 
-    A query key can percent-encode its separator (``to%0Aken``), use HTML
-    character references, or carry invisible characters a server strips before
-    looking the credential up. Redaction has to be at least as permissive as
-    that normalization, or the encoded spelling quietly walks past it.
+    Applies up to ``_MAX_DIAGNOSTIC_DECODE_DEPTH`` rounds of percent-decoding
+    and HTML entity decoding, then applies ``fold_name_for_matching``. Returns
+    ``None`` if decoding continues at the limit or the result contains
+    characters outside the field-name alphabet.
     """
     decoded = name
     for _ in range(_MAX_DIAGNOSTIC_DECODE_DEPTH):
@@ -276,7 +232,7 @@ def _normalized_field_name(name: str) -> str | None:
 
 
 def _is_secret_field_name(name: str) -> bool:
-    """True when a credential-looking field name is present in any spelling."""
+    """Return whether a field name matches credential markers directly or after bounded decoding."""
     if not name:
         return False
     if _DIAGNOSTIC_SECRET_MARKER.search(name) is not None:
@@ -450,25 +406,18 @@ def _redact_literal_diagnostic_text(value: str) -> str:
 
 
 def redact_diagnostic_text(value: str) -> str:
-    """Redact common bare secrets, authorization headers, and URL userinfo.
+    """Redact recognized credentials from free-form diagnostic text.
 
-    A credential's *field name* can be spelled with HTML character references
-    (``&#116;&#111;&#107;&#101;&#110;=SECRET``), which matches no field name
-    this module knows -- so the secret was printed verbatim into diagnostics,
-    and from there into a public job log. Character references were already
-    decoded before matching; percent-encoding of the same trick is now too.
+    Handles authorization headers, bearer/basic credentials, sensitive
+    key-value pairs, and URL userinfo. Field names are matched directly and
+    after up to ``_MAX_DIAGNOSTIC_DECODE_DEPTH`` rounds of percent-decoding and
+    HTML entity decoding. A credential found in a decoded view returns in its
+    redacted decoded spelling. Otherwise, literal-level redactions preserve the
+    original encoding; unrecognized text is not rewritten.
 
-    Percent-decoding has to happen here, not only in callers that parse URLs:
-    a fully or partly encoded scheme (``%68%74%74%70%73%3a%2f%2fuser:pw@host``,
-    ``h%74tp%73://user:pw@host``) matches no scheme pattern this module knows,
-    so the literal text kept the credential while the URL redactor -- which
-    decodes while inspecting nested values -- dropped it. Both redactors must
-    agree on what a decoded layer hides.
-
-    Each decoded layer is inspected in turn and the first one that reveals a
-    credential wins, because decoding can expose a different secret at each
-    level. Text whose decoded view needs no redaction keeps the spelling the
-    caller wrote: a benign ``&amp;`` in a player name is not rewritten.
+    Decoding is limited to the configured number of layers. This pattern-based
+    redactor does not identify arbitrary unlabelled secrets or values encoded
+    beyond that inspection limit.
     """
     shown = _redact_literal_diagnostic_text(value)
     decoded = value
@@ -565,7 +514,7 @@ def _unexpected_keys(keys: list[str]) -> str:
 
 
 def join_with_and(parts: Sequence[str]) -> str:
-    """``a``, ``a & b``, ``a, b & c`` -- a list a person reads, not a dump."""
+    """Join values with commas and an ampersand before the final item."""
     if len(parts) <= 1:
         return "".join(parts)
     return f"{', '.join(parts[:-1])} & {parts[-1]}"
@@ -576,16 +525,13 @@ MAX_SHOWN_PATH_CHARS = 200
 
 
 def display_raw(value: Any) -> str:
-    """One line, printable, bounded text that names an operator-supplied value.
+    """Return a printable, one-line preview without redacting credentials.
 
-    Paths are operator input, so they can hold a newline (which would start a
-    second, operator-chosen log line) or an ESC sequence (which would repaint
-    the terminal that runs ``cat`` on the log). Control characters are shown as
-    escapes rather than dropped, so the value still names the file exactly.
-    Build only the preview: escaping an arbitrarily long input before clipping
-    it would allocate an arbitrarily long second string. This does NOT redact
-    credentials -- callers that print untrusted path text go through
-    ``display_path`` instead.
+    Control characters are escaped so they cannot add log lines or terminal
+    control sequences. The preview is escaped incrementally and capped at
+    ``MAX_SHOWN_PATH_CHARS`` to avoid allocating a second string proportional
+    to an unbounded input. Use ``display_path`` for untrusted paths that may
+    contain credentials.
     """
     raw = str(value)
     preview = raw[: MAX_SHOWN_PATH_CHARS + 1]
@@ -608,17 +554,12 @@ def display_raw(value: Any) -> str:
 
 
 def display_path(path: Any) -> str:
-    """A path as it should appear in a message: one line, printable, bounded.
+    """Return a bounded, one-line path preview with recognized credentials redacted.
 
-    Same rules as ``display_raw``, with one addition: URL userinfo and common
-    bare credential fields are redacted before the preview is clipped, because
-    a path (or a ``--source`` value) can carry a token. Every module that shows
-    a path uses this, so the escaping rules cannot drift per call site.
-
-    ``display_raw`` is the escape-only half. It exists for text a caller has
-    ALREADY redacted (a finished error message): re-running the redactor over
-    it would inspect every ``key=value`` pair it mentions and, on a very long
-    message, report it as an uninspectable URL.
+    URL userinfo and common credential fields are checked before clipping so
+    truncation cannot cut a secret off before its delimiter. Use
+    ``display_raw`` for messages that have already been redacted; applying the
+    redactor again could misclassify quoted text in the message itself.
     """
     return display_raw(_redact_diagnostic_preview(str(path), MAX_SHOWN_PATH_CHARS))
 

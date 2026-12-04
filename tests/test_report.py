@@ -1138,11 +1138,12 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("Proof links come from", report)
 
     def test_a_demotions_proof_never_raises_the_note(self):
-        """Only the promotion table has a proof column, so only it needs the note.
+        """Only promotion rows render upstream evidence links, so only they need the note.
 
         A demoted entry can still carry the ``[auto] ... Racist`` proof it kept,
-        but the demotion table never renders it -- annotating a link that is not
-        on the page would be the same defect as the capped-table case.
+        but the demotion rows do not render ``Change.evidence``. Removed proof
+        values use a separate table and are not upstream evidence links; adding
+        an attribution note when no promotion link is shown would be misleading.
         """
         change = Change(
             "[U:1:1]",

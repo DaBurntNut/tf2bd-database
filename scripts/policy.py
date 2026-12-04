@@ -1,43 +1,20 @@
-"""Sync policy: promote and demote entries against the hackerpolice list.
+"""Promotion and demotion policy for the local TF2BD playerlist.
 
-The six behaviors the sync is held to, in plain words:
+Promotion uses canonical SteamID membership in the upstream index. A matching
+local entry not already tagged ``cheater`` gains that tag when it has
+``suspicious`` or ``racist``; ``suspicious`` is removed, and no upstream proof
+is copied into the database.
 
-1. A local entry with ``suspicious`` and/or ``racist`` that matches the list by
-   SteamID gains ``cheater``; ``suspicious`` is removed, other attributes stay,
-   and no proof is added. An entry already tagged ``cheater`` is not promoted.
-2. Membership is the upstream signal: this module does not inspect the source
-   entry's ``attributes``. Its ``proof`` values are displayed in promotion rows
-   only; they are never copied into the local database.
-3. With ``--demote``, only IDs in the previous snapshot and absent from the
-   current usable-ID index become candidates. A matching local ``cheater``
-   entry without ``racist`` is removed whole, including other attributes and
-   proof values.
-4. A matching local ``cheater`` + ``racist`` entry loses ``cheater`` and keeps
-   its other attributes. Its proof values survive only if they pass the exact,
-   single-line prefix rule in :func:`is_racist_proof`; the code does not verify
-   authorship or inspect the reason text.
-5. ``snapshot/playerlist.vorobey-hackerpolice.json`` stores the raw bytes of the
-   last accepted upstream file, never a re-serialized version. When removals
-   are present but demotion is disabled or the safety guard vetoes them, it is
-   held back so those IDs remain candidates.
-6. The report counts every ID in the snapshot/current usable-ID difference and
-   lists up to 300 in a table (or fewer when the body budget requires), with an
-   overflow note. A final body cut can omit later content and is marked.
-   (``render_removed_table`` in ``report.py``.)
+Demotion is opt-in and limited to IDs present in the previous snapshot but
+absent from the current usable-ID index. A matching ``cheater`` entry without
+``racist`` is removed whole. A ``cheater`` + ``racist`` entry loses
+``cheater`` and retains only single-line proof values with the exact prefix
+checked by :func:`is_racist_proof`. That check verifies format, not authorship
+or evidence quality.
 
-All six behaviors are covered by the test suite.
-
-Demotion is opt-in via ``--demote`` and is deliberately limited to IDs passed
-as "removed upstream" (present in the previous snapshot, absent from the
-current usable-ID index). A local entry whose SteamID is outside the previous
-snapshot is not a demotion candidate; this policy does not infer its origin.
-
-This module never authors proof text. Upstream proof display values are
-carried in ``Change`` records for review output and are never stored in the
-local database. For a demotion candidate retained with ``racist``, proof
-values that fail the retention rule are removed; if a present ``proof`` key
-has no values left, it is deleted. A candidate tagged ``cheater`` without
-``racist`` is removed whole, including its proof.
+Upstream proof values are carried in ``Change`` records for report display
+only. ``sync`` applies promotion and optional demotion, then sorts the
+playerlist once.
 """
 
 from __future__ import annotations
@@ -92,24 +69,15 @@ _LINE_BREAKS = re.compile(r"[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]")
 
 
 def is_racist_proof(proof: str) -> bool:
-    """Whether a proof value passes the automatic-racist prefix rule.
+    """Return whether ``proof`` matches the automatic-racist prefix rule.
 
-    The value must contain no recognized line separator and must begin at
-    character zero with ``RACIST_PROOF_PREFIX``. Matching is case-sensitive
-    and does not strip padding. The text after the prefix is not inspected or
-    validated: it may be empty, unquoted or missing a closing quote. The
-    prefix by itself qualifies because it includes the required trailing space.
+    The value must contain no recognized line separator and must start at
+    character zero with the case-sensitive ``RACIST_PROOF_PREFIX``. Padding
+    is not stripped, and the text after the prefix is not validated; the
+    prefix alone qualifies because it includes the required trailing space.
 
-    This is a format check, not an authorship or evidence-quality check. A
-    hand-written value with the exact prefix would pass; an actual event
-    recorded in a different format would not. The shipped database's values
-    with this marker use the exact prefix, including its case and spacing. The
-    report lists removed values subject to its row and byte limits, with
-    overflow or truncation notes.
-
-    A video URL, a note such as "Racist behavior...", or a record for another
-    attribute does not match this retention rule and is removed on demotion.
-    The policy does not decide what any such value might prove.
+    This checks format only. It does not verify authorship, evidence quality,
+    or the meaning of the text after the prefix.
     """
     if _LINE_BREAKS.search(proof):
         return False

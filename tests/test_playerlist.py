@@ -472,11 +472,12 @@ class DisplayPathTests(unittest.TestCase):
     """Paths are operator input too: one line, printable, bounded."""
 
     def test_display_raw_escapes_without_inspecting_or_re_redacting(self):
-        """It is the escape-only half used on finished, already-redacted messages.
+        """Use the escape-only helper for finished messages whose inputs were redacted.
 
-        Running the redactor over a finished message re-inspects every
-        ``key=value`` it mentions and, past the length cap, reports the whole
-        message as an uninspectable URL.
+        Re-running ``display_path`` scans the assembled message as fresh input:
+        it can redact quoted ``key=value`` details or replace an overlong
+        encoded URL with an omission marker. ``display_raw`` only escapes and
+        clips the finished text.
         """
         self.assertEqual(playerlist_module.display_raw("a\nb.json"), "a\\nb.json")
         long_message = "players[0] has a problem: " + "key=value;" * 1_000
