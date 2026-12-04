@@ -665,7 +665,7 @@ def _canonical_account(account: int | None) -> str | None:
 
 
 def _canonical_from_int(value: int) -> str | None:
-    """A bare integer is an account id when it is in range, and a SteamID64 otherwise."""
+    """Treat an in-range bare integer as an account id; otherwise try SteamID64 conversion."""
     account = value if 0 < value < MAX_ACCOUNT_ID else _account_from_steamid64(value)
     return _canonical_account(account)
 
@@ -828,10 +828,11 @@ def order_attributes(attributes: Iterable[str]) -> list[str]:
 
 
 def dumps(database: PlayerList) -> str:
-    """Serialize a playerlist exactly like the committed file.
+    """Serialize a playerlist in the repository's canonical JSON format.
 
-    Tab indentation, alphabetically sorted keys, ASCII escapes and a trailing
-    newline: re-serializing an untouched file produces byte-identical output.
+    It uses tab indentation, alphabetically sorted keys, ASCII escapes and a
+    trailing newline. The checked-in database already uses this format, so
+    serializing its parsed contents without semantic changes is byte-identical.
     """
     return json.dumps(database, indent="\t", sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
 
@@ -886,19 +887,19 @@ def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def strict_json_loads(raw: str | bytes) -> Any:
-    """Parse JSON with strict number handling, duplicate-key rejection, and a
-    digit cap.
+    """Parse JSON, rejecting nonstandard numbers, duplicate keys, and long integers.
 
     The standard library accepts ``NaN``/``Infinity``, turns overflowing floats
-    into infinity, and lets duplicate keys silently discard data. The integer
-    hook adds the project's fixed digit ceiling rather than relying only on
-    Python's version-dependent default. These checks prevent silent data loss
-    and values that would fail later during serialization.
+    into infinity, and lets duplicate keys silently discard earlier values.
+    This parser rejects those constants, overflowing floats, duplicate keys,
+    and integer tokens over the project's fixed digit ceiling. Finite float
+    tokens still use Python's normal conversion, including rounding and
+    underflow to zero.
 
-    JSON syntax errors and strict-number rejections raise ``ValueError``
-    (including ``JSONDecodeError``, its subclass). Excessive nesting can raise
-    ``RecursionError`` instead, so callers translating parse errors handle both.
-    Listing ``JSONDecodeError`` separately would be redundant.
+    JSON syntax errors, duplicate-key rejections, and strict-number rejections
+    raise ``ValueError`` (including ``JSONDecodeError``, its subclass). Excessive
+    nesting can raise ``RecursionError`` instead, so callers translating parse
+    errors handle both. Listing ``JSONDecodeError`` separately would be redundant.
     """
     return json.loads(
         raw,

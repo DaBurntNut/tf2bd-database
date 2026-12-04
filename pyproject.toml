@@ -28,9 +28,9 @@ line-length = 120
 # formatter would approve syntax the runtime cannot parse, so every check here
 # could pass while the bot died on import.
 #
-# At py314 the formatter writes PEP 758's ``except A, B:`` wherever a handler
-# catches several exception types. No Python below 3.14 can parse that, which
-# is intended: the sync workflow targets 3.14+; the monthly upgrade workflow
+# At py314, Ruff formats a multi-exception handler without an ``as`` binding
+# as PEP 758's ``except A, B:``. No Python below 3.14 can parse that, which is
+# intended: the sync workflow targets 3.14+; the monthly upgrade workflow
 # tests a proposed newer series and puts the pin change and results in a PR.
 # Rolling a future bump BACK (3.15 -> 3.14) is unaffected. Lowering the pin
 # below 3.14 is the one move that needs those handlers parenthesized first.

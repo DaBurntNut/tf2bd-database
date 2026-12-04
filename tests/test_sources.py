@@ -2082,6 +2082,17 @@ class SourceFetchTests(unittest.TestCase):
         )
         self.assertEqual(stays.get_header("Authorization"), "Bearer REDIRECT_TOKEN")
 
+    def test_an_explicit_zero_port_is_not_treated_as_the_default_port(self):
+        handler = sources._HttpsOnlyRedirectHandler()
+        request = urllib.request.Request(
+            "https://raw.githubusercontent.com:0/o/r/main/l.json",
+            headers={"Authorization": "Bearer REDIRECT_TOKEN"},
+        )
+        moved = handler.redirect_request(
+            request, None, 302, "Found", Message(), "https://raw.githubusercontent.com/o/r/main/x.json"
+        )
+        self.assertIsNone(moved.get_header("Authorization"))
+
     def test_a_redirect_urllib_declines_to_follow_stays_declined(self):
         """``urllib`` returning no request means "do not redirect".
 
@@ -2096,8 +2107,8 @@ class SourceFetchTests(unittest.TestCase):
                 handler.redirect_request(request, None, 302, "Found", Message(), "https://cdn.invalid/x.json")
             )
 
-    def test_a_malformed_port_in_a_redirect_is_treated_as_a_different_host(self):
-        """A Location whose port will not parse must not be read as "same host"."""
+    def test_a_malformed_port_in_a_redirect_does_not_keep_credentials(self):
+        """A Location with an invalid port is not a trusted host/port match."""
         handler = sources._HttpsOnlyRedirectHandler()
         request = urllib.request.Request(
             "https://raw.githubusercontent.com/o/r/main/l.json",

@@ -5,7 +5,7 @@ name: Sync Vorobey hackerpolice
 # Advance the byte-exact snapshot only when safe.
 # Read-only checks gate the write-capable sync job.
 # PR creation needs the Actions PR setting or BOT_TOKEN with contents/pull-requests write access.
-# If PR creation fails, the fallback tries to push a branch and adds a compare link if it succeeds.
+# If automatic PR creation or update fails, the fallback tries to push a branch and links it if that succeeds.
 # Pin actions to commit SHAs; Dependabot updates the pins and release annotations.
 
 on:
@@ -342,10 +342,10 @@ jobs:
           compare_url="https://github.com/$REPOSITORY/compare/$BASE_BRANCH...$BOT_BRANCH?expand=1"
           {
             echo ""
-            echo "### Pull request could not be created automatically"
+            echo "### Pull request could not be completed automatically"
             echo ""
-            echo "The branch \`$BOT_BRANCH\` was pushed, but this repository does not allow"
-            echo "\`GITHUB_TOKEN\` to open pull requests."
+            echo "The branch \`$BOT_BRANCH\` was pushed, but the automatic pull-request step failed."
+            echo "See that step's log for the cause."
             echo ""
             echo "**Option 1:** open the pull request with one click: $compare_url"
             echo ""

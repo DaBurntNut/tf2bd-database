@@ -2474,16 +2474,13 @@ class CliTests(TempDirTestCase):
         )  # Refuse before creating any output files.
 
     def test_a_report_without_a_trailing_newline_gets_exactly_one(self):
-        """The line that adds the newline had never run in any test.
+        """Exercise the defensive branch that adds a missing final newline.
 
-        Today's renderer always ends with one, so the guard only earns its
-        keep if the renderer ever stops doing that -- which is exactly when
-        nobody would be looking. A report file with no final newline makes
-        `git diff` print "\\ No newline at end of file" on every bot commit.
-
-        The branch stayed invisible because it is written as a conditional
-        expression, and coverage does not count those as branches: the suite
-        reported 100% with this half never executed.
+        The real renderer currently always ends with one, so the CLI's
+        conditional normally takes its other path. Conditional expressions do
+        not create coverage branch arcs, so a direct assertion is needed to
+        pin this fallback. A missing final newline makes `git diff` print
+        "\\ No newline at end of file" on every bot commit.
         """
         report_path = self.root / "report.md"
         with mock.patch.object(sync_module, "render_report", return_value="no newline here"):
@@ -2743,17 +2740,22 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(report_module.MAX_CHANGE_TABLE_ROWS, 150)
         self.assertEqual(report_module.MAX_REMOVED_TABLE_ROWS, 300)
         self.assertEqual(report_module.MAX_REPORT_BYTES, 60_000)
-        # A removed-ID row costs 151 bytes, measured by rendering the table at
-        # 10 and 50 rows, so the initial cap must leave the rest of the report
-        # somewhere to live. 400 rows (60,400 bytes) exceeds the whole
-        # 60,000-byte budget on its own and would only re-derive the shrink
-        # ladder's 100-row floor, hiding rows while the body is rendered over
-        # and over. Even 350 fits only while the same run carries few other
-        # changes, so it buys a number the bot cannot keep. 300 holds with
-        # room to spare (see the assertion below). Raising this without
-        # re-measuring the row cost makes reports worse.
+        # Render 301 valid 10-digit account IDs through the 300-row cap. That
+        # measures the longest canonical SteamID cells, all visible rows, the
+        # table headings and its overflow note against the budget. At 300 rows
+        # the table stays within 80% of the report cap, leaving room for the
+        # rest of the report. A larger cap needs this margin re-measured against
+        # the actual rendered output.
+        widest_ids = tuple(
+            f"[U:1:{1_000_000_000 + number}]" for number in range(report_module.MAX_REMOVED_TABLE_ROWS + 1)
+        )
+        table_bytes = len(
+            "\n".join(report_module.render_removed_table(widest_ids, report_module.MAX_REMOVED_TABLE_ROWS)).encode(
+                "utf-8"
+            )
+        )
         self.assertLessEqual(
-            report_module.MAX_REMOVED_TABLE_ROWS * 151,
+            table_bytes,
             report_module.MAX_REPORT_BYTES * 4 // 5,
             "the removed-ID table must fit the budget with room for the rest of the report",
         )
@@ -2802,8 +2804,8 @@ class DocumentedLimitsTests(unittest.TestCase):
         # and how deep a diagnostic will decode to describe a nested value.
         self.assertEqual(playerlist_module.MAX_VALIDATION_MESSAGES, 100)
         self.assertEqual(playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH, 8)
-        # A SteamID64 has 17 digits; 10 bounds the account part and keeps a
-        # hostile 4,300-digit number away from Python's int-parsing limit.
+        # A SteamID64 string has 17 digits; account IDs need at most 10.
+        # JSON integer tokens have a separate 4,300-digit parser ceiling.
         self.assertEqual(playerlist_module.MAX_ACCOUNT_ID_DIGITS, 10)
         self.assertEqual(playerlist_module.MAX_JSON_INT_DIGITS, 4_300)
         # Evidence shown per change, and the label naming the database.
@@ -2835,7 +2837,8 @@ class DocumentedLimitsTests(unittest.TestCase):
         # the report's warning callout, before the rest become a count.
         self.assertEqual(playerlist_module.MAX_CONTRADICTION_IDS, 20)
         self.assertEqual(report_module.MAX_DATABASE_WARNINGS, 20)
-        # Unusable upstream values quoted as examples, and how much of each.
+        # Unusable upstream values quoted as examples, and the threshold for
+        # showing a printable value verbatim rather than as an escaped preview.
         self.assertEqual(sources.MAX_SKIPPED_EXAMPLES, 5)
         self.assertEqual(sources.MAX_SKIPPED_EXAMPLES_CHARS, 60)
         # Bullet points inside the job-summary callout written when a run

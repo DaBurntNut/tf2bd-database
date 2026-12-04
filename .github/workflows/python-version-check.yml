@@ -340,10 +340,10 @@ jobs:
 
           {
             echo ""
-            echo "### Pull request could not be created automatically"
+            echo "### Pull request could not be completed automatically"
             echo ""
-            echo "The branch \`$BOT_BRANCH\` was pushed, but this repository does not allow"
-            echo "\`GITHUB_TOKEN\` to open pull requests."
+            echo "The branch \`$BOT_BRANCH\` was pushed, but the automatic pull-request step failed."
+            echo "See that step's log for the cause."
             echo ""
             echo "Open it with one click: https://github.com/$REPOSITORY/compare/$BASE_BRANCH...$BOT_BRANCH?expand=1"
             echo ""

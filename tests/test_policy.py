@@ -117,9 +117,11 @@ class MassDemotionGuardTests(unittest.TestCase):
         self.assertTrue(sync_module._looks_like_mass_removal(2000, 5574, 0, 0))
 
     def test_removals_beyond_the_demotable_count_are_still_measured(self):
-        # More removals than demotable entries cannot happen in a real run (sync
-        # drops IDs upstream still lists), but the guard must not under-report.
-        self.assertTrue(sync_module._looks_like_mass_removal(60, 5574, 60, 20))
+        # Upstream removals can outnumber local entries at risk: most source IDs
+        # are not local cheaters. The snapshot share is below 20%, so the local
+        # guard must still catch 10 of the 20 snapshot-backed cheaters at risk.
+        self.assertFalse(sync_module._looks_like_mass_removal(60, 5574, 0, 20))
+        self.assertTrue(sync_module._looks_like_mass_removal(60, 5574, 10, 20))
 
     def test_the_demotion_impact_counts_only_snapshot_baseline_entries(self):
         """An ID outside the snapshot baseline is not a demotion candidate.

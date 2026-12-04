@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Sync a TF2BD playerlist against the Vorobey hackerpolice list.
 
-Promotes matching entries (suspicious/racist -> cheater) and, with
-``--demote``, removes cheater from entries that DISAPPEARED upstream.
+Promotes eligible local matches (suspicious/racist -> cheater) and, with
+``--demote``, demotes snapshot-confirmed removals: a ``cheater`` entry loses
+that tag if it also has ``racist``; otherwise the whole entry is dropped.
 
 Demotion is snapshot-based, never just "absent from the current list": an ID
 is a removal candidate only if it is in the previous snapshot (``--snapshot``,
@@ -137,8 +138,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--demote",
         action="store_true",
-        help="remove cheater (or the whole entry) ONLY for SteamIDs that were in the previous snapshot "
-        "but are gone from the current hackerpolice list (off by default); while it is off, a run that "
+        help="remove cheater (or the whole entry) ONLY for SteamIDs in the previous snapshot but absent "
+        "from the current usable-ID index (off by default); while it is off, a run that "
         "finds removals leaves the snapshot untouched so they stay demotion candidates",
     )
     parser.add_argument(
@@ -147,13 +148,13 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_SNAPSHOT,
         metavar="PATH",
         help=f"previous hackerpolice snapshot used as the demotion baseline (default: {DEFAULT_SNAPSHOT}); "
-        "refreshed when the upstream bytes differ, as an exact verbatim copy",
+        "refreshed with the exact upstream bytes when safe to advance and they differ",
     )
     parser.add_argument(
         "--no-update-snapshot",
         dest="no_update_snapshot",
         action="store_true",
-        help="never refresh the snapshot (demotion candidates are then re-reported every run)",
+        help="never refresh the snapshot; pending removal candidates stay tied to the old baseline",
     )
     parser.add_argument(
         "--allow-mass-demotion",
@@ -161,7 +162,9 @@ def build_parser() -> argparse.ArgumentParser:
         help="override the mass-demotion veto (unusable rows are reported, not a separate demotion veto)",
     )
     verbosity = parser.add_mutually_exclusive_group()
-    verbosity.add_argument("-q", "--quiet", action="store_true", help="only print the Markdown summary")
+    verbosity.add_argument(
+        "-q", "--quiet", action="store_true", help="suppress informational logs; the report and errors still print"
+    )
     verbosity.add_argument("-v", "--verbose", action="store_true", help="log fetch attempts and index details")
     return parser
 

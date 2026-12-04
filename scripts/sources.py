@@ -53,7 +53,7 @@ SOURCE_REPO_URL = "https://github.com/Nocrex/Tom/blob/main/playerlist.vorobey-ha
 # Enough unreadable values to recognize a pattern, not a second copy of a
 # broken file. The count beside them is always the true total.
 MAX_SKIPPED_EXAMPLES = 5
-# Longer than any real SteamID; past it the escaped preview is the honest form.
+# Longer than any canonical SteamID spelling; overlong unusable values use the escaped preview.
 MAX_SKIPPED_EXAMPLES_CHARS = 60
 
 
@@ -112,13 +112,13 @@ LOGGER = logging.getLogger("vorobey_sources")
 
 
 class _ShortReadError(OSError):
-    """A response body that ended before the length the server declared.
+    """A response body whose length differs from the length the server declared.
 
     Deliberately an OSError: the retry loop treats OSError as a transient
-    network failure, which is exactly what a cut-short transfer is. Returning
-    the partial bytes instead would either fail to parse (a confusing "not
-    valid JSON" for what was really a dropped connection) or -- if the file
-    happens to end in whitespace -- be snapshotted slightly cut short.
+    network failure. Returning mismatched bytes instead could fail to parse
+    (a confusing "not valid JSON" for what was really a transfer problem) or,
+    if they happen to form valid JSON, snapshot bytes inconsistent with the
+    server's declared response length.
     """
 
 
@@ -157,7 +157,7 @@ def _same_host(first: str, second: str) -> bool:
     one, two = urllib.parse.urlparse(first), urllib.parse.urlparse(second)
     try:
         # A malformed port raises rather than comparing unequal.
-        ports = (one.port or 443, two.port or 443)
+        ports = (443 if one.port is None else one.port, 443 if two.port is None else two.port)
     except ValueError:
         return False
     # ``hostname`` is already lower-cased by urlparse (unlike ``netloc``), so
@@ -995,7 +995,7 @@ def _fetch_bytes(url: str) -> bytes:
             if len(body) > MAX_SOURCE_BYTES:
                 raise _too_large(url)
             if declared is not None and not chunked and len(body) != declared:
-                # Retry if a declared response body ends early.
+                # Retry when the body length disagrees with Content-Length.
                 raise _ShortReadError(f"received {len(body):,} of {declared:,} bytes")
             return body
         except urllib.error.HTTPError as exc:

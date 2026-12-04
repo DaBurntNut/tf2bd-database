@@ -978,10 +978,10 @@ class WorkflowContractTests(unittest.TestCase):
 # bare exit 128 -- which reads like the repository is broken rather than like
 # the question cannot be asked. Skipping says that plainly and costs CI nothing.
 #
-# Deliberately not a ``git rev-parse`` call: that needs a handler for both a
-# missing binary and a timeout, and at py314 the formatter writes such a
-# handler as PEP 758's ``except A, B:``, which would stop this file parsing on
-# the older interpreters the skip exists to accommodate.
+# This only asks whether a git checkout is available; checking for the binary
+# and ``.git`` avoids starting a subprocess just to make the skip decision.
+# This skip covers source archives or machines without git, not older Python:
+# the project targets Python 3.14 and the source uses PEP 758 exception syntax.
 _GIT_CHECKOUT = bool(shutil.which("git")) and (Path(__file__).resolve().parents[1] / ".git").exists()
 _NEEDS_GIT = "needs a git checkout: this asks git what it would do with the shipped files"
 

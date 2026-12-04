@@ -419,7 +419,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="compare two sync reports instead of checking versions; differences exit 1",
     )
-    parser.add_argument("-q", "--quiet", action="store_true", help="only print the Markdown summary")
+    parser.add_argument(
+        "-q", "--quiet", action="store_true", help="suppress informational logs; errors and diffs still print"
+    )
     return parser
 
 

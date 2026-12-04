@@ -26,15 +26,17 @@ workflow cannot verify the push's snapshot diff, the write-capable sync job
 stops before the sync script runs and writes a maintainer-review notice to the
 run summary. It does not use that snapshot as the demotion baseline. When an
 automatic sync has changes to publish, it tries to open or update a pull
-request. If pull-request creation fails, the fallback tries to push the bot
-branch; on success, it adds a compare link to the job summary for opening the
-PR manually. The schedule asks for **05:23 UTC**, but GitHub may delay scheduled
-jobs, so treat that as a requested time rather than a clock. Read it as
-"once a day"; nothing in the bot depends on the time of day. Scheduled syncs
-do not directly change the default branch; merge their pull request to publish
-any changes. In pull-request mode, each sync with changes to publish rebuilds
-the bot branch from the default branch, replacing commits pushed onto that
-branch. Correct the entry on the default branch, or merge first and then edit.
+request. If the automatic pull-request step fails, the fallback tries to
+push the bot branch; on success, it adds a compare link to the job summary for
+opening the PR manually. The schedule asks for **05:23 UTC**, but GitHub may
+delay scheduled jobs, so treat that as a requested time rather than a clock.
+Read it as "once a day"; nothing in the bot depends on the time of day.
+Scheduled syncs do not directly change the default branch; merge their pull
+request to publish any changes. In pull-request mode, each sync with changes
+to publish rebuilds the bot branch from the default branch, replacing commits
+pushed onto that branch. Correct the entry on the default branch, or merge
+first and then edit.
+
 A manual run from the default branch (**Actions → Run workflow**) can instead
 open a pull request, commit directly, or only report a dry run; a dispatch from
 another branch runs read-only checks but never the write-capable sync.
@@ -188,24 +190,29 @@ than from the raw totals, so the line can never contradict itself.
   separate demotion veto, though the usual safeguards still apply to the
   resulting candidate set. A list with no usable SteamIDs at all is refused
   before the requested report, database, or snapshot is written.
-- **Strict JSON** — non-standard `NaN`/`Infinity`, floating-point overflow,
-  integer tokens over 4,300 digits and duplicate keys are rejected. This avoids
-  invalid numeric values, version-dependent integer parsing and silent data loss.
-  A file that is not UTF-8 is reported as an encoding problem rather than as
-  invalid JSON, and a UTF-8 byte-order mark is accepted (and preserved in the
-  snapshot).
-- **Bounded reads** — remote sources must use HTTPS; redirect downgrades and
-  URLs over 4,096 characters are refused. API-provided follow-up URLs stay on
-  the same origin except for GitHub Contents API downloads from `api.github.com`
-  to `raw.githubusercontent.com`. Responses are capped at 64 MiB; each request
-  uses a 30-second socket timeout. Transient failures get up to 3 attempts
-  before the next fallback. Database, snapshot and local-source files share
-  the same 64 MiB cap. FIFOs and devices are refused before reading: a FIFO
-  cannot block the run, and a device cannot stream without bound.
+- **Strict JSON** — non-standard `NaN`/`Infinity`, floats that overflow to
+  infinity, integer tokens over 4,300 digits and duplicate keys are rejected;
+  duplicate keys are not silently resolved by keeping the last value. Finite
+  floats retain normal Python conversion behavior, including rounding and
+  underflow to zero. A file that is not UTF-8 is reported as an encoding
+  problem rather than as invalid JSON, and a UTF-8 byte-order mark is accepted
+  (and preserved in the snapshot).
+- **Bounded reads** — remote sources must use HTTPS, and URLs over 4,096
+  characters are refused. An API-provided `download_url` is accepted only on
+  the source's HTTPS origin, except for GitHub Contents API downloads from
+  `api.github.com` to `raw.githubusercontent.com`. A fetched URL may redirect
+  to another HTTPS host; downgrades are refused, and authorization/cookie
+  headers are stripped on cross-origin redirects, including same-host hops to
+  a different port. Responses are capped at 64 MiB; each request uses a
+  30-second socket timeout. Transient failures get up to 3 attempts before the
+  next fallback. Database, snapshot and local-source files share the same
+  64 MiB cap. FIFOs and devices are refused
+  before reading: a FIFO cannot block the run, and a device cannot stream
+  without bound.
   Recognized URL credentials—userinfo and sensitive-named query or fragment
   parameters, including in nested proof links—are redacted in log/report output.
   If a URL cannot be inspected safely, it or its unsafe component is omitted;
-  overlong URLs are omitted before parsing.
+  URLs over the 4,096-character inspection limit are omitted before parsing.
   The URL text shown in the report is escaped so `@handle` cannot trigger a
   mention. A malformed `Content-Length`
   header cannot crash a fetch, and a recognized non-HTTP(S) URL scheme such as
@@ -317,25 +324,27 @@ if the newest available series is blocked, an earlier newer series can still be
 selected. There is no fixed "newest minus one" rule or requirement to upgrade
 one series at a time. Once every pinned tool declares support for a newer
 target, the workflow tries to open a pull request (unless manually dispatched
-in dry-run mode) with the full-suite and real-sync comparison results. If PR
-creation fails, the fallback tries to push the upgrade branch and provides a
-compare link if that push succeeds. The PR step is not gated on those evidence
-checks: a pull request can still be opened when the full suite, proposed-version
-sync, or comparison fails; its body flags the failure, and the workflow run
-ends red. Review and resolve that evidence before treating the version change
-as ready.
+in dry-run mode) with the full-suite and real-sync comparison results. If the
+automatic pull-request step fails, the fallback tries to push the upgrade
+branch and provides a compare link if that push succeeds. The PR step is not
+gated on the evidence checks: a pull request can still be opened when the full
+suite, proposed-version sync, or comparison fails; its body flags the failure,
+and the workflow run ends red. Review and resolve that evidence before treating
+the version change as ready.
 
 The interface (`--help` prints the long version):
 
 - `--database PATH` — the playerlist to update (default `playerlist.garou3299.json`)
 - `--source URL_OR_PATH` — the hackerpolice list, an HTTPS URL or a local path;
   repeat it for fallbacks (default: the built-in GitHub URLs)
-- `--snapshot PATH` — the demotion baseline, refreshed with upstream bytes when
-  it is safe to advance (unless `--no-update-snapshot`), as a verbatim copy
-  (default `snapshot/playerlist.vorobey-hackerpolice.json`)
+- `--snapshot PATH` — the previous list used as the demotion baseline; when it
+  is safe to advance and the bytes differ, refresh it with the exact upstream
+  bytes (unless `--no-update-snapshot`; default
+  `snapshot/playerlist.vorobey-hackerpolice.json`)
 - `--report PATH` — also write the Markdown summary to this file
-- `--demote` — remove `cheater` only from IDs that were in the snapshot and are
-  gone from the current list
+- `--demote` — demote IDs in the snapshot but absent from the current usable-ID
+  set, subject to the mass-demotion guard (remove `cheater`; if `racist` is
+  absent, drop the whole entry)
 - `--no-update-snapshot` — never refresh the baseline
 - `--allow-mass-demotion` — override the mass-demotion veto
 - `--dry-run` — report changes without updating the database or snapshot; a
