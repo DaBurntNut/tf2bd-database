@@ -2006,12 +2006,13 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(upgraded.full_url, "https://cdn.invalid/list.json")
 
     def test_a_redirect_to_another_host_does_not_carry_credentials(self):
-        """``urllib`` copies every header onto a redirected request.
+        """``urllib`` carries ordinary request headers such as Authorization.
 
-        ``requests`` and ``curl`` drop the credential headers as soon as the
-        host changes; ``urllib`` does not, so a redirect off GitHub would hand
-        the token to whatever host the Location names. Nothing sends a token
-        today -- this keeps adding one later from becoming a leak.
+        The redirect handler strips the selected authentication and cookie
+        headers when its host/port comparison treats the target as different.
+        The fetch code does not configure application credentials today; this
+        guard keeps adding them later from silently sending them to a redirect
+        target.
         """
         handler = sources._HttpsOnlyRedirectHandler()
         secrets = {

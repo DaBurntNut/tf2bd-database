@@ -186,7 +186,7 @@ than from the raw totals, so the line can never contradict itself.
   which prior ID an unreadable row might represent. Skipped rows are not a
   separate demotion veto, though the usual safeguards still apply to the
   resulting candidate set. A list with no usable SteamIDs at all is refused
-  outright, before anything is written.
+  before the requested report, database, or snapshot is written.
 - **Strict JSON** — non-standard `NaN`/`Infinity`, floating-point overflow,
   integer tokens over 4,300 digits and duplicate keys are rejected. This avoids
   invalid numeric values, version-dependent integer parsing and silent data loss.

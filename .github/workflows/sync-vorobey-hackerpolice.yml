@@ -71,10 +71,12 @@ permissions: {}
 # Two numbers only, so every patch release (security fixes included) is picked
 # up without editing anything. Never pin the third number.
 #
-# Policy for changing it, enforced by .github/workflows/python-version-check.yml:
-# use the newest series that EVERY pinned tool in pyproject.toml's [dependency-groups]
-# declares support for. That check runs monthly and opens a pull request when a
-# newer series qualifies, so this line is the only thing that ever has to change.
+# The monthly checker in .github/workflows/python-version-check.yml proposes
+# the highest available stable series newer than this pin that EVERY tool pinned
+# in pyproject.toml's [dependency-groups.ci] declares support for. It normally
+# opens a human-reviewed pull request when one qualifies (unless manually
+# dispatched in dry-run mode). It does not gate manual pin edits. The bot
+# changes only this version line; evidence checks still need review.
 env:
   PYTHON_VERSION: "3.14"
 

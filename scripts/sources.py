@@ -146,9 +146,9 @@ def http_scheme(value: str) -> str:
     return scheme if scheme in {"http", "https"} else ""
 
 
-# Headers that authenticate the caller and must never follow a redirect to a
-# different host. ``urllib`` copies every header onto the new request, unlike
-# ``requests`` and ``curl``, which drop these as soon as the host changes.
+# Headers that can carry authentication or session secrets. urllib's redirect
+# handler copies ordinary request headers (except Content-Length/Content-Type),
+# so remove these when _same_host considers the redirect a different endpoint.
 _CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "cookie2"})
 
 
@@ -166,21 +166,24 @@ def _same_host(first: str, second: str) -> bool:
 
 
 class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Follow redirects, but never downgrade, and never carry credentials off-host.
+    """Follow HTTPS redirects without downgrading or forwarding credentials
+    to a target that fails the host/port check.
 
     ``urllib`` happily follows an ``https://`` -> ``http://`` redirect, which
     would let anything on the network path swap the list we are about to
     snapshot (and act on: promotions come from this file). Refusing the
     downgrade keeps every fetched byte HTTPS-protected end to end.
 
-    It also copies every request header onto the redirected request, including
-    ``Authorization``. A redirect may legitimately leave the host GitHub blob
+    The base redirect handler copies ordinary request headers onto the next
+    request, including ``Authorization`` (except ``Content-Length`` and
+    ``Content-Type``). A redirect may legitimately leave the host GitHub blob
     downloads land on ``objects.githubusercontent.com`` and other storage
-    hosts, so the target cannot be restricted without breaking the fetch; what
-    can be restricted is what travels with it. The fetch sends no credentials
-    today, so this changes nothing now -- it is here so that adding a token
-    later (for the API rate limit, the obvious next step) cannot silently hand
-    that token to whatever host a redirect names.
+    hosts, so restricting the target to the original host would break valid
+    fetches. Instead, this handler strips the listed auth/cookie headers when
+    ``_same_host`` treats the target's hostname/port as different. The fetch
+    code does not configure application authentication or cookies today; this
+    guard prevents a future credential header from silently reaching a redirect
+    target.
     """
 
     def redirect_request(
