@@ -390,7 +390,7 @@ jobs:
           numbers=$(gh pr list --repo "$REPOSITORY" --head "$BOT_BRANCH" --state open --json number --jq '.[].number')
           for number in $numbers; do
             gh pr close "$number" --repo "$REPOSITORY" --delete-branch \
-              --comment "Closing: the latest successful sync superseded this pull request. A new one is opened automatically the next time the list changes."
+              --comment "Closing: the latest successful sync superseded this pull request. The next automatic sync with changes to publish will try to open a replacement pull request."
             echo "Closed stale bot pull request #$number." >> "$GITHUB_STEP_SUMMARY"
           done
 

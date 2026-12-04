@@ -7,8 +7,9 @@
 # declares support for. If none qualifies, it reports no upgrade and leaves
 # the workflow unchanged.
 #
-# The workflow does not commit to the default branch. It opens a pull request
-# for review with two pieces of evidence:
+# The workflow does not commit to the default branch. When an upgrade qualifies
+# and the run is not a manual dry run, it attempts to open or update a pull
+# request for review with two pieces of evidence:
 #
 #   1. the full test suite runs on the proposed version; and
 #   2. the production sync runs on both versions using the same downloaded
