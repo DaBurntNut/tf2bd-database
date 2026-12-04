@@ -4956,7 +4956,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "raaaaaaaaaaaaaaaaaaaa",
@@ -5365,7 +5365,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious",
+				"cheater",
 				"racist"
 			],
 			"last_seen": {
@@ -5472,7 +5472,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "T-S",
@@ -6213,6 +6213,7 @@
 		},
 		{
 			"attributes": [
+				"cheater",
 				"racist"
 			],
 			"last_seen": {
@@ -6564,19 +6565,6 @@
 				"time": 1795872588
 			},
 			"steamid": "[U:1:1915084086]"
-		},
-		{
-			"attributes": [
-				"cheater"
-			],
-			"last_seen": {
-				"player_name": "there's moonlight on the river",
-				"time": 1779379862
-			},
-			"proof": [
-				"ESP"
-			],
-			"steamid": "[U:1:1917095902]"
 		},
 		{
 			"attributes": [
