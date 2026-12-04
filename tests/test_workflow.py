@@ -809,17 +809,11 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('gh pr list --repo "$REPOSITORY" --head "$BOT_BRANCH" --state open', block)
 
     def test_both_jobs_read_the_same_single_python_version(self):
-        """One pinned Python version, declared once, used by both jobs.
+        """Keep the checks and sync jobs on the same supported Python series.
 
-        The checks job used to run a 3.10 leg beside the production 3.12 one,
-        to catch a 3.11+ API reaching older code. The project now requires
-        Python 3.14 or newer, so that leg tested an unsupported runtime while
-        holding back tool pins that could not install on 3.10. The scripts may
-        also be run locally, but the supported minimum is the same.
-
-        What replaces it is this: the version lives in exactly ONE place, so
-        the gate that tests the code and the job that writes to the database
-        can never drift onto different runtimes.
+        The project minimum is Python 3.14. A single workflow-level pin keeps
+        the read-only checks and write-capable sync on the same runtime while
+        allowing patch releases within the selected series.
         """
         version = self.python_version()
         # Two numbers only: a third would freeze the bot on one patch release
@@ -1509,26 +1503,12 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertIn('!= "1" ', body, "the step must accept exactly one PYTHON_VERSION line")
 
     def test_the_sync_inputs_cannot_silently_invert(self):
-        """Three gates in the sync job rest entirely on an input's declared type.
+        """Keep the input types and event fallback that govern sync flags.
 
-        ``${{ inputs.dry_run && '--dry-run' || '' }}`` reads as "pass the flag
-        when asked". That is only true while ``dry_run`` is a boolean. Declare
-        it ``type: string`` and the value becomes the text ``"false"``, which is
-        truthy in a GitHub expression, so ``--dry-run`` is passed on every run
-        and the bot silently stops writing for good. Nothing turns red.
-
-        ``allow_mass_demotion`` inverts the same way, and that direction is
-        worse: the flag would always be present, disabling the guard that stops
-        the bot deleting a large share of the database after an upstream
-        hiccup.
-
-        ``MODE`` is the third. Push and scheduled runs must resolve to
-        pull-request so automatic runs propose rather than commit; the manual
-        dropdown is the only way to reach commit mode. Without that fallback, a
-        push event has no ``inputs.mode`` and could take an unintended path.
-
-        All three are one-line expressions with no test of their own, and a
-        wrong one produces a green run that does the opposite of what it says.
+        ``dry_run`` and ``allow_mass_demotion`` must be booleans: the string
+        ``"false"`` is truthy in a GitHub expression and would activate either
+        flag. ``mode`` must be a choice and default to ``pull-request`` when an
+        event has no manual mode input, so push and scheduled runs cannot commit.
         """
         workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
 
@@ -1556,20 +1536,12 @@ class RepositoryDataTests(unittest.TestCase):
         )
 
     def test_a_dry_run_of_the_version_check_publishes_nothing(self):
-        """Every PR or branch-publishing step must honor ``!inputs.dry_run``.
+        """Keep both the pull-request and push fallback disabled for dry runs.
 
-        This breaks silently in two opposite directions and neither is visible
-        in a diff. Declaring the input as ``type: string`` makes
-        ``inputs.dry_run`` the text ``"false"``; a non-empty string is truthy in
-        a GitHub expression, so ``!inputs.dry_run`` is false and the pull
-        request never opens -- every run looks clean and publishes nothing.
-        Dropping the guard from one step is the mirror image: a dry run quietly
-        opens a real pull request against the default branch.
-
-        The version-check tests read this workflow to verify the pin and its
-        one-line rewrite, but they do not cover these publishing guards. This
-        contract test pins the YAML behavior so the dry-run promise is not just
-        a comment.
+        The input must remain boolean because the string ``"false"`` is truthy
+        in GitHub expressions. Each publishing step must check
+        ``!inputs.dry_run`` and require an available upgrade; otherwise a dry
+        run can publish, or a string input can suppress every real proposal.
         """
         check = (self.ROOT / ".github/workflows/python-version-check.yml").read_text(encoding="utf-8")
 

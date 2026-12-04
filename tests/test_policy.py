@@ -552,12 +552,12 @@ class DemoteTests(unittest.TestCase):
         self.assertEqual(database["players"][0]["proof"], kept)
 
     def test_a_case_changed_or_padded_prefix_does_not_match(self):
-        """The rule compares the exact prefix at the start, without trimming.
+        """Only the exact case-sensitive prefix at character zero qualifies.
 
-        A hand-written value that copies the exact prefix would pass; this
-        test covers only the differently cased and padded lookalike shown here.
-        A real event recorded in another format would not match either. The
-        predicate checks format, not authorship."""
+        This fixture contrasts a padded, differently cased lookalike with a
+        value that has the required prefix. Other formats fail the same rule;
+        the predicate checks format, not authorship.
+        """
         mimic = '  [AUTO] Automatically Marked: RACIST | Reason: "slur"  '
         matching = '[auto] automatically marked: Racist | reason: "slur"'
         database, changes = self.demote(

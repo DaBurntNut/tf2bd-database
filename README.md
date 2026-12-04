@@ -88,9 +88,10 @@ word mode). The database's stored examples use the form
 format is not validated by the sync beyond the prefix-and-single-line rule
 above.
 
-The run report—shown in the job summary and used as the pull-request body when
-one is opened—summarizes promotions and demotions in tables with the SteamID,
-last known name, tags before/after, and Steam profile and SteamHistory links.
+The run report appears in the job summary and supplies the body for a pull
+request the workflow automatically opens or updates. It summarizes promotions
+and demotions in tables with the SteamID, last known name, tags before/after,
+and Steam profile and SteamHistory links.
 Promotion rows may also show upstream proof values. The report is a review
 summary; the database and snapshot files committed in the pull request carry
 the complete persisted state. Promotion-table proof values come from Vorobey's
