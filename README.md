@@ -89,9 +89,10 @@ above.
 The run report—shown in the job summary and used as the pull-request body when
 one is opened—summarizes each change in tables with the SteamID, last known
 name, tags before/after, Steam profile and SteamHistory links, and upstream
-proof values. The full diff remains the complete record. The promotion table's
-proof values come from Vorobey's list, never from this database's own `proof`
-fields. In a successful sync report, the **proof removed** table is the
+proof values. The report is a review summary; the database and snapshot files
+committed in the pull request carry the complete persisted state. The promotion
+table's proof values come from Vorobey's list, never from this database's own
+`proof` fields. In a successful sync report, the **proof removed** table is the
 only place the database's proof text is shown: for a demoted `cheater` +
 `racist` entry, it lists removed values in separate rows with their SteamID,
 clipped to at most the first 200 characters plus an ellipsis when needed. It
@@ -142,18 +143,18 @@ domain reads. Other parameters are dropped, including the `si=` share tag, so
 `youtu.be/ID?si=abc` → `youtu.be/ID`,
 `youtu.be/ID?si=abc&t=326` → `youtu.be/ID?t=326` and
 `youtube.com/embed/ID?start=90` → `youtu.be/ID?t=90`. No timestamp is invented.
-This is a pure text rewrite — no request and no third-party shortener — so the
-report stays offline.
+This is a pure text rewrite: it makes no network request and uses no
+third-party shortener.
 
-The report is kept below GitHub's body limit: each change table initially stops
-at 150 rows and the removed-ID table at 300, with an `… and N more` overflow
-note. To fit the body budget, the renderer first reduces the removed-ID table
-to 100 rows, then reduces change tables, and finally can reduce the removed-ID
-table further; the removed-proof table also shrinks with the change tables. If
-the smallest tables still exceed the budget, a last-resort 60,000-byte cap uses
-a line-boundary cut and adds a truncation note, so it can omit later report
-content. The tables aid review; the repository diff remains the complete
-record.
+The report body is kept within its configured 60,000-byte UTF-8 budget. Each
+change table initially stops at 150 rows and the removed-ID table at 300, with
+an `… and N more` overflow note. To fit the budget, the renderer first reduces
+the removed-ID table to 100 rows, then reduces change tables, and finally can
+reduce the removed-ID table further; the removed-proof table also shrinks with
+the change tables. If the smallest tables still exceed the budget, a last-resort
+60,000-byte cap uses a line-boundary cut and adds a truncation note, so it can
+omit later report content. The tables aid review; the committed database and
+snapshot still contain the complete persisted state.
 
 Entry totals in the header count the raw rows the upstream file contains, so a
 duplicated row is visible; the added/removed counts and the `net` beside them
@@ -201,8 +202,9 @@ than from the raw totals, so the line can never contradict itself.
   64 MiB cap. FIFOs and devices are refused before reading: a FIFO cannot
   block the run, and a device cannot stream without bound.
   Credentials in a URL (including nested links in proof text) are redacted before
-  anything is printed or published; overlong URLs are omitted before parsing,
-  and a URL cannot ping a user with `@handle`. A malformed `Content-Length`
+  anything is printed or published; overlong URLs are omitted before parsing.
+  The URL text shown in the report is escaped so `@handle` cannot trigger a
+  mention. A malformed `Content-Length`
   header cannot crash a fetch, and a recognized non-HTTP(S) URL scheme such as
   `ftp://` is reported as unsupported instead of as a missing local file.
 - **Safe messages** — every value that reaches a log line or the pull request is
@@ -231,14 +233,19 @@ than from the raw totals, so the line can never contradict itself.
   in a read-only job. Workflow YAML is scanned for bot ownership; full
   workflow-contract checks apply to the two bot-owned files. The sync and
   Python-version workflows can create PRs with `GITHUB_TOKEN` when repository
-  settings allow it, but GitHub does not trigger follow-on workflows for events
-  created with that token. Their PRs receive these `pull_request` checks only
-  when a separate `BOT_TOKEN` is used. The Python-version workflow still runs
-  the full test suite and real-sync comparison itself and records both results
-  in the PR body when it opens one. The same checks gate every scheduled,
-  data-push-triggered, and manual sync; within the sync workflow, only its
-  separate sync job gets write permissions. A README-only change does not match this filter: no test reads
-  the file, so prose edits do not start a check run.
+  settings allow it. GitHub's [workflow-trigger guidance](
+  https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)
+  says token-triggered events generally do not start follow-on workflows, with
+  `workflow_dispatch` and `repository_dispatch` as exceptions; some automated
+  `pull_request` runs may instead require approval, depending on configuration.
+  The normal PR checks are triggered by `pull_request`, not either dispatch
+  event, so use a separate `BOT_TOKEN` when they must run automatically for
+  bot-created PRs. The Python-version workflow still runs the full test suite
+  and real-sync comparison itself and records both results in the PR body when
+  it opens one. The same checks gate every scheduled, data-push-triggered, and
+  manual sync. Within the sync workflow, only its separate sync job gets write
+  permissions. A README-only PR does not match the automatic path filter; no
+  test reads the file, so prose edits do not start a check run automatically.
 - **Pinned actions** — the workflow uses each action at a commit SHA, not at a
   movable tag, and Dependabot bumps those pins weekly; a compromised release in
   someone else's repository cannot run code here with a write token.

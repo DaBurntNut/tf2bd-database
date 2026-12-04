@@ -13,15 +13,12 @@
 # human reads, with evidence attached:
 #
 #   1. the full suite runs on the proposed version, and
-#   2. the real sync runs on BOTH versions, from ONE download of the day's
-#      upstream list. Database and snapshot bytes are compared exactly; the
+#   2. the production sync runs on both versions using the same downloaded
+#      upstream snapshot. Database and snapshot bytes must match exactly; the
 #      reports are compared after masking only their run-timestamp line.
 #
-# (2) is the one that matters. The suite reads local fixtures; the bot
-# downloads two megabytes of somebody else's file and rewrites a published
-# database from it. A runtime change that is invisible to the tests -- a new
-# Unicode table, different dict ordering, a changed repr -- shows up here as a
-# diff in the file users actually download.
+# The suite uses test inputs; the sync comparison checks one real upstream
+# input. That is additional evidence, not proof of equivalence for every list.
 #
 # Nothing merges itself. A red check means the upgrade needs a human; the pull
 # request waits until one closes or fixes it.
@@ -194,11 +191,13 @@ jobs:
         # Recorded, not fatal. Failing evidence belongs in the pull request
         # where somebody reads it, not only in a run log nobody opens; the run
         # is still failed at the end. Standard library only, so no tooling has
-        # to be installed first. ruff, mypy, bandit, coverage and vulture are left out
-        # here because the normal checks job runs them for PRs created with a
-        # separate BOT_TOKEN. GitHub suppresses follow-on workflow runs for
-        # events created with GITHUB_TOKEN; in that case, the suite and sync
-        # comparison above are the evidence this workflow provides.
+        # to be installed first. ruff, mypy, bandit, coverage and vulture are
+        # left out here because the sync workflow's pull_request checks normally
+        # start automatically for PRs created with a separate BOT_TOKEN. Events
+        # triggered by GITHUB_TOKEN generally do not start follow-on runs:
+        # workflow_dispatch and repository_dispatch are exceptions, and some
+        # automated pull_request runs may require approval. This workflow
+        # records the suite and sync comparison itself in the PR body.
         continue-on-error: true
         run: python3 -m unittest discover -s tests -q
 

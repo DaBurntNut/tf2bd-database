@@ -11,10 +11,10 @@ untrusted-output as well as untrusted-input territory:
   cannot trigger a mention;
 * credentials in URLs embedded in proof text are redacted before they reach
   the report; changed text is not shown as a misleading link;
-* tables have row caps, and the whole body has a hard length guard below
-  GitHub's limit. The renderer first drops rows, with overflow notes; if even
-  its smallest tables exceed the byte budget, a final line-boundary cut adds a
-  truncation note and can omit later content;
+* tables have row caps, and the whole body is constrained to the renderer's
+  configured UTF-8 byte budget. The renderer first drops rows, with overflow
+  notes; if even its smallest tables exceed that budget, a final line-boundary
+  cut adds a truncation note and can omit later content;
 * when a database label is supplied, the closing sentence names it exactly
   once.
 
@@ -65,7 +65,7 @@ __all__ = [
     "render_report",
 ]
 
-# Limit report size below GitHub's body cap; reduce row limits before hard truncation.
+# Enforce the configured UTF-8 byte budget, shrinking tables before a hard cut.
 MAX_CHANGE_TABLE_ROWS = 150
 MAX_REMOVED_TABLE_ROWS = 300
 # Bound closing-sentence SteamID lists to keep the summary readable.
@@ -390,10 +390,10 @@ _YOUTUBE_TIME = re.compile(r"^(?=\d)(?:\d+h)?(?:\d+m)?(?:\d+s?)?$", re.ASCII)
 def _youtube_short_url(link: str) -> str | None:
     """The ``youtu.be`` spelling of a YouTube video link, or ``None``.
 
-    YouTube's own short domain is how a video is normally shared, and this is a
-    PURE TEXT REWRITE: no request is made and no third-party shortener is
-    involved, so the report stays offline, verifiable and free of extra
-    secrets. Only the exact YouTube hosts are rewritten -- a lookalike such as
+    YouTube's own short domain is how a video is normally shared. The rewrite
+    is pure text: it makes no network request and uses no third-party shortener,
+    so URL normalization does not depend on an external service. Only the exact
+    YouTube hosts are rewritten -- a lookalike such as
     ``youtube.com.evil.invalid`` is not a YouTube link and keeps its label.
 
     ONE rule for every YouTube spelling, short or long: the result is

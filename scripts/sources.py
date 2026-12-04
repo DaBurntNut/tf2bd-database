@@ -348,8 +348,9 @@ def _parse_document(raw: bytes, source: str) -> dict[str, Any]:
     try:
         document = strict_json_loads(text)
     except (RecursionError, ValueError) as exc:
-        # Both failure classes, exactly as strict_json_loads can raise; its
-        # docstring explains why those two and not JSONDecodeError too.
+        # Syntax, duplicate-key, and strict-number errors are ValueError;
+        # excessive nesting can raise RecursionError; JSONDecodeError is
+        # already a ValueError.
         # Duplicate-key errors may quote untrusted keys, so redact the detail.
         detail = _one_line(no_surrogates(redact_urls_in_text(str(exc))))
         raise SyncError(f"{_redact_source(source)} is not valid JSON: {detail}") from exc

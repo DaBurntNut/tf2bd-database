@@ -943,22 +943,19 @@ def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def strict_json_loads(raw: str | bytes) -> Any:
-    """Parse JSON while rejecting non-standard, lossy, or unbounded numbers.
+    """Parse JSON with strict number handling, duplicate-key rejection, and a
+    digit cap.
 
     The standard library accepts ``NaN``/``Infinity``, turns overflowing floats
-    into infinity, and permits integer parsing limits to vary by Python version;
-    duplicate keys silently discard data. These cases could otherwise crash,
-    lose information, or consume excessive resources before the tool can name
-    the file. Everything else behaves like ``json.loads``.
+    into infinity, and lets duplicate keys silently discard data. The integer
+    hook adds the project's fixed digit ceiling rather than relying only on
+    Python's version-dependent default. These checks prevent silent data loss
+    and values that would fail later during serialization.
 
-    Every failure leaves this function as either ``ValueError`` or
-    ``RecursionError``: ``json.loads`` reports every syntax failure, the
-    integer digit limit included, by raising ``ValueError`` (``JSONDecodeError``
-    subclasses it), while pathologically nested input exhausts the stack and is
-    a ``RuntimeError``, not a ``ValueError``. No other exception type escapes,
-    so callers that catch ``except (RecursionError, ValueError)`` have named
-    both -- and naming ``JSONDecodeError`` as well would catch nothing and
-    would falsely suggest ``ValueError`` alone might not do.
+    JSON syntax errors and strict-number rejections raise ``ValueError``
+    (including ``JSONDecodeError``, its subclass). Excessive nesting can raise
+    ``RecursionError`` instead, so callers translating parse errors handle both.
+    Listing ``JSONDecodeError`` separately would be redundant.
     """
     return json.loads(
         raw,
@@ -970,15 +967,12 @@ def strict_json_loads(raw: str | bytes) -> Any:
 
 
 def load(path: Path) -> tuple[PlayerList, str]:
-    """Read a playerlist, returning the parsed document and its original text.
+    """Read a playerlist and return it with its decoded source text.
 
-    The file must be UTF-8: that is what ``dumps()`` writes, so accepting any
-    other encoding here would guarantee a spurious rewrite of a file the run
-    did not otherwise change. A leading byte-order mark IS accepted, because
-    it is still UTF-8 (some editors add one) and because the upstream list is
-    read through the same lenient-decoding path -- refusing it in one place
-    and allowing it in the other would be a trap. A rewrite drops the mark,
-    matching what ``dumps()`` writes.
+    The on-disk format is UTF-8, matching the sync's output; other encodings
+    are rejected rather than guessed. ``utf-8-sig`` accepts a leading UTF-8
+    BOM, as does the upstream-list parser, and removes it from the returned
+    text. Any rewrite uses ``dumps()`` and therefore has no BOM.
     """
     try:
         # Bound reads to regular files and enforce the limit on actual bytes read.
@@ -996,8 +990,9 @@ def load(path: Path) -> tuple[PlayerList, str]:
     try:
         database = strict_json_loads(original)
     except (RecursionError, ValueError) as exc:
-        # Both failure classes, exactly as strict_json_loads can raise; its
-        # docstring explains why those two and not JSONDecodeError too.
+        # Syntax, duplicate-key, and strict-number errors are ValueError;
+        # excessive nesting can raise RecursionError; JSONDecodeError is
+        # already a ValueError.
         raise PlayerListError(f"{display_path(path)} is not valid JSON: {exc}") from exc
     if not isinstance(database, dict):
         raise PlayerListError(not_a_json_object_message(display_path(path)))
@@ -1018,10 +1013,9 @@ class ValidationResult:
     warnings: list[str] = field(default_factory=list)
     errors_omitted: int = 0
     warnings_omitted: int = 0
-    # Problems named inside a message that were not given a message of their
-    # own. One warning can speak for several entries -- the 'cheater' +
-    # 'suspicious' one lists every offender -- and the published count says
-    # how many entries need fixing, not how many lines say so.
+    # Additional warning problems represented by a grouped message rather than
+    # separate details. The combined 'cheater' + 'suspicious' warning names
+    # multiple entries in one line; warning_count still includes each one.
     warnings_folded: int = 0
 
     def add_error(self, message: str) -> None:
@@ -1034,8 +1028,9 @@ class ValidationResult:
     def add_warning(self, message: str, *, problems: int = 1) -> None:
         """Record a warning, counting rather than keeping it past the cap.
 
-        ``problems`` is how many entries the message speaks for, so a message
-        that names several of them still counts as several.
+        ``problems`` is the number of warning problems represented by this
+        message. The combined contradictory-tags warning passes the number of
+        entries it names.
         """
         if len(self.warnings) < MAX_VALIDATION_MESSAGES:
             self.warnings.append(message)
@@ -1050,17 +1045,18 @@ class ValidationResult:
 
     @property
     def warning_count(self) -> int:
-        """Every warned-about entry, including those no message names."""
+        """Every warning problem represented, including folded or omitted details."""
         return len(self.warnings) + self.warnings_folded + self.warnings_omitted
 
 
 def _check_declared_schema(result: ValidationResult, shown: str, player: Player) -> None:
     """Warn about shapes the declared TF2BD schema rejects but this tool tolerates.
 
-    These are warnings on purpose. None of them stops a sync - the tool reads a
-    legacy SteamID spelling perfectly well, and a missing ``last_seen.time``
-    only costs a player name in the report - but each one makes the file fail
-    validation in an editor, and the file names that schema itself.
+    These schema-mismatch findings are warnings, not errors: runtime code can
+    normalize legacy SteamID spellings, and a missing ``last_seen.time`` does
+    not prevent ``player_name()`` from reading a string name when one is
+    present. Each finding can still make the document fail validation against
+    the declared JSON Schema.
     """
     steamid = player.get("steamid")
     canonical = normalize_steamid(steamid)
@@ -1104,10 +1100,10 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
     stray key at the top or inside ``file_info`` makes the entire document fail
     schema validation, not just the entry that contains it.
 
-    Warn rather than fail, matching every other schema-shape check here. The
-    sync reads and writes the file perfectly well either way, so a typo in a
-    hand-edited header must not stop the bot publishing; it should be surfaced
-    as a warning for review.
+    Warn rather than fail for these schema-compatibility findings: the runtime
+    can read and write the file when it sees an extra envelope key or a
+    ``file_info`` value this helper flags. Surface these mismatches without
+    blocking a sync over metadata the tool does not rely on.
 
     This helper reports unexpected keys and the invalid ``file_info`` shapes
     it checks, but it is not a full JSON Schema validator. The declared schema
@@ -1159,7 +1155,7 @@ def _warn_contradictory(result: ValidationResult, steamids: list[str]) -> None:
 
 
 def validate(database: PlayerList) -> ValidationResult:
-    """Check the invariants this tool relies on (unique, usable SteamIDs)."""
+    """Collect blocking playerlist errors and non-blocking policy/schema warnings."""
     result = ValidationResult()
     _check_schema_envelope(database, result)
 
@@ -1170,13 +1166,10 @@ def validate(database: PlayerList) -> ValidationResult:
 
     seen: set[str] = set()
     contradictory: list[str] = []
-    # Messages name the SteamID rather than the position. A position is only a
-    # locator until the file is sorted, and the bot sorts before it reports, so
-    # the number in a published message need not match the file the reader has
-    # open. Neither message below has a usable SteamID to name, so each quotes
-    # something the reader can search the file for -- the last known name, or
-    # failing that the unreadable value itself. The position is kept as a last
-    # resort because counting entries by hand is the only way to use it.
+    # Prefer canonical SteamIDs to positions: a position identifies an entry
+    # only in the current ordering. For malformed entries without a usable ID,
+    # include a bounded preview and, when present, the last-known player name;
+    # keep the list position as a fallback when there is no name.
     for position, player in enumerate(players):
         if not isinstance(player, dict):
             result.add_error(f"entry {position + 1} is not an object: {_shown(player)}")
@@ -1185,8 +1178,8 @@ def validate(database: PlayerList) -> ValidationResult:
         steamid = player.get("steamid")
         canonical = normalize_steamid(steamid)
         if canonical is None:
-            # Quote and bound untrusted values before logging. Build the preview once:
-            # it redacts and escapes a value that can be as long as the file allows.
+            # Build one bounded, sanitized preview before putting this untrusted
+            # value in the error; it can be as large as the input file allows.
             shown = _shown(steamid)
             name = player_name(player)
             where = f"the entry named {_shown(name)}" if name else f"entry {position + 1}"
@@ -1213,14 +1206,12 @@ def validate(database: PlayerList) -> ValidationResult:
                 result.add_warning(f"{shown} uses unknown attribute {_shown(attribute)}")
 
         if {*attributes} >= CONTRADICTORY_ATTRIBUTES:
-            # An account is either a confirmed cheater or a suspected one, never
-            # both. The sync cannot produce this -- promotion always drops
-            # 'suspicious' as it adds 'cheater' -- so it means a hand edit, and
-            # nothing downstream would ever clear it: promotion skips an entry
-            # that already has 'cheater'. A warning, not an error, because the
-            # entry is still usable and refusing to run would stop the daily
-            # sync over a tag that needs a human to pick a side. Collected
-            # here and reported once below, naming every offender.
+            # The sync's promotion path cannot introduce this pair: it removes
+            # 'suspicious' when adding 'cheater' and skips rows already tagged
+            # 'cheater'. A warning rather than an error because the row remains
+            # readable and this finding alone should not stop the sync; an
+            # applicable demotion may still remove 'cheater' or the whole row.
+            # Collect the IDs and report them together below.
             contradictory.append(shown)
 
         # Demotion filters proof values, so present entries must be lists of strings.
