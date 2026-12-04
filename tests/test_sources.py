@@ -1070,15 +1070,12 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotIn("SECRET", shown)
 
     def test_prose_tail_start_separates_a_link_from_the_prose_around_it(self):
-        """Pin the trim helper's contract directly.
+        """Pin how the trim helper separates URL text from trailing prose.
 
-        A closing bracket means two different things: part of the link when
-        the match opened it, and part of the sentence when it did not. Six
-        mutants of this logic survived the suite -- dropping the brace pair,
-        counting closers without openers, an off-by-one on the balance -- all
-        reachable in principle but only through inputs like '?token=S {(}))',
-        which would pin accidents rather than the rule. The rule is cheap to
-        state here instead.
+        It trims configured punctuation first, then removes unmatched closing
+        parentheses, brackets, and braces while keeping balanced pairs. Prose
+        and query values use different punctuation sets; empty input remains
+        within the valid index range.
         """
         prose, query = ".,;:!?", ".,:!?"
         for value, punctuation, expected in (
@@ -1677,12 +1674,10 @@ class SourceFetchTests(unittest.TestCase):
             self.assertIn("no usable SteamIDs", message)
 
     def test_a_failover_is_announced_instead_of_passing_silently(self):
-        """A survived source failure must not be invisible.
+        """Warn when the loader skips an unusable source and selects a fallback.
 
-        Falling back is logged at debug level only, so a nightly run whose
-        primary upstream broke prints nothing unusual and exits 0. The sole
-        trace is a different URL on the report's "Fetched from" line, which
-        reads as normal unless you remember the order of DEFAULT_SOURCES.
+        The expected warnings identify the failed source and the fallback that
+        supplied the data, even though the overall load succeeds.
         """
         with tempfile.TemporaryDirectory() as tmp:
             broken = Path(tmp) / "broken.json"

@@ -215,22 +215,11 @@ class BadInputTests(unittest.TestCase):
         self.assertIn("readable JSON", str(caught.exception))
 
     def test_a_parser_recursion_error_is_an_error_and_not_a_traceback(self):
-        """RecursionError is not a ValueError, so it has to be named explicitly.
+        """Convert parser recursion failures to a named input error.
 
-        Both other callers of strict_json_loads in this repository catch it.
-        If this one does not, a nested body from the network leaves the runner
-        a traceback instead of the exit code and message every other bad
-        response produces -- and the difference is invisible until it happens.
-
-        The parser is replaced rather than fed a deeply nested document on
-        purpose. How deep a document has to be before CPython gives up is an
-        interpreter detail: it changed in 3.12 when the C recursion limit was
-        split out, and again in 3.14. A test that provokes the error by
-        nesting reports a perfectly good guard as broken on the next runtime
-        that raises its limit -- which is precisely the upgrade this very
-        script exists to propose. The contract being pinned here is "the
-        parser raising RecursionError becomes a named SyncError", and that
-        does not depend on any of it.
+        Patch the parser to raise ``RecursionError`` directly. A deeply nested
+        fixture would depend on the interpreter's recursion threshold, which
+        varies across Python versions.
         """
         original = checker.strict_json_loads
 
@@ -266,18 +255,12 @@ class BadInputTests(unittest.TestCase):
         )
 
     def test_every_strict_json_caller_in_the_repository_catches_the_same_errors(self):
-        """The three call sites must agree, because they fail the same way.
+        """Check exception handlers around strict JSON parse call sites.
 
-        Named rather than inferred: a fourth caller is the likely future, and
-        a reader comparing them should find the list in one place.
-
-        This used to search each module for the word ``RecursionError`` and
-        passed if it appeared anywhere -- including in a comment explaining
-        why it has to be caught. Deleting the name from a real ``except``
-        clause while a comment still mentioned it left the guard green and the
-        module unprotected, which is exactly the hole it was written to close.
-        So match the clause itself: find the ``try`` that wraps the parse, and
-        read what its handlers actually catch.
+        The AST scan inspects handlers around each actual call, not exception
+        names in comments or elsewhere. It requires at least three guarded
+        sites and verifies that each catches ``ValueError`` and
+        ``RecursionError``.
         """
         root = Path(__file__).resolve().parent.parent / "scripts"
         guarded = {}
@@ -497,13 +480,11 @@ class ComparisonTests(unittest.TestCase):
         self.assertLessEqual(len(diff), checker.MAX_DIFF_LINES)
 
     def test_the_two_caps_are_the_documented_numbers(self):
-        """Pin the sizes themselves, not just that the cap is obeyed.
+        """Pin the configured input and output limits.
 
-        The tests above state their verdict in terms of the constant -- the
-        pin tests build their input from ``MAX_TOOLS``, and the diff test
-        asserts against ``MAX_DIFF_LINES`` -- so they prove the comparison is
-        exact and cannot see the number move. Both survived being replaced
-        by a neighboring value while the whole suite stayed green.
+        The boundary tests use ``MAX_TOOLS`` and ``MAX_DIFF_LINES`` to build
+        their inputs or expectations, so they check the comparisons but do not
+        independently verify the selected values.
         """
         # Dependency pins read out of pyproject before the checker gives up on
         # a file that is clearly not a pin list, and lines of a report diff
@@ -886,10 +867,10 @@ class ReportTests(unittest.TestCase):
         self.assertIn("not yet — 2 of 3 tools do not support 3.14", body)
 
     def test_the_table_marks_each_tool_with_its_own_answer(self):
-        """A row saying "yes" for a tool that said no is the worst outcome here.
+        """Render each tool's own support verdict in its row.
 
-        The table is the evidence a human merges on, so each row has to track
-        its own verdict rather than the table as a whole being right on average.
+        This fixture gives two tools different verdicts and checks that the
+        table does not apply one overall result to both rows.
         """
         verdicts = (
             checker.ToolVerdict("ruff", "0.17.6", False),

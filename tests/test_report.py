@@ -2272,10 +2272,10 @@ class ClosingOrderTests(unittest.TestCase):
 
 
 class CapBoundaryTests(unittest.TestCase):
-    """Every cap is an exact boundary: at the limit unchanged, one over clipped.
+    """Check display limits and proof-link URL normalization boundaries.
 
-    Mutation testing found all of these untested: flipping ``<=`` to ``<`` in
-    each of them left the suite green, which is how an off-by-one would ship.
+    The tests cover exact-size behavior for rendered values and files, along
+    with accepted YouTube URL and timestamp forms used in evidence links.
     """
 
     def test_shown_values_are_exact_at_the_limit(self):
@@ -2727,13 +2727,10 @@ class RenderMemoTests(unittest.TestCase):
         self.assertEqual(report_module._EVIDENCE_STATUS_CACHE, {})
 
     def test_a_render_that_does_not_finish_leaves_no_proof_text_either(self):
-        """The memo must be emptied on the way out, however the render ends.
+        """Clear the per-report memo even when rendering is interrupted.
 
-        Clearing it on the last line only honors the promise when nothing goes
-        wrong, and "nothing went wrong" is the case that does not need the
-        promise. Ctrl-C between the two renders -- the sync handles an interrupt
-        and exits 130 -- used to leave every proof link of a half-built report
-        sitting in a module global.
+        The patched length check raises after the memo is populated. The test
+        verifies cleanup runs before ``KeyboardInterrupt`` propagates.
         """
         info = RunInfo(
             database_path=Path("playerlist.garou3299.json"),

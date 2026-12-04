@@ -2711,15 +2711,11 @@ class LifecycleTests(TempDirTestCase):
 
 
 class DocumentedLimitsTests(unittest.TestCase):
-    """The caps are contract, not tuning knobs -- so pin the numbers.
+    """Pin the configured safety, display, and policy thresholds.
 
-    Mutation testing found every one of these replaceable with a neighboring
-    value while the suite stayed green: ``CapBoundaryTests`` derives its sizes
-    FROM the constant, so it proves the comparison is exact but cannot notice
-    the constant itself moving. A one-digit typo in ``MAX_REPORT_BYTES`` would
-    therefore ship a bot that truncates every busy report, and a typo in
-    ``MAX_SOURCE_BYTES`` would ship one that refuses a legitimate download.
-    Spelling each number out here is what catches the constant itself moving.
+    Boundary tests exercise these limits, but some derive their fixtures from
+    the constants. These assertions make the selected values explicit rather
+    than checking only their comparative behavior.
     """
 
     def test_the_documented_report_limits(self):
@@ -2781,12 +2777,11 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(playerlist_module.MAX_STEAMID_INSTANCE, 2**20)
 
     def test_the_remaining_limits_that_no_other_test_pins(self):
-        """The last caps a full mutation run could still move unnoticed.
+        """Pin configured limits that boundary tests derive from constants.
 
-        Each of these survived being replaced by a neighboring value while the
-        whole suite stayed green, for the reason this class exists: the tests
-        around them derive their sizes FROM the constant, so they prove the
-        comparison is exact and cannot see the number itself drift.
+        Related behavior tests may build boundary inputs from the same
+        constants, so they do not independently verify each selected value.
+        These assertions make the configured limits explicit for review.
         """
         # How much of a malformed file is explained before the list is cut off,
         # and how deep a diagnostic will decode to describe a nested value.
