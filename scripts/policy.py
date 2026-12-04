@@ -1,43 +1,41 @@
 """Sync policy: promote and demote entries against the hackerpolice list.
 
-The six rules this bot is held to, in plain words:
+The six behaviors the sync is held to, in plain words:
 
-1. A SteamID marked ``suspicious`` here that IS on the hackerpolice list
-   becomes ``cheater``. No proof line is added.
-2. A SteamID marked ``suspicious`` + ``racist`` that IS on the list becomes
-   ``cheater`` + ``racist``. No proof line is added.
-3. A SteamID marked ONLY ``cheater`` that is later dropped from the
-   hackerpolice list has its WHOLE entry deleted from the database. This is
-   deliberate, not an oversight: the entry is there because the list vouched
-   for it, so when the list withdraws, the entry goes -- hand-written notes
-   and all.
-4. A SteamID marked ``cheater`` + ``racist`` that is later dropped from the
-   list keeps ``racist``, loses ``cheater``, and loses every proof line that
-   is not an ``[auto] ... Racist`` record (see :func:`is_racist_proof`).
-5. ``snapshot/playerlist.vorobey-hackerpolice.json`` stays an exact 1-to-1
-   copy of upstream -- the raw bytes, never re-serialized. (Written by
-   ``write_snapshot`` in ``sync_vorobey_hackerpolice.py``.)
-6. The pull request names every SteamID that disappeared upstream, including
-   ones this database never carried. (``render_removed_table`` in
-   ``report.py``.)
+1. A local entry with ``suspicious`` and/or ``racist`` that matches the list by
+   SteamID gains ``cheater``; ``suspicious`` is removed, other attributes stay,
+   and no proof is added. An entry already tagged ``cheater`` is not promoted.
+2. Membership is the upstream signal: this module does not inspect the source
+   entry's ``attributes``. Its ``proof`` values are displayed in promotion rows
+   only; they are never copied into the local database.
+3. With ``--demote``, only IDs in the previous snapshot and absent from the
+   current usable-ID index become candidates. A matching local ``cheater``
+   entry without ``racist`` is removed whole, including other attributes and
+   proof values.
+4. A matching local ``cheater`` + ``racist`` entry loses ``cheater`` and keeps
+   its other attributes. Its proof values survive only if they pass the exact,
+   single-line prefix rule in :func:`is_racist_proof`; the code does not verify
+   authorship or inspect the reason text.
+5. ``snapshot/playerlist.vorobey-hackerpolice.json`` stores the raw bytes of the
+   last accepted upstream file, never a re-serialized version. When removals
+   are present but demotion is disabled or the safety guard vetoes them, it is
+   held back so those IDs remain candidates.
+6. The report counts every ID in the snapshot/current usable-ID difference and
+   lists up to 300 in a table (or fewer when the body budget requires), with an
+   overflow note. A final body cut can omit later content and is marked.
+   (``render_removed_table`` in ``report.py``.)
 
-All six are pinned by the test suite: break any one of them and the tests go
-red before the change can reach the database.
+All six behaviors are covered by the test suite.
 
-Promotion: entries matching the Vorobey hackerpolice list gain ``cheater``.
-Demotion (opt-in via ``--demote``): entries carrying ``cheater`` lose it, or
-are removed entirely -- but ONLY for SteamIDs explicitly handed to
-:func:`demote` as "removed upstream" (present in the previous hackerpolice
-snapshot, gone from the current one). A SteamID that was never on the
-hackerpolice list is never demoted: most ``cheater`` entries in this
-database were added manually and must survive every sync.
+Demotion is opt-in via ``--demote`` and is deliberately limited to IDs passed
+as "removed upstream" (present in the previous snapshot, absent from the
+current usable-ID index). A local entry whose SteamID is outside the previous
+snapshot is not a demotion candidate; this policy does not infer its origin.
 
-No proof text is ever authored by this module. Evidence links recorded for an
-entry by the hackerpolice list are carried in the ``Change`` records and
-published in the pull request only, so a promotion can never add a proof line
-to an entry. Demotion is the one place the field is touched at all, and only ever to
-REMOVE lines: it keeps the trusted ``[auto] ... Racist`` records that justify
-the surviving ``racist`` tag, and deletes the key outright when none survive.
+This module never authors proof text. Upstream proof display values are
+carried in ``Change`` records and published in the pull request only, so a
+promotion cannot add a proof value to a local entry. Demotion only removes
+proof values that fail the retention rule and deletes the key when none remain.
 """
 
 from __future__ import annotations
@@ -72,54 +70,44 @@ __all__ = [
     "sync",
 ]
 
-# The report's display cap for a single evidence link. ``_evidence_links``
-# clips to one character beyond it, so a link sitting exactly at the cap stays
-# distinguishable from one that was cut short.
+# The report's display cap for one upstream proof value in the evidence column.
+# ``_evidence_links`` clips to one character beyond it, so a value sitting
+# exactly at the cap stays distinguishable from one that was cut short.
 MAX_EVIDENCE_LINK_CHARS = 500
 MAX_EVIDENCE_LINKS = 10
 
-# How much of a long link to keep, named once so the cap and the extra
+# How much of a long proof value to keep, named once so the cap and the extra
 # character cannot drift apart. The slice below is the only thing that bounds
 # the text, so a second copy of this width would be a knob that turns nothing.
 _EVIDENCE_LINK_KEEP_CHARS = MAX_EVIDENCE_LINK_CHARS + 1
 
 
-# Opening of a TF2BD automatic racist record, up to and including the space
-# before the reason. A proof line that starts with this is kept on demotion.
+# Exact opening used by the automatic racist-record format. This is a
+# string-format test, not proof of who authored a value.
 RACIST_PROOF_PREFIX = "[auto] automatically marked: Racist | reason: "
-# Proof records are single-line; reject embedded separators.
+# Proof values must be single-line; reject embedded separators.
 _LINE_BREAKS = re.compile(r"[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]")
 
 
 def is_racist_proof(proof: str) -> bool:
-    """True if a proof line is one of the automatic ``Racist`` chat-log lines.
+    """Whether a proof value passes the automatic-racist prefix rule.
 
-    The owner's rule is a starts-with rule, and this is it: the line must
-    begin with ``RACIST_PROOF_PREFIX``, which is how TF2BD opens the record::
+    The value must contain no recognized line separator and must begin at
+    character zero with ``RACIST_PROOF_PREFIX``. Matching is case-sensitive
+    and does not strip padding. The text after the prefix is not inspected or
+    validated: it may be empty, unquoted or missing a closing quote. The
+    prefix by itself qualifies because it includes the required trailing space.
 
-        [auto] automatically marked: Racist | reason: "<the chat line>"
+    This is a format check, not an authorship or evidence-quality check. A
+    hand-written value with the exact prefix would pass; an actual event
+    recorded in a different format would not. The shipped database's values
+    with this marker use the exact prefix, including its case and spacing. The
+    report lists removed values subject to its row and byte limits, with
+    overflow or truncation notes.
 
-    What follows the prefix is not inspected. The reason is chat text written
-    by a stranger; requiring it to be quoted, or closed, would throw away the
-    racist record it carries over a detail of how the line was saved.
-
-    The match is exact: same letter case, no leading or trailing padding. The
-    owner chose that deliberately. Every one of the automatic lines in the
-    shipped database is byte-identical to the prefix, so forgiving the case
-    protected nothing real -- it only widened "written by the machine" far
-    enough for a hand-typed ``[AUTO] Automatically Marked: Racist | Reason:``
-    to survive a demotion that rule 4 says should delete it. Should TF2BD ever
-    change how it writes the line, the demotion report names every proof it
-    deletes, so the loss is visible in the pull request rather than silent.
-
-    Embedded line breaks are rejected so a second proof cannot be appended
-    under a legitimate first line. The match is on the prefix alone: a line
-    that is exactly the prefix qualifies, while one ending at ``reason:`` --
-    short of the prefix's trailing space -- does not.
-
-    Anything else -- a video link, "Silent Aim & ESP", a hand-written "Racist
-    behavior..." note, an auto line for a different attribute -- is NOT a
-    racist proof and is dropped when the cheater tag goes away.
+    A video URL, a note such as "Racist behavior...", or a record for another
+    attribute does not match this retention rule and is removed on demotion.
+    The policy does not decide what any such value might prove.
     """
     if _LINE_BREAKS.search(proof):
         return False
@@ -127,17 +115,18 @@ def is_racist_proof(proof: str) -> bool:
 
 
 def _discarded_proofs(before: Any, kept: list[str]) -> tuple[str, ...]:
-    """The proof lines a demotion throws away, in their original order.
+    """The proof values a demotion removes, in their original order.
 
-    The report names these so a reviewer can rescue one before merging: the
-    bot never writes a proof line, so everything here was typed by a person.
-    A malformed (non-list) proof is reported as a single rendered value -- it
-    is still something the file used to hold and the merge will drop.
+    The report includes these values so a reviewer can inspect the removal.
+    They may be notes, links, or automatically generated records; this module
+    cannot establish who wrote them. A malformed (non-list) proof is reported
+    as one rendered value if this helper is called directly. The CLI's normal
+    load path validates present proof fields as lists of strings first.
     """
     if not isinstance(before, list):
         return (_shown_proof(before),)
     # Walk both lists with an index instead of popping from the front of the
-    # kept list: pop(0) is O(n) per proof line, which made this O(n^2) on an entry
+    # kept list: pop(0) is O(n) per proof value, which made this O(n^2) on an entry
     # carrying thousands of them. Kept lines are consumed in order.
     kept_lines = list(kept)
     kept_at = 0
@@ -151,20 +140,19 @@ def _discarded_proofs(before: Any, kept: list[str]) -> tuple[str, ...]:
 
 
 def _shown_proof(value: Any) -> str:
-    """A proof line as text, so a non-string entry can still be named."""
+    """A proof value as text, so a non-string entry can still be named."""
     return value if isinstance(value, str) else repr(value)
 
 
 def _filter_racist_proofs(proofs: Any) -> list[str]:
-    """Keep only the ``[auto] ... Racist`` proof lines, dropping all others.
+    """Keep only single-line proof strings accepted by :func:`is_racist_proof`.
 
-    When demoting ``cheater`` + ``racist`` -> ``racist``, the cheater tag was
-    a false positive, so its evidence (video links, "Silent Aim & ESP", a
-    hand-written "Racist behavior..." note, anything) is removed too. Only
-    proofs that :func:`is_racist_proof` accepts -- the lines TF2BD wrote when
-    its chat filter fired, which justify ``racist`` -- are kept, in order.
-    A malformed (non-list) proof yields an empty list: it cannot contain a
-    valid racist line, so nothing of it may survive the demotion either.
+    When a snapshot-confirmed ``cheater`` + ``racist`` entry is demoted to
+    ``racist``, the policy preserves strings matching the exact prefix rule
+    and removes every other proof value. This is a format rule: the filter
+    does not determine who wrote a value or what it supports. A malformed
+    (non-list) proof yields an empty list because it cannot supply a string
+    that passes the retention rule.
     """
     if not isinstance(proofs, list):
         return []
@@ -190,7 +178,7 @@ class Change:
 
 
 def _evidence_links(entry: dict[str, Any]) -> tuple[tuple[str, ...], int]:
-    """Return bounded, de-duplicated evidence links and the omitted-entry count."""
+    """Return bounded, de-duplicated proof display values and their omitted count."""
     proofs = entry.get("proof")
     if not isinstance(proofs, list):
         return (), 0
@@ -211,7 +199,7 @@ def _evidence_links(entry: dict[str, Any]) -> tuple[tuple[str, ...], int]:
             shown.add(link)
             links.append(link)
         else:
-            # Count omitted entries without retaining additional URLs.
+            # Count omitted proof values without retaining them.
             omitted += 1
     return tuple(links), omitted
 
@@ -219,13 +207,14 @@ def _evidence_links(entry: dict[str, Any]) -> tuple[tuple[str, ...], int]:
 def promote(database: PlayerList, index: HackerpoliceIndex) -> list[Change]:
     """Apply the promotion policy in place and return what changed.
 
-    ``suspicious`` and/or ``racist`` entries with a hackerpolice match gain
-    ``cheater``: ``suspicious`` is removed (a cheater list settles it) while
-    ``racist`` is kept. Everything else is left untouched.
+    Eligible local entries with ``suspicious`` and/or ``racist`` gain
+    ``cheater`` when their canonical SteamID matches; ``suspicious`` is removed,
+    while ``racist`` and other attributes are kept. Entries already tagged
+    ``cheater`` and entries without either promotion attribute are unchanged.
 
-    Membership is the entire test. The upstream list is cheater-only by
-    definition, so its attributes are never read: an ID that is listed is a
-    cheater even if its upstream entry said nothing at all.
+    Upstream membership by canonical SteamID is the promotion signal. The
+    source entry's ``attributes`` are ignored. Its ``proof`` values are read
+    separately for display in the change record's evidence column.
 
     The database is NOT sorted here; call ``sync()`` to sort once after all
     changes are applied.
@@ -283,11 +272,12 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
 
     Returns ``(keep_entry, change)``: ``change`` is ``None`` when the rule does
     not apply to this entry, and ``keep_entry`` says whether the entry survives
-    (a ``cheater``+``racist`` entry keeps ``racist``; a ``cheater``-only entry
-    is dropped). Entries with an unusable SteamID or malformed attributes are
-    left untouched -- ``validate()`` reports those before a run ever writes
-    anything. A malformed proof on a racist entry is discarded by the proof
-    filter because it cannot be trusted to justify the remaining tag.
+    (a ``cheater``+``racist`` entry keeps ``racist``; a ``cheater`` entry
+    without ``racist`` is dropped, even if it has other attributes). Entries
+    with an unusable SteamID or malformed attributes are left untouched --
+    ``validate()`` reports those before a run ever writes anything. A malformed
+    proof on a racist entry is discarded because it cannot pass the retention
+    rule; the CLI validator rejects malformed proof shapes before this function.
     """
     if not isinstance(player, dict):
         return True, None
@@ -321,10 +311,10 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
     after = tuple(order_attributes({*before} - {PROMOTED_TO}))
     player["attributes"] = list(after)
 
-    # Keep trusted racist records and omit the proof key if none remain.
-    # Count what goes: the bot never writes a proof line, so everything this
-    # discards was written by a person, and the report must not claim that
-    # nothing besides the attribute changed.
+    # Keep values that pass the prefix rule and omit the key if none remain.
+    # This sync does not create proof values, but that does not establish who
+    # wrote the ones it removes; the report names the removed values instead
+    # of implying that only the attribute changed.
     removed_proofs: tuple[str, ...] = ()
     if "proof" in player:
         before_proofs = player.get("proof")
@@ -348,10 +338,11 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
 def demote(database: PlayerList, removed_ids: Collection[str]) -> list[Change]:
     """Remove ``cheater`` (or the whole entry) for IDs removed upstream.
 
-    ``removed_ids`` must be exactly ``previous_snapshot - current_list``
-    (canonical SteamIDs), computed by the caller -- deliberately NOT "every
-    cheater missing from the current list", which would also delete cheaters
-    this database added manually and that Vorobey never listed.
+    ``removed_ids`` must be exactly the canonical SteamIDs in the previous
+    snapshot but absent from the current usable-ID index, computed by the
+    caller -- deliberately not every cheater missing from the current index.
+    A local entry whose ID is outside the snapshot baseline is not a candidate,
+    regardless of how that entry was created.
 
     * ``cheater`` + ``racist``       -> only ``cheater`` is removed (``racist`` kept)
     * ``cheater`` alone (or with any other attribute but ``racist``) -> whole entry removed

@@ -303,16 +303,17 @@ class WorkflowContractTests(unittest.TestCase):
             f"every line must stay inside the callout: {quoted}",
         )
         box = "\n".join(quoted)
-        # Name what a reader would otherwise have to guess: which list lost the
-        # entries, and which file was left alone.
-        self.assertIn("Vorobey hackerpolice list", box, "name the list that lost the entries")
+        # Name the upstream list used to identify candidates, and the file
+        # whose entries were left alone.
+        self.assertIn("Vorobey hackerpolice list", box, "name the list used to identify candidates")
+        self.assertIn("does not establish why they are absent", box, "do not infer why candidates are missing")
         self.assertIn("$DATABASE", box, "name the file whose entries were left alone")
-        # But no count. It is measured against a snapshot deliberately frozen
-        # while demotions are paused, so the same unchanged fault prints a
-        # bigger number every run -- 1,300, then 2,600, then 3,900 -- and reads
-        # like an escalation. The override decision does not depend on the
-        # figure, and the report printed directly below carries the exact one.
-        self.assertNotIn("snapshot_removed", flag, "a cumulative count reads as a daily one")
+        # But no count. It is the total missing against a snapshot deliberately
+        # frozen while demotions are paused. That figure can grow as more IDs
+        # disappear and read like an escalation, without identifying why they
+        # are absent. The override decision does not depend on it, and the
+        # report below carries the figures.
+        self.assertNotIn("snapshot_removed", flag, "keep the snapshot-relative total out of the warning box")
         self.assertNotRegex(box, r"\d", f"no digits in the box; the report below has the figures: {box}")
         # This box is written before anything is saved, so it cannot report a
         # save as done. It once opened "Promotions applied as normal", which a
@@ -832,10 +833,10 @@ class WorkflowContractTests(unittest.TestCase):
         """One pinned Python version, declared once, used by both jobs.
 
         The checks job used to run a 3.10 leg beside the production 3.12 one,
-        to catch a 3.11+ API reaching code an older machine might run. Nothing
-        runs these scripts off GitHub Actions -- what people download is the
-        playerlist JSON -- so the leg guarded a case that cannot happen, while
-        holding back a tool pin that could not install on 3.10.
+        to catch a 3.11+ API reaching older code. The project now requires
+        Python 3.14 or newer, so that leg tested an unsupported runtime while
+        holding back tool pins that could not install on 3.10. The scripts may
+        also be run locally, but the supported minimum is the same.
 
         What replaces it is this: the version lives in exactly ONE place, so
         the gate that tests the code and the job that writes to the database
@@ -992,22 +993,22 @@ class RepositoryDataTests(unittest.TestCase):
 
     ROOT = Path(__file__).resolve().parents[1]
 
-    def test_every_auto_proof_in_the_shipped_database_still_qualifies(self):
-        """Tightening the prefix rule must never drop a real machine record.
+    def test_shipped_proof_values_with_the_racist_marker_match_the_rule(self):
+        """The stored marker spelling must remain compatible with the exact rule.
 
-        The shipped list carries hundreds of TF2BD auto lines; if any of them
-        stopped qualifying, a demotion would silently delete evidence that
-        justifies a racist tag.
+        This finds values that resemble the prefix even after trimming and
+        case-folding, then checks that each actually uses the required case
+        and spacing. It checks format, not authorship or evidence quality.
         """
         database, _ = load(self.ROOT / "playerlist.garou3299.json")
-        auto = [
-            line
+        marker_values = [
+            value
             for entry in database["players"]
-            for line in (entry.get("proof") or [])
-            if isinstance(line, str) and line.strip().casefold().startswith(policy.RACIST_PROOF_PREFIX.casefold())
+            for value in (entry.get("proof") or [])
+            if isinstance(value, str) and value.strip().casefold().startswith(policy.RACIST_PROOF_PREFIX.casefold())
         ]
-        self.assertGreater(len(auto), 100, "the fixture this guards has disappeared")
-        self.assertEqual([line for line in auto if not is_racist_proof(line)], [])
+        self.assertGreater(len(marker_values), 100, "the fixture this guards has disappeared")
+        self.assertEqual([value for value in marker_values if not is_racist_proof(value)], [])
 
     #: British spellings this project writes the US way, mapped to the US form.
     #: Checked against every file this bot owns (see OWN_SOURCES), so a stray
@@ -1633,6 +1634,54 @@ class RepositoryDataTests(unittest.TestCase):
                 condition,
                 f"{title} would run without an upgrade to publish",
             )
+
+    def test_python_upgrade_pr_carries_failed_evidence_before_the_run_fails(self):
+        """Evidence can fail without suppressing the proposal; the run then goes red.
+
+        The pull request body reports the suite and output-comparison outcomes.
+        Opening the PR before the final failure step preserves that evidence for
+        review instead of leaving it only in a run log.
+        """
+        check = (self.ROOT / ".github/workflows/python-version-check.yml").read_text(encoding="utf-8")
+        steps = [step for step in check.split("\n      - ") if step.startswith("name: ")]
+
+        def find_step(name):
+            return next((step for step in steps if step.startswith(f"name: {name}")), None)
+
+        describe = find_step("Describe the proposal")
+        opener = find_step("Open a pull request")
+        failure = find_step("Fail the run if the evidence did not hold")
+        self.assertIsNotNone(describe)
+        self.assertIsNotNone(opener)
+        self.assertIsNotNone(failure)
+        assert describe is not None and opener is not None and failure is not None
+
+        self.assertIn('if [ "$SUITE" = "success" ]', describe)
+        self.assertIn("The test suite does NOT pass", describe)
+        self.assertIn('if [ "$COMPARE" = "success" ]', describe)
+        self.assertIn("did NOT pass the database/snapshot/report comparison", describe)
+        self.assertIn("match after masking only their run-timestamp line", describe)
+
+        compare = find_step("Compare the two sync outputs")
+        self.assertIsNotNone(compare)
+        assert compare is not None
+        self.assertIn(
+            "Database and snapshot bytes match; reports match after masking only their run-timestamp line.",
+            compare,
+        )
+
+        condition = next((line for line in opener.splitlines() if line.strip().startswith("if:")), "")
+        self.assertIn("steps.check.outputs.upgrade == 'true'", condition)
+        self.assertIn("!inputs.dry_run", condition)
+        self.assertNotIn("steps.suite", condition)
+        self.assertNotIn("steps.sync_proposed", condition)
+        self.assertNotIn("steps.compare", condition)
+        self.assertLess(check.index(opener), check.index(failure), "evidence must reach the PR before the run fails")
+
+        commit_message = opener.split("commit-message: |", 1)[1].split("\n          add-paths", 1)[0]
+        self.assertIn("body records", commit_message)
+        self.assertNotIn("The suite passes on it", commit_message)
+        self.assertNotIn("byte-for-byte identical", commit_message)
 
     def test_shipped_snapshot_is_a_usable_hackerpolice_list(self):
         snapshot = load_snapshot(self.ROOT / "snapshot" / "playerlist.vorobey-hackerpolice.json")

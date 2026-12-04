@@ -1,6 +1,6 @@
 name: Sync Vorobey hackerpolice
 
-# Promote eligible matches; demote snapshot-confirmed removals only, preserving manually added cheaters.
+# Promote eligible matches; demote snapshot-confirmed removals only, preserving cheaters whose IDs were never in the snapshot.
 # Keep upstream evidence in the report, never in the database.
 # Advance the byte-exact snapshot only when safe.
 # Read-only checks gate the write-capable sync job.
@@ -266,22 +266,22 @@ jobs:
         if: steps.sync.outcome == 'success' && steps.sync.outputs.demotion_blocked == 'true'
         run: |
           set -euo pipefail
-          # No count here on purpose. It is cumulative -- the saved snapshot is
-          # frozen while demotions are paused -- so a figure printed day after
-          # day climbs without the fault getting worse, and reads as though it
-          # did. The decision this box asks for is the same whether 1,300 or
-          # 3,900 are missing, and the exact figures are in the report below.
-          echo "::warning::No entry was demoted: SteamIDs are missing from the Vorobey hackerpolice list in bulk."
+          # No count here on purpose. It is the current total missing against
+          # a saved snapshot that stays frozen while demotions are paused. It
+          # can grow or shrink as the usable-ID set changes; it is not a daily
+          # rate or a diagnosis. The report below carries the precise diff and
+          # baseline.
+          echo "::warning::No entry was demoted: the count-based safety check paused snapshot-confirmed removal candidates."
           {
             echo "> [!WARNING]"
             echo "> **Demotions paused. Promotions unaffected.**"
             echo ">"
-            echo "> SteamIDs have gone missing from the Vorobey hackerpolice list in bulk,"
-            echo "> which usually means a fault in that list, so nothing in \`$DATABASE\`"
-            echo "> was demoted."
+            echo "> A count-based safety check paused candidates absent from the current usable-ID index"
+            echo "> for the Vorobey hackerpolice list; this does not establish why they are absent."
+            echo "> Nothing in \`$DATABASE\` was demoted."
             echo ">"
-            echo "> This repeats until they come back. To demote anyway, re-run this"
-            echo "> workflow with \"Allow mass demotion\" ticked."
+            echo "> This warning repeats while the safety check blocks these candidates."
+            echo "> To demote anyway, re-run this workflow with \"Allow mass demotion\" ticked."
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 

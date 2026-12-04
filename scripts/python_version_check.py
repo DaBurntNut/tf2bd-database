@@ -4,17 +4,18 @@
 The sync workflow pins ONE Python version (``PYTHON_VERSION``) for both the
 checks and the write-capable sync job. This decides when that line may move.
 
-The rule is a measurement, not a calendar: take the newest series GitHub's
-runners can install, and move only when EVERY tool pinned in pyproject.toml's
-``[dependency-groups]`` declares support for it. Nothing else gates it -- no
-"newest minus one", no "skip x.y.0". Both were guesses standing next to this
-measurement, and the measurement is strictly slower: by the time five tools
-have shipped support, the series has been out for months and has patches.
+The rule is a measurement, not a calendar: read the stable series available
+from the workflow's Python installer and the support classifiers for the exact
+tool versions pinned in ``pyproject.toml``. The target is the highest available
+series above the current pin that every tool declares support for. If a tool
+blocks the newest stable series, an earlier stable series can still qualify
+when it is newer than the current pin and all tools support it. There is no
+fixed "newest minus one" policy or requirement to step through every series.
 
 Support is read from each tool's own PyPI classifiers, for the EXACT version
 pinned today -- the one CI installs, not the newest one. A tool that works on a
-new series without saying so reads as "not yet", which delays an upgrade but
-never breaks one. That is the right way round for a bot nobody is watching.
+new series without declaring it reads as "not yet", which holds back any
+series that tool does not claim to support.
 
 Never pin the patch number: the workflow carries two numbers so security
 releases arrive without an edit. This script preserves that.
@@ -39,6 +40,7 @@ import logging
 import re
 import sys
 import time
+import tomllib
 import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -173,27 +175,34 @@ def supported_series(metadata: object, tool: str) -> frozenset[str]:
 
 
 def pinned_tools(config_text: str) -> dict[str, str]:
-    """Read the ``ci`` dependency group's exact pins, in file order.
+    """Read every exact pin in the TOML ``dependency-groups.ci`` array.
 
-    EVERY entry has to parse. A requirement this cannot read -- an extra
-    (``coverage[toml]==7.17.5``), an environment marker, a range instead of a
-    pin -- raises rather than being skipped. Skipping one would drop a tool
-    from the support check silently, and the upgrade would then be proposed
-    on the word of the tools that happened to be legible. A check that
-    quietly measures less than it claims is worse than one that stops.
+    Parse TOML rather than searching quoted text, so literal-quoted entries
+    and comments are handled correctly and no valid array item can disappear
+    from the check. Every item must be a simple ``name==version`` string; an
+    extra, environment marker, range, include-group object or non-string item
+    stops the check instead of silently dropping a tool from the verdict.
     """
-    block = re.search(r"^ci = \[\n(.*?)^\]", config_text, flags=re.MULTILINE | re.DOTALL)
-    if block is None:
-        raise SyncError("could not find the ci dependency group")
-    # Comments may hold anything, including quotes; they are not requirements.
-    body = re.sub(r"#[^\n]*", "", block[1])
-    entries = re.findall(r'"([^"]*)"', body)
+    try:
+        config = tomllib.loads(config_text)
+    except (tomllib.TOMLDecodeError, RecursionError) as exc:
+        raise SyncError(f"could not parse the pins file as TOML: {exc}") from exc
+
+    dependency_groups = config.get("dependency-groups")
+    if not isinstance(dependency_groups, dict):
+        raise SyncError("could not find the dependency-groups table")
+    entries = dependency_groups.get("ci")
+    if not isinstance(entries, list):
+        raise SyncError("could not find the ci dependency group as an array")
     if not entries:
         raise SyncError("the ci dependency group pins no tools")
     if len(entries) > MAX_TOOLS:
         raise SyncError(f"the ci dependency group pins more than {MAX_TOOLS} tools")
+
     tools: dict[str, str] = {}
     for entry in entries:
+        if not isinstance(entry, str):
+            raise SyncError(f"the ci dependency group contains a non-string entry: {entry!r}")
         pin = _TOOL_PIN.fullmatch(entry.strip())
         if pin is None:
             raise SyncError(f"cannot read {entry!r} as an exact name==version pin; the support check needs one")
@@ -316,7 +325,14 @@ def _running(decision: Decision, series: str) -> str:
 
 
 def render_report(decision: Decision, checked_at: str) -> str:
-    """The pull-request body, or the job summary when nothing is proposed."""
+    """Render the proposal or hold report from the measured decision.
+
+    "Newest stable" is the highest stable series in the installer manifest;
+    "Target" is the highest newer series every pinned tool declares support
+    for, so it may be earlier than the newest. The tool table covers that target,
+    or the newest newer candidate when no target qualifies. With no newer
+    candidate, the report says so and omits the support table.
+    """
     measured = decision.target or decision.candidate
     lines = [
         "## Python version check",
@@ -331,9 +347,10 @@ def render_report(decision: Decision, checked_at: str) -> str:
         lines.append(f"- Tool support: **all {total} tools support {decision.target}**")
     elif measured is not None:
         blocked = sum(1 for verdict in decision.verdicts if not verdict.supported)
-        lines.append(f"- Result: **not yet - {blocked} of {total} tools do not support {measured}**")
+        verb = "does" if blocked == 1 else "do"
+        lines.append(f"- Result: **not yet — {blocked} of {total} tools {verb} not support {measured}**")
     else:
-        lines.append(f"- Result: **already on the newest series all {total} tools support**")
+        lines.append("- Result: **no newer stable series is available**")
 
     if measured is not None:
         lines += [
@@ -364,11 +381,12 @@ def render_report(decision: Decision, checked_at: str) -> str:
 def mask_clock(text: str, label: str) -> str:
     """Blank the one wall-clock line in a sync report so two runs can be compared.
 
-    The report stamps the minute it ran, so two runs are never byte-identical
-    and a raw ``cmp`` would fail on every upgrade. Exactly one line is masked
-    and the count is checked: if that line ever vanishes, moves, or gains a
-    twin, this raises instead of quietly widening what it ignores. Masking more
-    than intended is how a comparison starts passing through real differences.
+    The report stamps the minute it ran, so a raw ``cmp`` can reject otherwise
+    matching output when the runs land in different minutes. Exactly one line
+    is masked and the count is checked: if that line ever vanishes, moves, or
+    gains a twin, this raises instead of quietly widening what it ignores.
+    Masking more than intended is how a comparison starts passing through real
+    differences.
     """
     masked, count = _RUN_AT.subn("- Run at: <masked for comparison>", text)
     if count != 1:
@@ -401,11 +419,11 @@ def _invisible_difference(old_text: str, new_text: str) -> list[str]:
 
 
 def compare_reports(old_text: str, new_text: str) -> list[str]:
-    """Diff two sync reports, ignoring only the timestamp; empty means identical.
+    """Diff sync reports after masking only their run-timestamp line.
 
-    The verdict is taken from the masked strings themselves, never from the
-    rendered diff: a readable diff is a nicety, and an empty one must never be
-    mistaken for agreement.
+    An empty result means the masked strings match. The verdict is taken from
+    those strings themselves, never from the rendered diff: a readable diff is
+    a nicety, and an empty one must never be mistaken for agreement.
     """
     old_masked = mask_clock(old_text, "the report from the current version")
     new_masked = mask_clock(new_text, "the report from the proposed version")
@@ -456,7 +474,7 @@ def _read(path: Path) -> str:
 
 
 def run_comparison(args: argparse.Namespace) -> int:
-    """Prove the proposed version produces the identical report, or say how it differs."""
+    """Compare sync reports, ignoring only the run timestamp, and report differences."""
     current, proposed = args.compare
     diff = compare_reports(_read(current), _read(proposed))
     if not diff:

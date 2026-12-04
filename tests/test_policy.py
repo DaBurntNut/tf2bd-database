@@ -38,13 +38,13 @@ from sync_vorobey_hackerpolice import main
 
 
 class MassDemotionGuardTests(unittest.TestCase):
-    """The two brakes that stop a broken upstream list from stripping cheater tags en masse.
+    """The two count-based safeguards for high-impact candidate sets.
 
-    Each brake needs both of its operands. The snapshot-relative brake trips
-    past 50 IDs and past 20% of the snapshot; the database-relative brake
+    Each safeguard needs both of its operands. The snapshot-relative check
+    trips past 50 IDs and past 20% of the snapshot; the database-relative check
     trips at 5 or more demotable entries and past 25% of them. An inverted
-    comparison in either operand would either let a mass demotion through or
-    block every ordinary removal.
+    comparison in either operand could let a large candidate set through or
+    block smaller sets.
     """
 
     @staticmethod
@@ -69,7 +69,7 @@ class MassDemotionGuardTests(unittest.TestCase):
         removed, update_snapshot, note, snapshot_note = self.plan(108, 5574, impact=(108, 108))
         self.assertEqual(removed, set())
         self.assertFalse(update_snapshot)
-        self.assertIn("looks like a fault in that list", note)
+        self.assertIn("candidate removals exceed the mass-demotion safety thresholds", note)
         self.assertIn("not refreshed", snapshot_note)
 
     def test_the_smallest_purge_that_matters_is_still_caught(self):
@@ -81,7 +81,7 @@ class MassDemotionGuardTests(unittest.TestCase):
                 self.assertEqual(len(removed), 0 if expected_veto else removed_count)
 
     def test_a_tiny_purge_does_not_trip_the_database_guard(self):
-        # A handful of real removals is ordinary news, not an upstream accident.
+        # Four is below the local count floor, even though the test fixture supplies four candidates.
         removed, update_snapshot, note, _ = self.plan(4, 5574, impact=(4, 108))
         self.assertEqual(len(removed), 4)
         self.assertTrue(update_snapshot)
@@ -108,7 +108,7 @@ class MassDemotionGuardTests(unittest.TestCase):
         removed, update_snapshot, note, _ = self.plan(5, 5574, impact=(5, 8))
         self.assertEqual(removed, set())
         self.assertFalse(update_snapshot)
-        self.assertIn("looks like a fault in that list", note)
+        self.assertIn("candidate removals exceed the mass-demotion safety thresholds", note)
 
     def test_the_database_guard_needs_something_to_guard(self):
         # With no demotable entries there is nothing to protect, so the
@@ -121,15 +121,15 @@ class MassDemotionGuardTests(unittest.TestCase):
         # drops IDs upstream still lists), but the guard must not under-report.
         self.assertTrue(sync_module._looks_like_mass_removal(60, 5574, 60, 20))
 
-    def test_the_demotion_impact_counts_only_entries_upstream_could_ever_demote(self):
-        """A hand-added cheater upstream never listed is never demoted.
+    def test_the_demotion_impact_counts_only_snapshot_baseline_entries(self):
+        """An ID outside the snapshot baseline is not a demotion candidate.
 
-        Counting those would overstate the blast radius and veto harmless runs.
+        Counting those entries would overstate the guard's local impact.
         """
         database = {
             "players": [
                 player("[U:1:1]", ["cheater"]),  # in previous snapshot -> at risk
-                player("[U:1:2]", ["cheater"]),  # never known to upstream -> exonerated
+                player("[U:1:2]", ["cheater"]),  # absent from the previous snapshot -> not a demotion candidate
                 player("[U:1:3]", ["racist"]),  # no cheater tag -> untouched
                 player("[U:1:9]", ["racist"]),  # no cheater tag, but IS in the snapshot -> still untouched
                 player("[U:1:4]", ["cheater", "racist"]),  # in snapshot -> at risk
@@ -139,7 +139,7 @@ class MassDemotionGuardTests(unittest.TestCase):
             ]
         }
         previous = index_of(hackerpolice_entry("[U:1:1]"), hackerpolice_entry("[U:1:4]"), hackerpolice_entry("[U:1:9]"))
-        # 1 and 4 are at risk; only 1 is actually removed this run.
+        # 1 and 4 are at risk; only 1 is a removal candidate this run.
         self.assertEqual(sync_module._demotion_impact(database, {"[U:1:1]"}, previous), (1, 2))
 
     def test_the_impact_uses_the_previous_snapshot_not_the_current_list(self):
@@ -178,8 +178,8 @@ class MassDemotionGuardTests(unittest.TestCase):
         removed = {f"[U:1:{n}]" for n in range(1, 7)}
         self.assertEqual(sync_module._demotion_impact(database, removed, previous), (6, 6))
 
-    def test_an_entry_upstream_never_listed_midway_does_not_cut_the_count_short(self):
-        """The same for the skip that exonerates a hand-added cheater."""
+    def test_an_id_outside_the_previous_snapshot_does_not_cut_the_count_short(self):
+        """An ID absent from the previous snapshot is not at risk of demotion."""
         database = {"players": [player(f"[U:1:{n}]", ["cheater"]) for n in (1, 2, 99, 3, 4)]}
         previous = index_of(*[hackerpolice_entry(f"[U:1:{n}]") for n in (1, 2, 3, 4)])
         self.assertEqual(sync_module._demotion_impact(database, {"[U:1:1]", "[U:1:4]"}, previous), (2, 4))
@@ -195,7 +195,7 @@ class MassDemotionGuardTests(unittest.TestCase):
         removed, update_snapshot, note, snapshot_note = self.plan(51, 100)
         self.assertEqual(removed, set())
         self.assertFalse(update_snapshot)
-        self.assertIn("missing from the Vorobey hackerpolice list", note)
+        self.assertIn("candidate removals exceed the mass-demotion safety thresholds", note)
         self.assertIn("not refreshed", snapshot_note)
 
     def test_the_guard_counts_snapshot_steamids_not_raw_entries(self):
@@ -203,15 +203,14 @@ class MassDemotionGuardTests(unittest.TestCase):
 
         The snapshot is a list of rows and the same SteamID can occupy several
         of them. Counting rows inflates the denominator, which quietly raises
-        the bar the brake has to clear: the more duplication upstream ships,
-        the less likely a real collapse is to be caught.
+        the bar the guard has to clear: a large ID-level removal set then
+        represents a smaller share of the baseline.
 
-        This was read off the note's own wording until the note stopped
-        carrying figures -- a cumulative count misleads on a second blocked
-        night. Prose was never the right witness anyway. 51 removals against
-        250 distinct SteamIDs is 20.4% and must trip; the same 51 against the
-        300 rows those SteamIDs occupy is 17.0% and would not, so the verdict
-        alone says which number the brake used.
+        This fixture distinguishes the unique-ID denominator from raw rows.
+        The guard note no longer carries figures, so the verdict is the
+        witness: 51 removals against 250 distinct SteamIDs is 20.4% and must
+        trip; the same 51 against the 300 rows those SteamIDs occupy is 17.0%
+        and would not.
         """
         args = SimpleNamespace(demote=True, allow_mass_demotion=False, no_update_snapshot=False)
         distinct = [hackerpolice_entry(f"[U:1:{1000 + n}]") for n in range(250)]
@@ -227,14 +226,13 @@ class MassDemotionGuardTests(unittest.TestCase):
         self.assertFalse(update_snapshot)
         self.assertIsNotNone(note)
 
-    def test_a_held_back_snapshot_names_the_version_it_is_stuck_at(self):
-        """ "Not refreshed" invites "since when?", so the answer sits beside it.
+    def test_a_held_back_snapshot_notes_the_previous_title_stamp(self):
+        """The "not refreshed" label invites "since when?", so the stamp sits beside it.
 
         A paused run freezes the baseline, and every later run reports against
-        that same frozen copy. Without the date the message reads identically
-        on night one and night forty, which is what made the old cumulative
-        count tempting in the first place. The date says how stale the
-        comparison is without ever growing.
+        that same copy. The stamp is only the first date-shaped substring from
+        the previous snapshot's title; it is not checked as a calendar date or
+        a verified version. If absent, it is omitted.
         """
         args = SimpleNamespace(demote=True, allow_mass_demotion=False, no_update_snapshot=False)
         document = {
@@ -250,12 +248,12 @@ class MassDemotionGuardTests(unittest.TestCase):
         self.assertFalse(update_snapshot)
         self.assertEqual(
             snapshot_note,
-            "**not refreshed** (still Vorobey's 2026-11-22 version) - demotion was skipped, "
+            "**not refreshed** (snapshot title includes `2026-11-22`) - demotion was skipped, "
             "so these removals stay demotion candidates",
         )
 
-    def test_a_snapshot_with_no_build_date_still_reads_as_a_sentence(self):
-        """No date must cost five words, not leave a hole or a guess."""
+    def test_a_snapshot_without_a_date_shaped_substring_still_reads_as_a_sentence(self):
+        """An absent title stamp is omitted rather than guessed."""
         _, _, _, snapshot_note = self.plan(51, 100)
         self.assertEqual(
             snapshot_note,
@@ -276,7 +274,7 @@ class MassDemotionGuardTests(unittest.TestCase):
         removed, update_snapshot, note, _ = self.plan(201, 1000)
         self.assertEqual(removed, set())
         self.assertFalse(update_snapshot)
-        self.assertIn("missing from the Vorobey hackerpolice list", note)
+        self.assertIn("candidate removals exceed the mass-demotion safety thresholds", note)
 
     def test_exactly_twenty_percent_does_not_trip_the_guard(self):
         removed, update_snapshot, _, note = self.plan(200, 1000)
@@ -300,13 +298,14 @@ class MassDemotionGuardTests(unittest.TestCase):
         self.assertTrue(update_snapshot)
         self.assertIn("no snapshot at snapshot.json", note)
 
-    def test_an_unreadable_row_upstream_does_not_veto_a_removal(self):
-        """The owner's rule is by SteamID: gone from the list means demoted.
+    def test_a_small_snapshot_difference_is_eligible_below_guard_thresholds(self):
+        """The count safeguards do not veto a small candidate set.
 
-        A row upstream that cannot be read used to freeze every demotion
-        that day, so a SteamID that really had been withdrawn kept its
-        cheater tag until the list came back clean. The unreadable value is
-        reported instead -- the pull request still has to be merged.
+        The planner receives the difference between the previous snapshot and
+        the current usable-ID index; it has no separate skipped-row veto. The
+        CLI test covers a malformed upstream row end to end. This unit fixture
+        supplies one candidate below the safeguards and does not diagnose why
+        any other source value might be unusable.
         """
         args = SimpleNamespace(demote=True, allow_mass_demotion=False, no_update_snapshot=False)
         previous = index_of(*[hackerpolice_entry(f"[U:1:{1000 + n}]") for n in range(10)])
@@ -315,7 +314,7 @@ class MassDemotionGuardTests(unittest.TestCase):
                 args, previous, {"[U:1:1000]"}, Path("snapshot.json")
             )
         self.assertEqual(removed, {"[U:1:1000]"})
-        self.assertTrue(update_snapshot, "rule 5: the snapshot is kept a 1-to-1 copy")
+        self.assertTrue(update_snapshot, "the below-threshold candidate can be applied, so the baseline may advance")
         self.assertIsNone(note)
         self.assertIsNone(snapshot_note)
 
@@ -388,10 +387,9 @@ class PromoteTests(unittest.TestCase):
         """A racist-only entry that is on the Vorobey list becomes
         cheater+racist, and the proof already on it is left exactly as it was.
 
-        Worth pinning on its own: this is the one promotion that starts from a
-        tag the owner wrote by hand, and whatever proof sits under it is the
-        evidence a later demotion filters. Adding, reordering or dropping a
-        line here would quietly change what survives that filter.
+        Worth pinning on its own: promotion starts from ``racist`` without
+        ``suspicious`` here. It preserves every existing proof value; a later
+        demotion applies its separate prefix-retention rule.
         """
         auto = "[auto] automatically marked: Racist | reason: slur"
         proof = [auto, "https://youtu.be/my-own-clip"]
@@ -413,11 +411,10 @@ class PromoteTests(unittest.TestCase):
         self.assertFalse(hasattr(policy, "MAX_EMBEDDED_PROOFS"))
 
     def test_membership_alone_decides_regardless_of_upstream_attributes(self):
-        """The Vorobey list is cheater-only and always will be.
+        """The sync uses ID membership, not the upstream ``attributes`` field.
 
-        Because of that, the policy never reads an upstream entry's
-        attributes: being listed is the whole signal. A missing, empty or
-        unexpected attribute list changes nothing -- the ID is promoted.
+        Missing, empty or unexpected upstream attributes do not affect the
+        verdict: the matching local ID is promoted either way.
         """
         for attributes in (["cheater"], [], ["cheater", "racist"], None, ["something-unexpected"]):
             entry = {"steamid": "[U:1:100]", "last_seen": {"time": 1}}
@@ -506,7 +503,7 @@ class DemoteTests(unittest.TestCase):
         self.assertEqual(changes[0].before, ("cheater", "racist"))
         self.assertEqual(changes[0].after, ("racist",))
 
-    def test_cheater_and_racist_drops_cheater_proof_keeps_racist_proof(self):
+    def test_cheater_and_racist_drops_nonmatching_proof_values(self):
         database, _ = self.demote(
             [
                 player(
@@ -525,7 +522,7 @@ class DemoteTests(unittest.TestCase):
         self.assertNotIn("Silent Aim", proofs[0])
         self.assertNotIn("ESP", proofs[0])
 
-    def test_cheater_and_racist_drops_all_proofs_when_none_are_racist(self):
+    def test_cheater_and_racist_drops_all_proofs_when_none_match_prefix(self):
         database, _ = self.demote(
             [
                 player(
@@ -538,11 +535,11 @@ class DemoteTests(unittest.TestCase):
         # Omit the key when no proofs survive; absence represents no proof in this database.
         self.assertNotIn("proof", database["players"][0])
 
-    def test_cheater_and_racist_keeps_only_auto_racist_prefixed_proofs(self):
-        """Multiple proofs: ONLY lines starting with the exact
-        '[auto] automatically marked: Racist | reason:' prefix survive.
-        A proof merely mentioning racism, a video link, or a cheating
-        description is dropped along with the false-positive cheater tag."""
+    def test_cheater_and_racist_keeps_only_single_line_prefix_matches(self):
+        """Only strings passing the exact, single-line prefix rule survive.
+
+        A video, a note or a record for a different attribute does not match
+        that rule; the filter does not determine what those values support."""
         kept = [
             '[auto] automatically marked: Racist | reason: "slur one"',
             '[auto] automatically marked: Racist | reason: "slur two"',
@@ -565,24 +562,26 @@ class DemoteTests(unittest.TestCase):
         )
         self.assertEqual(database["players"][0]["proof"], kept)
 
-    def test_a_mimicked_prefix_does_not_survive_a_demotion(self):
-        """The owner chose an exact match. Every automatic line in the shipped
-        database is byte-identical to the prefix, so forgiving the case
-        protected nothing real -- it only let a hand-typed imitation outlive a
-        demotion that rule 4 says deletes it."""
+    def test_a_case_changed_or_padded_prefix_does_not_match(self):
+        """The rule compares the exact prefix at the start, without trimming.
+
+        A hand-written value that copies the exact prefix would pass; this
+        test covers only the differently cased and padded lookalike shown here.
+        A real event recorded in another format would not match either. The
+        predicate checks format, not authorship."""
         mimic = '  [AUTO] Automatically Marked: RACIST | Reason: "slur"  '
-        real = '[auto] automatically marked: Racist | reason: "slur"'
+        matching = '[auto] automatically marked: Racist | reason: "slur"'
         database, changes = self.demote(
-            [player("[U:1:200]", ["cheater", "racist"], proof=[mimic, real, "Silent Aim & ESP"])]
+            [player("[U:1:200]", ["cheater", "racist"], proof=[mimic, matching, "Silent Aim & ESP"])]
         )
-        self.assertEqual(database["players"][0]["proof"], [real])
+        self.assertEqual(database["players"][0]["proof"], [matching])
         self.assertEqual(changes[0].removed_proofs, (mimic, "Silent Aim & ESP"))
 
-    def test_the_change_counts_the_hand_written_proof_it_deleted(self):
-        """The bot never writes a proof line, so every line this drops is a
-        person's. The report has to be able to say so: a summary that mentions
-        only the attribute understates what merging the pull request throws
-        away."""
+    def test_the_change_counts_each_nonmatching_proof_value_it_deleted(self):
+        """Removed values can be URLs or notes; their authorship is unknown.
+
+        The report must still identify them instead of implying that only the
+        attribute changed."""
         auto = "[auto] automatically marked: Racist | reason: slur"
         database, changes = self.demote(
             [player("[U:1:200]", ["cheater", "racist"], proof=[auto, "https://youtu.be/clip", "Silent Aim & ESP"])]
@@ -590,14 +589,17 @@ class DemoteTests(unittest.TestCase):
         self.assertEqual(database["players"][0]["proof"], [auto])
         self.assertEqual(changes[0].removed_proofs, ("https://youtu.be/clip", "Silent Aim & ESP"))
 
-    def test_nothing_is_counted_when_every_proof_line_survives(self):
+    def test_nothing_is_counted_when_every_proof_value_survives(self):
         auto = "[auto] automatically marked: Racist | reason: slur"
         _, changes = self.demote([player("[U:1:200]", ["cheater", "racist"], proof=[auto])])
         self.assertEqual(changes[0].removed_proofs, ())
 
-    def test_a_malformed_proof_is_reported_as_one_deleted_line(self):
-        """``_filter_racist_proofs`` discards a non-list proof whole. The report
-        must still name it rather than claim nothing happened."""
+    def test_a_malformed_proof_is_reported_as_one_deleted_value(self):
+        """The low-level filter reports a non-list proof as one removed value.
+
+        The CLI's normal load path rejects malformed proof shapes before a real
+        sync reaches demotion.
+        """
         _, changes = self.demote([player("[U:1:200]", ["cheater", "racist"], proof="Silent Aim & ESP")])
         self.assertEqual(changes[0].removed_proofs, ("Silent Aim & ESP",))
 
@@ -619,10 +621,10 @@ class DemoteTests(unittest.TestCase):
         self.assertEqual(changes[0].removed_proofs, ())
 
     def test_the_reason_itself_is_never_inspected(self):
-        """Owner's rule is a starts-with rule: what follows is chat text.
+        """The rule checks the prefix, not the content after it.
 
-        A reason that is unquoted, or left unclosed by whatever wrote the
-        file, still carries the racist record the surviving tag rests on.
+        Unquoted, unterminated or empty reason text still passes if the full
+        prefix is present and the value contains no line separator.
         """
         prefix = "[auto] automatically marked: Racist | reason: "
         self.assertTrue(is_racist_proof(prefix + '"a closed reason"'))
@@ -643,15 +645,14 @@ class DemoteTests(unittest.TestCase):
         self.assertTrue(is_racist_proof("[auto] automatically marked: Racist | reason: no quotes here"))
         for value in (
             '[auto] automatically marked: Cheater | reason: "aimbot"',
-            # Case must match exactly: TF2BD writes one spelling, and these
-            # imitations are what an exact match is chosen to reject.
+            # These spellings differ from the required prefix and are rejected.
             '[AUTO] AUTOMATICALLY MARKED: RACIST | reason: "x"',
             '[AUTO] Automatically Marked: Racist | Reason: "x"',
             '[Auto] automatically marked: Racist | reason: "x"',
             # Padding must match exactly too.
             ' [auto] automatically marked: Racist | reason: "x"',
             '\t[auto] automatically marked: Racist | reason: "x"',
-            # Unicode lookalikes inside the trusted prefix.
+            # Unicode lookalikes inside the required prefix.
             '[auto] automatically marked: Raciſt | reason: "spoofed prefix"',
             '[auto] automatically marKed: Racist | reason: "spoofed prefix"',
             '[аuto] automatically marked: Racist | reason: "cyrillic a"',
@@ -665,9 +666,8 @@ class DemoteTests(unittest.TestCase):
         ):
             self.assertFalse(is_racist_proof(value), value)
 
-    def test_demotion_keeps_only_proofs_starting_with_the_racist_prefix(self):
-        """Owner's rule: the tag goes, and so does every proof that does not
-        start with ``[auto] automatically marked: Racist | reason: ``."""
+    def test_demotion_keeps_only_single_line_proofs_starting_with_the_prefix(self):
+        """Only single-line values beginning with the exact prefix survive."""
         kept = [
             '[auto] automatically marked: Racist | reason: "slur in chat"',
             "[auto] automatically marked: Racist | reason: unquoted chat",
@@ -717,9 +717,12 @@ class DemoteTests(unittest.TestCase):
         self.assertEqual(database["players"][0]["attributes"], ["cheater", "racist"])
         self.assertEqual(changes, [])
 
-    def test_cheater_never_listed_upstream_is_untouched(self):
-        """The original bug: a manually added cheater absent from BOTH the
-        snapshot and the current list must survive demotion."""
+    def test_cheater_outside_the_removed_id_set_is_untouched(self):
+        """A cheater whose ID was not supplied as a removal is left alone.
+
+        This policy-level test does not infer why the ID is absent from that
+        set; candidate membership is supplied by the caller.
+        """
         database, changes = self.demote([player("[U:1:999]", ["cheater"]), player("[U:1:998]", ["cheater", "racist"])])
         self.assertEqual(len(database["players"]), 2)
         self.assertEqual(changes, [])
@@ -830,7 +833,7 @@ class PolicyPropertyTests(unittest.TestCase):
                     self.assertEqual(entry, original)
                     continue
                 if steamid in listed and has:
-                    # Still listed upstream: never demote, even if also in removed_ids.
+                    # Still in the current index: never demote, even if also in removed_ids.
                     self.assertEqual(entry, original)
                 elif steamid in listed and was & {"suspicious", "racist"}:
                     # Promotion adds cheater, removes suspicious, and preserves other fields.
@@ -842,7 +845,7 @@ class PolicyPropertyTests(unittest.TestCase):
                     # Removed upstream without racist: remove the full entry.
                     self.assertIsNone(entry)
                 elif steamid in removed and has:
-                    # Remove cheater, retain other attributes, and keep only automatic racist proofs.
+                    # Remove cheater, retain other attributes, and keep only prefix-matching values.
                     self.assertEqual(entry["attributes"], order_attributes(was - {"cheater"}))
                     if "proof" in original:
                         kept = [line for line in original["proof"] if isinstance(line, str) and is_racist_proof(line)]
@@ -865,7 +868,7 @@ class EvidenceTests(unittest.TestCase):
         index = index_of(hackerpolice_entry("[U:1:100]", [1, "  ", None, "https://x", "https://x"]))
         database = {"players": [player("[U:1:100]", ["suspicious"])]}
         changes = promote(database, index)
-        self.assertEqual(changes[0].evidence, ("https://x",))  # Deduplicate links; ignore invalid proof values.
+        self.assertEqual(changes[0].evidence, ("https://x",))  # Deduplicate values; skip non-string and blank proofs.
         self.assertEqual(changes[0].evidence_omitted, 0)
 
     def test_a_change_retains_only_the_evidence_the_report_can_show(self):
@@ -1016,11 +1019,11 @@ class PolicyFuzzTests(unittest.TestCase):
                     continue
                 self.assertIn(steamid, after)  # Preserve unrelated entries.
                 got = after[steamid]
-                if demoted:  # Remove cheater; retain racist and only the automatic racist proofs.
+                if demoted:  # Remove cheater; retain racist and only prefix-matching proof values.
                     self.assertNotIn("cheater", got["attributes"])
                     self.assertIn("racist", got["attributes"])
                     for proof in got.get("proof", []):
-                        self.assertTrue(proof.startswith('[auto] automatically marked: Racist | reason: "'))
+                        self.assertTrue(is_racist_proof(proof))
                 elif (
                     steamid in current_ids
                     and "cheater" not in before["attributes"]
@@ -1121,10 +1124,10 @@ class OwnerAcceptanceTests(TempDirTestCase):
         self.assertIsNone(self.entry(after, "[U:1:300]"))
         self.assertEqual(after["players"], [])
 
-    def test_rule_4_cheater_and_racist_removed_upstream_keeps_only_the_auto_racist_proofs(self):
-        """The cheater tag goes, and so does every proof that is not a
-        ``[auto] automatically marked: Racist | reason: "..."`` line -- including
-        gibberish that never pointed at cheating in the first place."""
+    def test_rule_4_cheater_and_racist_removed_upstream_keeps_only_prefix_matches(self):
+        """The cheater tag goes, and only single-line values matching the
+        exact racist-prefix rule survive. Other values, including gibberish,
+        are removed without an assessment of what they might support."""
         self.write(
             self.database,
             [

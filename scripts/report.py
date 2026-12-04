@@ -2,25 +2,26 @@
 
 Produces the pull request body / job summary from a :class:`RunInfo`.
 
-The report is the bot's only human-facing output, so it is treated as
+The report is the bot's human-readable change summary, treated as
 untrusted-output as well as untrusted-input territory:
 
-* every value that comes from the database or from the upstream Vorobey
-  list (names, proofs, SteamIDs) is escaped for a Markdown table cell --
-  pipes and newlines cannot break the table, brackets cannot forge a link,
-  angle brackets cannot inject HTML, and ``@`` cannot trigger a mention;
-* credentials in URLs embedded anywhere in upstream proof text are redacted
-  before they reach the report; changed text is not shown as a misleading link;
-* every table is row-capped, and the whole body has a hard length guard,
-  because GitHub rejects pull request bodies over 65,536 characters. A report
-  that would exceed the budget drops more rows (announced with an "and N more"
-  note) instead of being cut off, so the closing sentence and the removed
-  SteamIDs always survive;
-* the closing sentence names the database that changed exactly once.
+* values from the database or upstream list (names, proofs, SteamIDs) are
+  escaped for Markdown table cells -- pipes and newlines cannot break a table,
+  brackets cannot forge a link, angle brackets cannot inject HTML, and ``@``
+  cannot trigger a mention;
+* credentials in URLs embedded in proof text are redacted before they reach
+  the report; changed text is not shown as a misleading link;
+* tables have row caps, and the whole body has a hard length guard below
+  GitHub's limit. The renderer first drops rows, with overflow notes; if even
+  its smallest tables exceed the byte budget, a final line-boundary cut adds a
+  truncation note and can omit later content;
+* when a database label is supplied, the closing sentence names it exactly
+  once.
 
-Order of the body: header bullets, promotions, demotions, the SteamIDs
-removed from the upstream list (``| SteamID | Profile Link | SteamHistory |``), and
-finally the closing sentence + proof note.
+Intended order of the body before any last-resort cut: header bullets,
+promotions, demotions, removed proof values, SteamIDs removed from the upstream
+list (``| SteamID | Profile Link | SteamHistory |``), then the closing sentence
+plus any proof-link note.
 """
 
 from __future__ import annotations
@@ -82,7 +83,8 @@ MAX_REPORT_BYTES = 60_000
 _TRUNCATION_NOTE = "\n\n… report truncated to fit the pull request body limit."
 # Cap row counts and cell lengths so large values cannot crowd out closing details.
 MAX_NAME_CHARS = 80
-#: Rows in the "proof removed" table, and characters shown of each proof line.
+#: Rows in "proof removed"; clipped values retain at most this many characters
+#: before an added ellipsis marks the cut.
 MAX_REMOVED_PROOF_ROWS = 100
 MAX_PROOF_CHARS = 200
 MAX_DATABASE_LABEL_CHARS = 80
@@ -150,7 +152,7 @@ _TABLE_CODE_ESCAPES = str.maketrans({"\\": "\\\\", "|": "\\|"})
 PROMOTION_HEADER = ("SteamID", "Last known name", "Before", "After", "Hackerpolice proof", "SteamHistory")
 DEMOTION_HEADER = ("SteamID", "Last known name", "Before", "After", "SteamHistory")
 REMOVED_HEADER = ("SteamID", "Profile Link", "SteamHistory")
-REMOVED_PROOF_HEADER = ("SteamID", "Proof line removed")
+REMOVED_PROOF_HEADER = ("SteamID", "Proof value removed")
 
 # Fallback display label; callers should pass the actual snapshot path.
 DEFAULT_SNAPSHOT_LABEL = "snapshot/playerlist.vorobey-hackerpolice.json"
@@ -178,11 +180,13 @@ def _neutralize(value: str) -> str:
 
 
 def _shorten(value: str, limit: int) -> str:
-    """Cut ``value`` to ``limit`` characters, marking the cut with an ellipsis.
+    """Keep at most ``limit`` leading characters and mark any cut with an ellipsis.
 
-    Truncation happens BEFORE escaping (a cut through an escape sequence would
-    otherwise leave a half-written entity), and only ever applies to values far
-    longer than the format allows.
+    Trailing whitespace at the cut is stripped before the ellipsis is added.
+    The ellipsis is extra, so a shortened result can be one character longer
+    than ``limit``. Truncation happens BEFORE escaping (a cut through an escape
+    sequence would otherwise leave a half-written entity), and only applies to
+    values longer than the display limit.
     """
     return value if len(value) <= limit else value[:limit].rstrip() + "…"
 
@@ -460,8 +464,8 @@ def _evidence_link_status(link: str) -> tuple[str, bool]:
 # Per-run memo for ``_evidence_link_status``.
 #
 # Why it is worth a module global: a report is re-rendered once per shrink
-# rung while it shrinks to fit, and each render redacts every proof link
-# shown plus every proof link counted for the closing note. Redaction is the
+# rung while it shrinks to fit, and each render processes every proof value
+# shown plus every value checked for a clickable-link note. Redaction is the
 # most expensive work in the renderer (it parses and re-encodes URLs, decodes
 # entities and walks nested layers), and it is a pure function of the link
 # text -- so the same links were being redacted over and over. The cache is
@@ -484,16 +488,15 @@ def _evidence_link_status_cached(link: str) -> tuple[str, bool]:
 
 
 def _evidence_cell(links: Sequence[str], omitted: int = 0) -> str:
-    """Proof column: real links where possible, escaped text otherwise.
+    """Show proof values as safe links or escaped text in the evidence column.
 
-    Each link is labeled "proof" (or "proof 1", "proof 2" when there are
-    several) so it is obvious what clicking it opens; several are listed side
-    by side rather than separated by an HTML ``<br>``, because the report never
-    emits raw HTML -- a cell then renders the same in a pull request, in a job
-    summary and in any plain Markdown preview, where a tag would show as text.
-    Untrusted values that are redacted, malformed or merely prose are kept out
-    of Markdown's automatic-link parser too: a code span is literal, not a
-    second chance for GitHub to turn a non-clickable URL into a clickable one.
+    Clickable URLs are labeled "proof" for a single shown value or "proof N"
+    when several values are shown. Values are comma-separated rather than
+    separated by an HTML ``<br>``, because the report never emits raw HTML --
+    a cell then renders the same in a pull request, a job summary and a plain
+    Markdown preview. Redacted, malformed or URL-like non-clickable values use
+    code spans where needed to prevent Markdown auto-linking; other text is
+    escaped as a table cell.
     """
     if not links:
         return "-"
@@ -523,8 +526,8 @@ def _evidence_cell(links: Sequence[str], omitted: int = 0) -> str:
     cell = ", ".join(rendered)
     hidden = max(0, len(links) - len(shown)) + max(0, omitted)
     if hidden:
-        # Keep the overflow note plain; it counts evidence links not shown.
-        cell += f", and {_count(hidden)} more evidence {plural(hidden, 'entry', 'entries')}"
+        # Keep the overflow note plain; it counts proof values not shown.
+        cell += f", and {_count(hidden)} more proof {plural(hidden, 'value', 'values')}"
     return cell
 
 
@@ -634,13 +637,17 @@ def _steam_history_cell(steamid: str) -> str:
 
 
 def render_removed_table(steamids: Sequence[str], limit: int = MAX_REMOVED_TABLE_ROWS) -> list[str]:
-    """Render the "removed from the Vorobey list" table as Markdown lines.
+    """Render the capped "removed from the Vorobey list" table as Markdown.
 
     Vorobey's list records no player names, so the table is
-    ``| SteamID | Profile Link | SteamHistory |``: the SteamID in canonical
-    ``[U:1:x]`` form, the Steam Community profile *permalink* and the
-    SteamHistory page (both SteamID64 URLs, so they keep working even when the
-    player renames themselves).
+    ``| SteamID | Profile Link | SteamHistory |``: the supplied ID (normally
+    canonical ``[U:1:x]`` from the index), the Steam Community profile
+    *permalink* and the SteamHistory page (both SteamID64 URLs, so they keep
+    working even when the player renames themselves). The default limit is 300
+    rows; callers may pass a smaller limit when shrinking the body, and an
+    overflow note counts
+    the rows omitted by that table cap. A final report-level cut is separate
+    and can omit later content, marked by a truncation note.
     """
     if not steamids:
         return []
@@ -686,7 +693,7 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     named exactly once, up front::
 
         In the Garou3299 database: attribute is changed for this SteamID: ...;
-        non-racist proof is removed for this SteamID: ...; entry is removed
+        proof value is removed for this SteamID: ...; entry is removed
         for this SteamID: ...; nothing else is modified.
 
     The label rather than the file name, because the table headlines use it too
@@ -701,15 +708,15 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     # Use the same numeric SteamID order as the tables above.
     # Fixed clause order: attributes, then proof removal, then entry removal.
     # A demoted entry that survives is named twice on purpose -- once because
-    # its attributes changed and once because proof went with them. Those are
-    # two different losses, and the proof clause is the only place the second
-    # one is stated.
+    # its attributes changed and once because one or more proof values were
+    # removed. Those are two different changes; within this closing sentence,
+    # the proof clause states the second.
     changed_steamids = _sorted_steamids(
         [change.steamid for change in changes if (change.kind == "promote") or change.after]
     )
-    # Demoting cheater+racist deletes every proof line that is not an automatic
-    # racist record. Those lines are hand-written, so saying only that an
-    # attribute changed would understate what the merge throws away.
+    # Demoting cheater+racist removes values that fail the single-line prefix
+    # rule. Their authorship and meaning are unknown; saying only that an
+    # attribute changed would understate what the merge removes.
     proof_steamids = _sorted_steamids([change.steamid for change in changes if change.removed_proofs])
     proof_count = sum(len(change.removed_proofs) for change in changes)
     removed_steamids = _sorted_steamids(
@@ -730,12 +737,11 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
         head = plural(len(changed_steamids), "attribute is changed", "attributes are changed")
         parts.append(clause(head, these(changed_steamids), changed_steamids))
     if proof_steamids:
-        # "non-racist" because the automatic racist marks are exactly what
-        # survives. The noun agrees with the number of LINES and the label with
-        # the number of SteamIDs, which can legitimately differ (three lines
-        # off one player reads "proofs are removed for this SteamID"). The
-        # count is not repeated here; the table above names every deleted line.
-        head = f"non-racist {plural(proof_count, 'proof is', 'proofs are')} removed"
+        # The noun agrees with the number of proof values; the label agrees
+        # with the number of SteamIDs. Those counts can differ (three values
+        # removed from one player still reads "this SteamID"). The table above
+        # lists values up to its row cap and reports any overflow.
+        head = f"proof {plural(proof_count, 'value is', 'values are')} removed"
         parts.append(clause(head, these(proof_steamids), proof_steamids))
     if removed_steamids:
         head = plural(len(removed_steamids), "entry is removed", "entries are removed")
@@ -762,9 +768,9 @@ class RunInfo:
     source_skipped: int  # Rows without usable SteamIDs.
     dry_run: bool
     changes: tuple[Change, ...] = ()
-    # Bounded previews of the unreadable rows, so a reader can compare a
-    # mistyped SteamID against the removed list instead of taking a count
-    # on trust.
+    # Bounded previews of the unreadable upstream values. They let a reader
+    # inspect what could not be normalized, but do not identify which prior
+    # SteamID a malformed row might have represented.
     source_skipped_examples: tuple[str, ...] = ()
     # Snapshot provenance and reasons a requested demotion was skipped.
     previous_source_total: int | None = None  # Raw entries in the previous snapshot.
@@ -774,7 +780,8 @@ class RunInfo:
     previous_source_ids: int = 0
     added_to_source: int = 0  # Distinct usable IDs added upstream.
     removed_from_source: int = 0  # Distinct usable IDs removed upstream.
-    # IDs missing upstream since the previous snapshot, even when demotion is skipped.
+    # IDs in the previous snapshot but absent from the current usable-ID index,
+    # even when demotion is skipped.
     removed_upstream: tuple[str, ...] = ()
     demotion_note: str | None = None
     # Explain why the snapshot was not refreshed.
@@ -1020,12 +1027,14 @@ def _demotion_lines(demotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE_R
 def _removed_proof_lines(
     demotions: Sequence[Change], limit: int = MAX_REMOVED_PROOF_ROWS, *, database: str
 ) -> list[str]:
-    """Render the "proof removed" table: one row per deleted proof line.
+    """Render one row per shown value in the "proof removed" table.
 
-    Demoting cheater+racist keeps only the automatic racist records and drops
-    everything else. The bot never writes a proof line, so every row here was
-    typed by a person -- naming the SteamID alone would still leave a reviewer
-    unable to tell which sentence they are about to lose.
+    The row limit may be lower than the default 100 when shrinking the body;
+    an overflow note counts values omitted by the table cap. Demoting
+    cheater+racist retains only single-line values matching the exact prefix
+    rule. Removed values may be links, notes or other records; their authorship
+    and meaning are not inferred. Naming the SteamID alone would still leave a
+    reviewer unable to inspect what the sync removes.
     """
     pairs = [(change.steamid, line) for change in demotions for line in change.removed_proofs]
     if not pairs:
@@ -1034,14 +1043,15 @@ def _removed_proof_lines(
     entries = len({steamid for steamid, _ in pairs})
     rows = [_row((_steamid_cell(steamid), _cell(_shorten(line, MAX_PROOF_CHARS)))) for steamid, line in pairs[:limit]]
     headline = (
-        f"**{_count(count)} proof {plural(count, 'line', 'lines')} removed from "
+        f"**{_count(count)} proof {plural(count, 'value', 'values')} removed from "
         f"{_count(entries)} demoted {plural(entries, 'entry', 'entries')} in the {_text(database)} database.** "
-        f"Only lines recording an automatic racist mark are kept; these were not, so they are deleted:"
+        "Only single-line values matching the exact racist-prefix rule are kept; "
+        "the table below lists values removed by that rule:"
     )
     return [
         headline,
         "",
-        *_table(REMOVED_PROOF_HEADER, rows, _overflow_note(count, limit, "proof line", "proof lines")),
+        *_table(REMOVED_PROOF_HEADER, rows, _overflow_note(count, limit, "proof value", "proof values")),
         "",
     ]
 
@@ -1064,13 +1074,13 @@ def _truncate_to_bytes(text: str, limit: int) -> str:
 
 
 def _fit_body(text: str) -> str:
-    """Hard-limit the body so publishing the pull request can never fail.
+    """Keep the report body within its configured UTF-8 byte budget.
 
-    The tables are already capped; this is the last-resort guard for a run
-    with pathological input (very long names/proofs). The budget is measured
-    in BYTES because that is what GitHub enforces -- measuring characters
-    would let a body of non-Latin names overflow the limit. It cuts on a line
-    boundary and says so, instead of silently losing the tail.
+    The tables are already capped; this is a last-resort guard for any body
+    that exceeds the configured byte budget. Measuring bytes prevents
+    non-Latin text from being undercounted. The body is cut on a line boundary
+    when possible and the truncation note marks that later content may be
+    absent.
     """
     if _utf8_len(text) <= MAX_REPORT_BYTES:
         return text
@@ -1105,9 +1115,8 @@ def _render_body(
 ) -> str:
     """Render the body with at most ``change_limit``/``removed_limit`` rows per table.
 
-    ``render_report`` passes the prepared (sorted) sequences and the closing
-    sentence in, because it renders the body repeatedly; the defaults keep the
-    function usable on its own.
+    ``render_report`` passes prepared sequences and the closing sentence while
+    shrinking the body; the defaults keep this helper usable on its own.
     """
     lines = _header_lines(info)
     if promotions is None or demotions is None:
@@ -1209,9 +1218,10 @@ _SHRINK_STEPS: tuple[tuple[int, int], ...] = (
 def render_report(info: RunInfo) -> str:
     """Render the PR body / job summary as Markdown.
 
-    Tables are capped, and a report that would still exceed the byte budget is
-    re-rendered with fewer rows rather than truncated, so it always ends with
-    its closing sentence.
+    Tables are capped and, if necessary, re-rendered with fewer rows. If the
+    smallest row limits still exceed the byte budget, a final line-boundary cut
+    adds a truncation note and can omit later content, including the closing
+    sentence or part of the removed-ID table.
     """
     promotions, demotions = _prepare_changes(info)
     closing_sentence = render_closing(info.changes, database=info.database_label)

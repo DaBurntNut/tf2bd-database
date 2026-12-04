@@ -1674,12 +1674,11 @@ class CliTests(TempDirTestCase):
         self.assertIn("No changes", stdout)
 
     def test_demote_only_ids_removed_from_snapshot(self):
-        """End-to-end regression test for the reported bug.
+        """Only snapshot-confirmed IDs absent from the current index are candidates.
 
-        [U:1:300] cheater+racist and [U:1:400] cheater-only were in the
-        snapshot but are gone from the current list -> demote them.
-        [U:1:500] is a manually added cheater in NEITHER list -> untouched,
-        even though it is 'not present in the Vorobey database'.
+        [U:1:300] and [U:1:400] were in the snapshot but are absent from the
+        current usable-ID index. [U:1:500] is outside both sets and stays; the
+        test does not infer how that local entry was created.
         """
         self.database.write_text(
             dumps(
@@ -1727,11 +1726,12 @@ class CliTests(TempDirTestCase):
         # rows for [U:1:100] are one SteamID, so nothing changed at all.
         self.assertIn("(2 → 2 SteamIDs; no net change)", stdout)
 
-    def test_report_lists_every_removed_steamid_with_its_permalink(self):
-        """Every ID gone from the list since the snapshot appears in the
-        ``| SteamID | Profile Link | SteamHistory |`` table -- including ones that were not
-        demoted because they were never cheaters here, and ones that were
-        never in this database at all."""
+    def test_report_lists_each_removed_id_when_the_set_fits_in_the_table(self):
+        """A small removed-ID set is listed, whether or not an ID was local.
+
+        Larger sets are capped with an overflow count; this case stays below
+        that cap and includes IDs not demoted and IDs absent from the database.
+        """
         self.database.write_text(
             dumps(
                 {
@@ -1781,7 +1781,7 @@ class CliTests(TempDirTestCase):
         snapshot_fixture = self.write_snapshot_fixture(*[hackerpolice_entry(f"[U:1:{n}]") for n in range(400, 461)])
         code, stdout, _ = self.run_cli("--source", str(self.source), "--demote")
         self.assertEqual(code, 0)
-        self.assertIn("looks like a fault in that list", stdout)
+        self.assertIn("candidate removals exceed the mass-demotion safety thresholds", stdout)
         self.assertIn("**61 SteamIDs removed from the Vorobey hackerpolice list", stdout)
         self.assertIn("**not refreshed**", stdout)
         # Demotion was skipped, so the snapshot baseline did not advance.
@@ -1790,12 +1790,12 @@ class CliTests(TempDirTestCase):
             {f"[U:1:{n}]" for n in range(400, 461)},
         )
 
-    def test_a_malformed_upstream_row_does_not_stop_a_real_removal(self):
-        """Rule 3, end to end: gone from the list means the entry goes.
+    def test_a_malformed_upstream_row_does_not_veto_a_candidate_removal(self):
+        """A snapshot-confirmed ID absent from the usable index is a candidate.
 
-        A malformed row elsewhere in the list used to veto the whole day's
-        demotions. The run now reports the unreadable value and applies the
-        removal, and the snapshot stays a 1-to-1 copy (rule 5).
+        A malformed row elsewhere is reported, but does not veto this
+        candidate under the test's below-threshold setup. The snapshot is
+        refreshed with the current upstream bytes after the candidate applies.
         """
         self.database.write_text(
             dumps({"$schema": "x", "file_info": {}, "players": [player("[U:1:400]", ["cheater"])]}),
@@ -1820,9 +1820,16 @@ class CliTests(TempDirTestCase):
         self.assertIn("1 unusable", stdout)
         self.assertIn("Unusable ID in Vorobey hackerpolice: `not-a-steamid`", stdout)
         self.assertNotIn("Demotion: **skipped", stdout)
-        self.assertNotEqual(self.database.read_bytes(), database_before, "the withdrawn entry must go")
+        self.assertNotEqual(self.database.read_bytes(), database_before, "the candidate demotion must be applied")
         self.assertNotIn("[U:1:400]", self.database.read_text(encoding="utf-8"))
-        self.assertNotEqual(snapshot_fixture.read_bytes(), snapshot_before, "rule 5: the snapshot follows upstream")
+        self.assertNotEqual(
+            snapshot_fixture.read_bytes(), snapshot_before, "the baseline must advance after applying the candidate"
+        )
+        self.assertEqual(
+            snapshot_fixture.read_bytes(),
+            self.source.read_bytes(),
+            "the refreshed snapshot must be an exact copy of the source bytes",
+        )
 
     def test_snapshot_is_frozen_when_demotion_is_disabled(self):
         """A run without --demote must not advance the baseline past removals
@@ -1881,7 +1888,7 @@ class CliTests(TempDirTestCase):
         self.assertEqual(code, 0)
         players = json.loads(self.database.read_text(encoding="utf-8"))["players"]
         self.assertEqual(players[0]["attributes"], ["cheater"])
-        self.assertIn("looks like a fault in that list", stdout)
+        self.assertIn("candidate removals exceed the mass-demotion safety thresholds", stdout)
         # Do not advance the snapshot past unapplied removals; they would no
         # longer be available as demotion candidates.
         self.assertEqual(snapshot_fixture.read_bytes(), snapshot_before)
@@ -1894,7 +1901,7 @@ class CliTests(TempDirTestCase):
         self.write_snapshot_fixture(*[hackerpolice_entry(f"[U:1:{n}]") for n in range(400, 461)])
         code, stdout, _ = self.run_cli("--source", str(self.source), "--demote", "--allow-mass-demotion")
         self.assertEqual(code, 0)
-        self.assertNotIn("looks like a fault in that list", stdout)
+        self.assertNotIn("candidate removals exceed the mass-demotion safety thresholds", stdout)
         self.assertEqual(json.loads(self.database.read_text(encoding="utf-8"))["players"], [])
 
     def test_empty_upstream_list_is_an_error_and_writes_nothing(self):
@@ -2661,7 +2668,7 @@ class LifecycleTests(TempDirTestCase):
                 player("[U:1:100]", ["suspicious"]),
                 player("[U:1:200]", ["cheater", "racist"], proof=["Silent Aim & ESP", auto]),
                 player("[U:1:300]", ["cheater"]),
-                player("[U:1:999]", ["cheater"]),  # This manually added cheater has never appeared upstream.
+                player("[U:1:999]", ["cheater"]),  # This ID is outside the previous snapshot baseline.
             ],
         )
         self.write(

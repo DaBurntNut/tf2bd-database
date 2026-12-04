@@ -660,7 +660,7 @@ class ReportTests(unittest.TestCase):
 
     def test_a_single_omitted_evidence_link_reads_as_one_entry(self):
         links = tuple(f"https://discord.com/channels/1/2/{n}" for n in range(MAX_EVIDENCE_LINKS))
-        for omitted, expected in ((1, "and 1 more evidence entry"), (2, "and 2 more evidence entries")):
+        for omitted, expected in ((1, "and 1 more proof value"), (2, "and 2 more proof values")):
             with self.subTest(omitted=omitted):
                 change = Change("[U:1:5]", "n", ("suspicious",), ("cheater",), links, evidence_omitted=omitted)
                 self.assertIn(expected, render_report(self.info([change])))
@@ -815,14 +815,12 @@ class ReportTests(unittest.TestCase):
         self.assertIn("[proof 1](https://x/1), [proof 2](https://x/2)", report)
         self.assertIn("**2 entries promoted to `cheater` in the Garou3299 database:**", report)
 
-    def test_database_proofs_are_never_published_in_the_report(self):
-        """The report is public; the proofs in the database are not printable.
+    def test_a_retained_database_proof_is_not_echoed_in_the_report(self):
+        """A retained local proof is not copied into the change summary.
 
-        A ``racist`` entry's proof is the chat line TF2BD auto-marked it with --
-        ``[auto] automatically marked: Racist | reason: "..."`` -- i.e. actual
-        slur text. The report shows SteamIDs, names, attributes and the UPSTREAM
-        evidence links only, so it must never echo a database proof: that is
-        what keeps the pull request body publishable.
+        Removed proof values are shown in their own table, but a
+        prefix-matching value that survives demotion must not leak into other
+        report sections. This test does not infer who authored the value.
         """
         marker = "SLUR-MARKER-DO-NOT-PUBLISH"
         line = f'[auto] automatically marked: Racist | reason: "{marker}"'
@@ -1256,7 +1254,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("… and 3 more entries not shown here", report)
 
     def test_a_huge_report_shrinks_its_tables_instead_of_losing_its_tail(self):
-        """Pathological input must not cut off the closing sentence or the removed list."""
+        """This input fits after row reduction, preserving its 100-ID table and closing sentence."""
         changes = [Change(f"[U:1:{1000 + n}]", "x" * 900, ("suspicious",), ("cheater",)) for n in range(200)]
         report = render_report(self.info(changes, removed_upstream=tuple(f"[U:1:{5000 + n}]" for n in range(100))))
         self.assertShrankWithoutLosingItsTail(report)
@@ -1338,7 +1336,7 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("report truncated", report)
         self.assertIn("; nothing else is modified.", report)
         self.assertIn("| SteamID | Profile Link | SteamHistory |", report)
-        self.assertIn("more proof lines not shown here", report)
+        self.assertIn("more proof values not shown here", report)
 
     def test_a_normal_report_still_shows_the_full_hundred_proof_rows(self):
         """Shrinking is for oversized bodies; an ordinary one is unaffected."""
@@ -1375,12 +1373,12 @@ class ReportTests(unittest.TestCase):
         report.encode("utf-8")  # Confirm that UTF-8 encoding succeeds.
 
     def test_a_body_that_would_be_too_long_shrinks_its_tables_instead(self):
-        """150 rows of maximal cells overflow the budget: drop rows, never cut.
+        """This maximal-row fixture fits after row reduction, before the final cut.
 
         Row caps alone are not enough when every cell is at its own limit
-        (10 proof links of 500 characters each), so the report is re-rendered
-        with smaller tables. What must survive is the closing sentence, the
-        removed-SteamID list, and an honest "and N more" note.
+        (10 proof links of 500 characters each), so this report is re-rendered
+        with smaller tables. In this case the closing sentence, removed-ID
+        table, and an honest "and N more" note all survive.
         """
         link = "https://example.invalid/" + "x" * 476
         changes = tuple(
@@ -1395,11 +1393,11 @@ class ReportTests(unittest.TestCase):
         self.assertIn("removed from the Vorobey hackerpolice list", report)
 
     def test_the_last_resort_cut_still_works_when_the_budget_is_tiny(self):
-        """Every cell is bounded, so the nine shrink steps always fit in practice.
+        """The row-shrink ladder normally fits these bounded cells.
 
-        This forces the budget below a single row to prove the tenth step -- a
-        hard cut on a line boundary -- is still in working order for the day a
-        future change adds a cell without a bound.
+        This forces the budget below a single row to exercise the final step: a
+        hard cut on a line boundary that adds a truncation note if a future
+        change lets the smallest report exceed the configured limit.
         """
         changes = tuple(
             Change(f"[U:1:{number}]", "name", ("suspicious",), ("cheater",), ("https://example.invalid/p",))
@@ -1546,7 +1544,7 @@ class ReportTests(unittest.TestCase):
         row = next(line for line in report.splitlines() if line.startswith("| `[U:1:1000]`"))
 
         self.assertEqual(row.count("https://discord.com/channels/1/2/"), MAX_EVIDENCE_LINKS)
-        self.assertIn("and 3 more evidence entries", row)
+        self.assertIn("and 3 more proof values", row)
 
     def test_a_report_that_already_fits_is_never_shrunk(self):
         """The reduced caps only kick in when the body really is too big."""
@@ -1581,10 +1579,12 @@ class ReportTests(unittest.TestCase):
 class RemovedFromVorobeyTableTests(unittest.TestCase):
     """A capped report table makes removed IDs reviewable without bloating the PR.
 
-    The Vorobey list stores no player names, so the table is exactly
-    ``| SteamID | Profile Link | SteamHistory |`` and every displayed link is a
-    SteamID64 permalink, never a vanity URL or a last-seen name. The overflow
-    note accounts for any IDs beyond the row cap.
+    The table starts at 300 rows and may be reduced to fit the body budget.
+    The Vorobey list stores no player names, so each row is
+    ``| SteamID | Profile Link | SteamHistory |`` and displayed links are
+    SteamID64 permalinks, never vanity URLs or last-seen names. An overflow
+    note counts rows omitted by the cap; a final report-level cut can omit
+    later content and is marked separately.
     """
 
     def info(self, **kwargs):
@@ -1614,8 +1614,8 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
         """The no-change branch stops as soon as the removed-ID table is added.
         Delete that stop and the report falls through to the closing summary,
         so it announces that the database is unchanged twice: once above the
-        table and once below it. The table still renders either way, so rule 6
-        stays satisfied and nothing noticed the repetition.
+        table and once below it. The table still renders either way, so a
+        table-presence check alone would pass and miss the repeated verdict.
         """
         report = render_report(self.info(removed_upstream=("[U:1:20]", "[U:1:3]"), snapshot_changed=True))
         self.assertIn("**No database changes** (snapshot refresh only).", report)
@@ -1736,14 +1736,12 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
         self.assertIn("… and 1 more SteamID not shown here", report)
 
     def test_an_over_budget_report_shortens_the_removed_list_before_the_change_table(self):
-        """A busy run must not hide this database's own changes to name more upstream IDs.
+        """This fixture first reduces removed-ID rows while retaining all changes.
 
-        With a full change table AND more removed IDs than fit, something has to
-        give. The change table is the record of what happened HERE -- which
-        entries lost ``cheater``, which were deleted outright -- so it is kept
-        whole and the cheaper list of bare SteamIDs is shortened instead. The
-        earlier ladder shrank the change table first, which answered "400 IDs
-        disappeared upstream" in full while hiding the entries deleted for it.
+        The shrink ladder lowers the removed-ID table to 100 rows before it
+        reduces the change tables, so this input can retain its full change
+        table by omitting some of the cheaper bare-ID rows. Later ladder rungs
+        can reduce the change table and then the removed-ID table further.
         """
         changes = tuple(
             Change(f"[U:1:{500000 + n}]", f"player{n}", ("cheater",), (), kind="demote")
@@ -1814,8 +1812,8 @@ class ClosingSentenceShapeTests(unittest.TestCase):
 
     Attributes first, then proof removal, then entry removal. A surviving
     demotion is named in both of the first two clauses on purpose: its
-    attributes changed AND hand-written proof went with them, and the proof
-    clause is the only place that second loss is stated.
+    attributes changed and one or more proof values were removed. The proof
+    clause is the only place that second change is stated.
     """
 
     def test_the_three_clauses_come_in_a_fixed_order(self):
@@ -1826,7 +1824,7 @@ class ClosingSentenceShapeTests(unittest.TestCase):
         self.assertEqual(
             render_closing(changes, database="Garou3299"),
             "In the Garou3299 database: attribute is changed for this SteamID: [U:1:100]; "
-            "non-racist proof is removed for this SteamID: [U:1:100]; "
+            "proof value is removed for this SteamID: [U:1:100]; "
             "entry is removed for this SteamID: [U:1:200]; nothing else is modified.",
         )
 
@@ -1835,7 +1833,7 @@ class ClosingSentenceShapeTests(unittest.TestCase):
         self.assertNotIn("proof", render_closing([change], database="Garou3299"))
 
     def test_a_deleted_entry_is_never_also_listed_as_losing_proof(self):
-        """Rule 3 takes the whole entry, so its proof is not reported twice."""
+        """Removing a cheater-only entry already removes its proof values."""
         change = Change("[U:1:500]", "a", ("cheater",), (), kind="demote")
         sentence = render_closing([change], database="Garou3299")
         self.assertNotIn("proof", sentence)
@@ -1851,13 +1849,13 @@ class ClosingSentenceShapeTests(unittest.TestCase):
 
 
 class RemovedProofTableTests(unittest.TestCase):
-    """The table naming each proof line a demotion deletes.
+    """The table naming each proof value a demotion removes.
 
-    Naming only the SteamID left a reviewer unable to tell which of their own
-    sentences they were about to lose, so the report lists the lines.
+    Naming only the SteamID would not show what the sync removes, so the report
+    lists the values themselves, subject to its row and byte limits.
     """
 
-    AUTO = "[auto] automatically marked: Racist | reason: slur"
+    PREFIX_MATCHING_VALUE = "[auto] automatically marked: Racist | reason: slur"
 
     def info(self, changes):
         return RunInfo(
@@ -1872,41 +1870,41 @@ class RemovedProofTableTests(unittest.TestCase):
     def demotion(self, steamid="[U:1:300]", removed=("mine",)):
         return Change(steamid, "n", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=tuple(removed))
 
-    def test_each_deleted_line_is_named_with_its_steamid(self):
+    def test_each_deleted_value_is_named_with_its_steamid(self):
         report = render_report(self.info([self.demotion(removed=("ESP & a ban", "https://youtu.be/x"))]))
+        self.assertIn("Only single-line values matching the exact racist-prefix rule are kept", report)
         self.assertIn("| `[U:1:300]` | ESP &amp; a ban |", report)
         self.assertIn("https://youtu.be/x", report)
 
-    def test_the_headline_counts_lines_and_entries(self):
+    def test_the_headline_counts_values_and_entries(self):
         changes = [self.demotion("[U:1:300]", ("a", "b")), self.demotion("[U:1:400]", ("c",))]
-        self.assertIn("**3 proof lines removed from 2 demoted entries", render_report(self.info(changes)))
+        self.assertIn("**3 proof values removed from 2 demoted entries", render_report(self.info(changes)))
 
-    def test_a_single_line_from_a_single_entry_reads_as_singular(self):
-        self.assertIn("**1 proof line removed from 1 demoted entry", render_report(self.info([self.demotion()])))
+    def test_a_single_value_from_a_single_entry_reads_as_singular(self):
+        self.assertIn("**1 proof value removed from 1 demoted entry", render_report(self.info([self.demotion()])))
 
-    def test_a_kept_automatic_racist_line_is_never_listed_as_removed(self):
-        """The surviving line is the one justifying the racist tag. Printing it
-        here would both be wrong and republish the slur it quotes."""
+    def test_a_kept_prefix_matching_value_is_not_listed_as_removed(self):
+        """A retained value is not part of the removed-values table."""
         report = render_report(self.info([self.demotion(removed=("mine",))]))
-        self.assertNotIn(self.AUTO, report)
+        self.assertNotIn(self.PREFIX_MATCHING_VALUE, report)
 
     def test_the_table_is_absent_when_no_proof_was_deleted(self):
         report = render_report(self.info([self.demotion(removed=())]))
-        self.assertNotIn("Proof line removed", report)
+        self.assertNotIn("Proof value removed", report)
 
-    def test_a_very_long_proof_line_is_clipped(self):
+    def test_a_very_long_proof_value_is_clipped(self):
         report = render_report(self.info([self.demotion(removed=("z" * (MAX_PROOF_CHARS + 50),))]))
         self.assertIn("z" * MAX_PROOF_CHARS + "…", report)
         self.assertNotIn("z" * (MAX_PROOF_CHARS + 1), report)
 
-    def test_too_many_deleted_lines_are_capped_with_a_note(self):
+    def test_too_many_deleted_values_are_capped_with_a_note(self):
         lines = tuple(f"line {n}" for n in range(MAX_REMOVED_PROOF_ROWS + 5))
         report = render_report(self.info([self.demotion(removed=lines)]))
         self.assertIn(f"line {MAX_REMOVED_PROOF_ROWS - 1}", report)
         self.assertNotIn(f"line {MAX_REMOVED_PROOF_ROWS}", report)
         self.assertIn("5 more", report)
 
-    def test_a_proof_line_cannot_smuggle_markdown_into_the_pull_request(self):
+    def test_a_proof_value_cannot_smuggle_markdown_into_the_pull_request(self):
         report = render_report(self.info([self.demotion(removed=("[click](https://evil.example) @someone|x",))]))
         self.assertNotIn("[click](https://evil.example)", report)
         self.assertNotIn("@someone", report)
@@ -1955,28 +1953,27 @@ class ClosingMessageTests(unittest.TestCase):
         )
 
     def test_closing_sentence_admits_the_proof_it_deleted(self):
-        """Demoting cheater+racist also deletes every hand-written proof line.
-        Claiming "nothing else is modified" while quietly dropping a person's
-        evidence is the one sentence a reviewer trusts most."""
+        """Demoting cheater+racist also removes proof values. Their authorship
+        is not established by the filter, so the closing wording stays neutral
+        while still identifying the additional change."""
         change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a", "b"))
         self.assertEqual(
             render_closing([change], database="Garou3299"),
             "In the Garou3299 database: attribute is changed for this SteamID: [U:1:300]; "
-            "non-racist proofs are removed for this SteamID: [U:1:300]; "
+            "proof values are removed for this SteamID: [U:1:300]; "
             "nothing else is modified.",
         )
 
-    def test_one_deleted_proof_line_reads_as_singular(self):
-        """The noun follows the number of LINES, the label the number of
-        SteamIDs, and the two can legitimately disagree."""
+    def test_one_deleted_proof_value_reads_as_singular(self):
+        """The noun follows the value count; the label follows the SteamID count."""
         change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a",))
-        self.assertIn("Non-racist proof is removed for this SteamID: [U:1:300]", render_closing([change]))
+        self.assertIn("Proof value is removed for this SteamID: [U:1:300]", render_closing([change]))
 
-    def test_several_lines_off_one_player_stay_singular_on_the_steamid(self):
+    def test_several_values_off_one_player_stay_singular_on_the_steamid(self):
         change = Change(
             "[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a", "b", "c")
         )
-        self.assertIn("Non-racist proofs are removed for this SteamID: [U:1:300]", render_closing([change]))
+        self.assertIn("Proof values are removed for this SteamID: [U:1:300]", render_closing([change]))
 
     def test_closing_sentence_is_silent_when_no_proof_was_deleted(self):
         change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote")
@@ -1988,7 +1985,7 @@ class ClosingMessageTests(unittest.TestCase):
             Change("[U:1:400]", "c", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=tuple("bcdef")),
         ]
         self.assertIn(
-            "non-racist proofs are removed for these SteamIDs: [U:1:300], [U:1:400]",
+            "proof values are removed for these SteamIDs: [U:1:300], [U:1:400]",
             render_closing(changes, database="Garou3299"),
         )
 
@@ -2760,11 +2757,11 @@ class RenderMemoTests(unittest.TestCase):
 
 
 class UnreadableRowTests(unittest.TestCase):
-    """Unusable rows upstream are named in the pull request, not just counted.
+    """Unusable upstream values are previewed in the report, not just counted.
 
-    It used to say how many there were and never what they said, so the one
-    question a reader has -- "was that player withdrawn, or is this my own
-    [U:1:1001] with a typo in it?" -- could not be answered from the PR.
+    The preview lets a reader inspect what could not be normalized. It does
+    not establish which SteamID the source intended to name or whether that
+    ID was meant to be removed.
     """
 
     def info(self, **kwargs):

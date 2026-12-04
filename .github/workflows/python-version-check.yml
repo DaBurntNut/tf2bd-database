@@ -14,8 +14,8 @@
 #
 #   1. the full suite runs on the proposed version, and
 #   2. the real sync runs on BOTH versions, from ONE download of the day's
-#      upstream list, and the database, snapshot and report it writes are
-#      compared byte for byte.
+#      upstream list. Database and snapshot bytes are compared exactly; the
+#      reports are compared after masking only their run-timestamp line.
 #
 # (2) is the one that matters. The suite reads local fixtures; the bot
 # downloads two megabytes of somebody else's file and rewrites a published
@@ -226,7 +226,7 @@ jobs:
             --report report.md \
             --demote
 
-      - name: Compare both runs byte for byte
+      - name: Compare the two sync outputs
         id: compare
         if: steps.check.outputs.upgrade == 'true'
         # The decisive evidence, and the reason this is a pull request rather
@@ -249,7 +249,7 @@ jobs:
           cmp "$RUNNER_TEMP/current/snapshot.json" "$RUNNER_TEMP/proposed/snapshot.json"
           python3 scripts/python_version_check.py \
             --compare "$RUNNER_TEMP/current/report.md" "$RUNNER_TEMP/proposed/report.md"
-          echo "Database, snapshot and report are identical on both versions."
+          echo "Database and snapshot bytes match; reports match after masking only their run-timestamp line."
 
       - name: Describe the proposal
         if: steps.check.outputs.upgrade == 'true'
@@ -271,11 +271,11 @@ jobs:
             fi
             if [ "$COMPARE" = "success" ]; then
               echo "- The sync ran on both \`$CURRENT\` and \`$TARGET\` from one download of the"
-              echo "  same upstream list. The database, the snapshot and the report are"
-              echo "  byte-for-byte identical on the two versions."
+              echo "  same upstream list. Database and snapshot bytes are identical; the reports"
+              echo "  match after masking only their run-timestamp line."
             else
-              echo "- **The two versions did NOT produce identical output.** This is the check"
-              echo "  that matters; do not merge without reading it: $RUN_URL"
+              echo "- **The two versions did NOT pass the database/snapshot/report comparison.**"
+              echo "  The report comparison ignores only its run-timestamp line. Read the run: $RUN_URL"
             fi
             echo
             echo "Nothing here merges itself. A red check means the upgrade needs a human."
@@ -298,9 +298,8 @@ jobs:
             Upgrade Python ${{ steps.pinned.outputs.current }} -> ${{ steps.check.outputs.target }}
 
             Every tool pinned in pyproject.toml declares support for
-            ${{ steps.check.outputs.target }}. The suite passes on it, and the
-            sync report generated on both versions from one download of the
-            upstream list is byte-for-byte identical.
+            ${{ steps.check.outputs.target }}. The pull request body records
+            the full-suite and real-sync comparison results for review.
 
             Only the Python version changes.
           add-paths: |
@@ -357,9 +356,9 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Fail the run if the evidence did not hold
-        # Last, so the pull request exists and carries the failure before the
-        # run goes red. A silent pass here would be the worst outcome available:
-        # an upgrade that changed the published output, merged on trust.
+        # Last, after the pull-request attempt and branch fallback, so any
+        # published proposal carries the failure before the run goes red. A
+        # silent pass would leave a changed output looking safe to merge.
         if: always() && steps.check.outputs.upgrade == 'true'
         env:
           SUITE: ${{ steps.suite.outcome }}
@@ -385,7 +384,7 @@ jobs:
             failed=1
           fi
           if [ "$COMPARE" != "success" ]; then
-            echo "::error::The proposed Python version did not produce identical output."
+            echo "::error::The proposed Python version did not pass the database/snapshot/report comparison."
             failed=1
           fi
           exit "$failed"

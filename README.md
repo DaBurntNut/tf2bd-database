@@ -19,109 +19,139 @@ Send a permanent Steam profile link or ID **with video evidence** to
 
 ## What the bot does
 
-Once a day it compares this database with Vorobey's list and opens a pull
-request. The schedule asks for **05:23 UTC**, but GitHub queues scheduled
-jobs, and how long it queues depends on the repository rather than on the
-schedule: one repository running this exact cron line started its last ten
-runs between **06:10 and 06:53 UTC**, about an hour late, while another,
-running the identical line, started between **12:19 and 16:13 UTC**, a
-median of **8.5 hours** late. Read it as "once a day"; nothing in the bot depends on
-the time of day. Scheduled runs do not change the
-default branch until you merge that pull request. The bot rebuilds its pull
-request branch from the default branch every time it has something to publish,
-so a commit pushed onto that branch is replaced by the next run: correct the
-entry on the default branch, or merge first and then edit. A manual run from the default
-branch (**Actions → Run workflow**) can instead open a pull request, commit
-directly, or only report a dry run; a dispatch from another branch runs the
+The daily schedule compares this database with Vorobey's list. Pushes to the
+default branch (`master`) that change the database or snapshot also trigger the
+workflow; unrelated pushes do not. If a push changes the snapshot, or its
+diff cannot be verified, that push-triggered run stops and requests maintainer
+review instead of syncing with the baseline in that run. When an automatic
+sync has changes to publish, it opens or updates a pull request. The schedule
+asks for **05:23 UTC**, but GitHub queues scheduled jobs, and how long it
+queues depends on the repository rather than on the schedule: one repository
+running this exact cron line started its last ten runs between **06:10 and
+06:53 UTC**, about an hour late, while another, running the identical line,
+started between **12:19 and 16:13 UTC**, a median of **8.5 hours** late. Read it as "once a day"; nothing in the
+bot depends on the time of day. Scheduled runs do not change the default
+branch until you merge their pull request. The bot rebuilds its pull request
+branch from the default branch every time it has something to publish, so a
+commit pushed onto that branch is replaced by the next run: correct the entry
+on the default branch, or merge first and then edit. A manual run from the
+default branch (**Actions → Run workflow**) can instead open a pull request,
+commit directly, or only report a dry run; a dispatch from another branch runs
 read-only checks but never the write-capable sync.
 
-| On Vorobey's list | Result |
+| Existing local attributes for a matching SteamID | Result |
 | --- | --- |
-| `suspicious` | `cheater` |
-| `racist` | `cheater` + `racist` |
-| `suspicious` + `racist` | `cheater` + `racist` |
+| `suspicious` without `racist` or `cheater` | replace `suspicious` with `cheater`; keep other attributes |
+| `racist` without `cheater`, with or without `suspicious` | add `cheater`; remove `suspicious` if present; keep other attributes |
 | `cheater` already | unchanged |
-| no `suspicious`/`racist` tag at all | unchanged |
+| neither `suspicious` nor `racist` | unchanged |
 
-Vorobey's list is a cheater list and nothing else: every entry carries
-`cheater`, and it always will. The bot therefore never reads the list's
-attributes — being listed *is* the cheater verdict, whatever tags this database
-happened to have on the player (that is why a lone `racist` becomes
-`cheater` + `racist` too).
+The sync matches by SteamID and does not inspect the upstream entry's
+`attributes` field. It promotes only existing local entries that have
+`suspicious` and/or `racist` and are not already tagged `cheater`. The upstream
+entry supplies the match; selected `proof` values may be shown in promotion
+rows' evidence column, subject to the display limits below. Neither its
+attributes nor its proof text is copied into the database.
 
-| Gone from Vorobey's list | Result |
+For demotion, an entry is eligible only when its SteamID was in the previous
+snapshot, is absent from the current set of usable SteamIDs, `--demote` is
+enabled, and the mass-removal guard allows the run (or `--allow-mass-demotion`
+overrides it):
+
+| Existing local attributes | Result |
 | --- | --- |
-| `cheater`, and it was in the previous snapshot | entry removed |
-| `cheater` + `racist` | `racist` kept; `cheater` removed, and with it every proof that does not start with `[auto] automatically marked: Racist \| reason: ` |
-| `cheater` + any other tag | entry removed |
+| `cheater` without `racist` (alone or with other tags) | entire entry removed |
+| `cheater` + `racist` (with any other tags) | remove `cheater`; keep `racist` and other attributes; filter `proof` values by the rule below |
 
-The bot only ever edits entries that are already in the database: a SteamID that
-is on Vorobey's list but missing here is **not** added.
+The bot does not add a local entry just because its SteamID appears in
+Vorobey's list. The baseline check is by SteamID, not by how a local entry was
+created: an ID outside the previous snapshot is not a demotion candidate, while
+an entry with a matching ID that was in the snapshot and is now absent from the
+usable-ID set can be demoted if the safeguards above allow it.
 
-When a `cheater` + `racist` entry is demoted, only proofs that start with
-`[auto] automatically marked: Racist | reason: ` survive — that is the machine record
-that justifies the remaining `racist` tag. What follows the prefix is chat text and
-is not inspected. A video link or a hand-written note goes with the cheater tag it
-was collected for.
+When a `cheater` + `racist` entry survives demotion with `racist`, a `proof`
+value is kept only if it is a single-line string that starts at character zero
+with this exact, case-sensitive prefix (including the final space):
+`[auto] automatically marked: Racist | reason: `. No leading padding is
+allowed, and the sync rejects embedded line separators. This is a prefix rule,
+not an authorship check: the sync does not inspect the reason text, require a
+quote or closing quote, or verify who wrote the value. The prefix by itself
+qualifies. Every other `proof` value is removed, whether it is a link, a note,
+or another record; the sync does not decide what a value supports.
 
-Those auto lines are written by TF2BD itself when its chat filter fires, using
-the rule in [`rules.garou3299.json`](rules.garou3299.json) (`chatmsg_text_match`,
-case-insensitive, word mode, marking `racist`). The `reason` is the quoted chat
-text that matched, which is why the tool insists on the complete line — quote
-included — before trusting one to justify a tag.
-
-Only players who were in the previous snapshot and are gone now are demoted, so
-**cheaters added by hand are never touched**.
+The checked-in TF2BD rule in [`rules.garou3299.json`](rules.garou3299.json)
+marks matching chat text as `racist` (`chatmsg_text_match`, case-insensitive,
+word mode). The database's stored examples use the form
+`[auto] automatically marked: Racist | reason: "<chat text>"`; that example
+format is not validated by the sync beyond the prefix-and-single-line rule
+above.
 
 The pull request summarizes each change in tables with the SteamID, last known
-name, tags before/after, and links (Steam profile, SteamHistory, and upstream
-evidence). The full diff remains the complete record. The evidence links in the
-promotion table come from Vorobey's list, never from this database's own
-`proof` fields. The one place this database's own proof text reaches the
-report is the **proof removed** table: when a `cheater` + `racist` entry is
-demoted, every `proof` line that is not an automatic racist record is deleted,
-and the report lists those lines one row per line — SteamID, then the line as
-written, clipped to 200 characters. The table stops at 100 rows (fewer if the
-report has to shrink to fit its byte budget) and ends with an overflow note,
-so a reviewer can see exactly which hand-typed sentences are lost. The
-automatic `[auto] automatically marked: Racist` lines that survive the
-demotion are never quoted or reproduced in the report.
+name, tags before/after, Steam profile and SteamHistory links, and upstream
+proof values. The full diff remains the complete record. The promotion table's
+proof values come from Vorobey's list, never from this database's own `proof`
+fields. In a successful sync report, the **proof removed** table is the
+only place the database's proof text is shown: for a demoted `cheater` +
+`racist` entry, it lists removed values in separate rows with their SteamID,
+clipped to at most the first 200 characters plus an ellipsis when needed. It
+shows up to 100 rows; the renderer can lower that row limit and adds an overflow
+note for values omitted by the table cap. If the smallest tables still exceed
+the byte budget, a final line-boundary cut can omit later content; a
+report-level truncation note marks that cut. The sync does not infer a removed
+value's author or meaning. Values that match the retention rule survive and
+are not reproduced in the report.
 
-The removed-ID table lists up to 300 SteamIDs with profile and
-[SteamHistory](https://steamhistory.net/) links, then reports how many more were
-omitted. `snapshot/playerlist.vorobey-hackerpolice.json` is the previous
-byte-for-byte copy of Vorobey's list — the bot compares against it to know who
-was removed, and refreshes it alongside the database whenever the upstream bytes
-differ (in the same pull request or direct commit). Evidence links stay in the
-pull request: they are shown for review and are never written into the database.
+The report counts every ID in the difference between the previous snapshot and
+the current set of usable SteamIDs. The removed-ID table lists up to 300 with
+profile and [SteamHistory](https://steamhistory.net/) links; the renderer may
+lower that cap to fit the body and includes an overflow count for rows omitted
+by the table limit. If a final report-level cut is needed, it can omit later
+content and is marked with a truncation note. `snapshot/playerlist.vorobey-hackerpolice.json`
+is the last accepted byte-for-byte copy of Vorobey's list. When it can safely
+advance the baseline, the sync refreshes the snapshot with the current upstream
+bytes. If upstream removals are present while demotion is disabled, or the
+guard vetoes those candidates, the baseline stays put so the IDs remain
+candidates. When refreshed, the snapshot
+is published with any database changes from that run (in the same pull request
+or direct commit). Upstream
+proof values stay in the pull request for review and are never written into the
+database.
 
-A promotion only ever changes `attributes` — never `proof`. Each promotion row
-shows at most 10 distinct upstream evidence links; any remaining proof entries
-are counted as omitted rather than retained in the change record. The label is
-uniform: `proof` when a row has exactly one link, `proof 1`, `proof 2`, … when it
-has several, whatever each link points at — a mixed row stays readable because
-every entry is named the same way. The link target points at the exact upstream
-URL, except a YouTube video, which targets YouTube's own short form
-(`https://youtu.be/<id>`): a faithful alias of the same video that keeps the
-markdown short. One rule covers every YouTube spelling, short or long: the id,
-plus the first timestamp the link actually carried, because a proof is often one
-specific moment in a long video. The moment may arrive as `t` or as the embed
-player's `start`, and is always written back as `t`, the parameter the short
-domain reads. Every other parameter is dropped, including the `si=` share tag, so
+A promotion only changes `attributes` — never local `proof`. Each promotion
+row displays up to 10 distinct, nonempty string values from the upstream
+`proof` list, after trimming and bounding each value to 501 characters for the
+change record. Duplicate values already shown, blank values and non-string
+values are skipped; after the 10-value cap, further values that do not match
+one already shown are counted as omitted. The change record retains the values
+shown and the omitted count, not the remaining values. Clickable URLs use the
+label `proof` when there is one shown value, or `proof N` for their position
+when several values are shown, regardless of destination. A URL that passes
+the safety checks links to its upstream address, except a recognized YouTube
+video link, which is rewritten to YouTube's short form
+(`https://youtu.be/<id>`), a faithful alias that keeps the Markdown short.
+Oversized, malformed or credential-redacted values are shown as inert text or
+code instead of clickable links, and may be shortened.
+
+For YouTube URL forms the renderer recognizes—including watch links, `youtu.be`,
+and `/shorts/`, `/embed/`, `/live/` or `/v/` paths—it keeps the video ID and the
+first valid timestamp, if present. The timestamp may arrive as `t` or the embed
+player's `start`; it is always written back as `t`, the parameter the short
+domain reads. Other parameters are dropped, including the `si=` share tag, so
 `youtu.be/ID?si=abc` → `youtu.be/ID`,
 `youtu.be/ID?si=abc&t=326` → `youtu.be/ID?t=326` and
-`youtube.com/embed/ID?start=90` → `youtu.be/ID?t=90`. No timestamp is ever invented. That is a pure text rewrite — no
-request and no third-party shortener — so the report stays offline and the link
-stays verifiable. A link whose credentials had to be redacted is shown as plain
-code instead, never as a clickable target.
+`youtube.com/embed/ID?start=90` → `youtu.be/ID?t=90`. No timestamp is invented.
+This is a pure text rewrite — no request and no third-party shortener — so the
+report stays offline.
 
-The report is kept below GitHub's body limit: each change table stops at 150 rows
-and the removed-ID table at 300, with an `… and N more` overflow note. If needed,
-the report reduces those caps further -- shortening the removed-ID list before the
-change tables, so a busy run never hides what happened to this database in order to
-name more upstream removals -- and a last-resort 60 KB byte cap (well
-under GitHub's limit) is marked rather than silently cutting text. The tables aid review; the repository diff
-remains the complete record.
+The report is kept below GitHub's body limit: each change table initially stops
+at 150 rows and the removed-ID table at 300, with an `… and N more` overflow
+note. To fit the body budget, the renderer first reduces the removed-ID table
+to 100 rows, then reduces change tables, and finally can reduce the removed-ID
+table further; the removed-proof table also shrinks with the change tables. If
+the smallest tables still exceed the budget, a last-resort 60 KB byte cap uses
+a line-boundary cut and adds a truncation note, so it can omit later report
+content. The tables aid review; the repository diff remains the complete
+record.
 
 Entry totals in the header count the raw rows the upstream file contains, so a
 duplicated row is visible; the added/removed counts and the `net` beside them
@@ -130,28 +160,30 @@ than from the raw totals, so the line can never contradict itself.
 
 ## Safety rails
 
-- **Demotion is opt-in** — promotion runs on every invocation, but an entry is only
-  ever demoted with `--demote`; without that flag the bot can only add `cheater`.
+- **Demotion is opt-in** — promotion runs on every invocation and may replace
+  `suspicious` with `cheater`; without `--demote`, upstream-removal demotions
+  are not applied.
 - **Frozen baseline** — if removals cannot be applied (demotion off, or the
   mass-removal guard vetoing it), the snapshot is not advanced, so they are
-  not forgotten.
-  `--no-update-snapshot` holds the baseline back on purpose; every later run then
-  re-reports the same candidates (and re-applies nothing).
-- **Mass-removal guard** — demotion is skipped when the removals look like an
-  upstream accident rather than real news. Two independent tests: more than 50 IDs
-  *and* more than 20 % of the snapshot gone at once, **or** at least 5 entries *and*
-  more than 25 % of the cheaters this database could actually lose. The second test
-  exists because the upstream list is an order of magnitude larger than this
-  database, so a purge of *every* tracked cheater is still only a few percent of the
-  snapshot — the first test alone would have let it through silently. The 5-entry
-  floor is what keeps it from vetoing a small database for losing, say, four of its
-  five tracked cheaters. `--allow-mass-demotion` overrides this guard.
-- **Unusable rows are reported, not trusted** — rows whose SteamID cannot be read
-  are skipped, counted and previewed in the report (up to five of them, listed under
-  `- Unusable ID(s) in Vorobey hackerpolice: ...`). They are never used to decide
-  demotions, and they do not postpone them; a malformed row is neither an entry
-  nor a removal. A list with no usable SteamIDs at all is refused outright,
-  before anything is written.
+  not forgotten. `--no-update-snapshot` holds the baseline back on purpose;
+  while the upstream list is unchanged, later runs keep reporting its removal
+  candidates. Other eligible changes can still be applied on those runs.
+- **Mass-removal guard** — demotion is skipped when either count-based threshold
+  is crossed; the guard does not determine whether the upstream list is wrong.
+  It trips at more than 50 IDs and more than 20 % of the snapshot, **or** at least
+  5 local demotions and more than 25 % of the snapshot-confirmed cheaters this
+  database could lose. The second test exists because the upstream list is much
+  larger than this database, so a drop affecting most tracked entries can still
+  be a small share of the snapshot. The 5-entry floor keeps the guard from
+  vetoing fewer than five local demotions under the database-relative test.
+  `--allow-mass-demotion` overrides this guard.
+- **Unusable rows are skipped and reported** — rows whose SteamID cannot be read
+  are skipped, counted and previewed in the report (up to five, listed under
+  `- Unusable ID(s) in Vorobey hackerpolice: ...`). The preview does not identify
+  which prior ID an unreadable row might represent. Skipped rows are not a
+  separate demotion veto, though the usual safeguards still apply to the
+  resulting candidate set. A list with no usable SteamIDs at all is refused
+  outright, before anything is written.
 - **Strict JSON** — non-standard `NaN`/`Infinity`, floating-point overflow,
   integer tokens over 4,300 digits and duplicate keys are rejected. This avoids
   invalid numeric values, version-dependent integer parsing and silent data loss.
@@ -193,9 +225,10 @@ than from the raw totals, so the line can never contradict itself.
   a bandit security scan, vulture (dead code), the tests under a branch-coverage
   gate whose floor is 95 %, and a second pass of the suite with the clock ticking
   on every read (so a test cannot depend on the minute standing still), in a
-  read-only job. The same checks gate every scheduled/manual sync;
-  only the separate sync job gets write permissions. A README-only change runs no
-  checks: no test reads this file, so prose edits never spend a check run.
+  read-only job. The same checks gate every scheduled, data-push-triggered,
+  and manual sync; only the separate sync job gets write permissions. A
+  README-only change runs no checks: no test reads this file, so prose edits
+  never spend a check run.
 - **Pinned actions** — the workflow uses each action at a commit SHA, not at a
   movable tag, and Dependabot bumps those pins weekly; a compromised release in
   someone else's repository cannot run code here with a write token.
@@ -242,31 +275,41 @@ Or without coverage, the suite alone:
 python3 -X warn_default_encoding -W error::EncodingWarning -m unittest discover -s tests
 ```
 
-It expects a normal CPython 3.14 with SSL support, the same one CI runs. In an
-environment without SSL, one test in `tests/test_sources.py` cannot pass
-(it relies on the HTTP layer rejecting a control character before any
-network traffic); it fails there on the unmodified default branch too, and
-passes anywhere with SSL. Lint and formatting are the pinned ruff in the `ci`
+The current workflow pin is CPython 3.14 with SSL support; the project minimum
+is Python 3.14. Without SSL, one test in `tests/test_sources.py` cannot pass
+(it relies on the HTTP layer rejecting a control character before any network
+traffic); it fails there on the unmodified default branch too, and passes
+anywhere with SSL. Lint and formatting are the pinned ruff in the `ci`
 group (`ruff check scripts tests`, `ruff format --check scripts tests`).
 
-Python 3.14 — one version, used by both the checks and the sync job, pinned as
-`PYTHON_VERSION` in the workflow. Nothing here is published as a library, so
-there is no older runtime to support: the scripts only ever run on GitHub
-Actions, and the file people download is `playerlist.garou3299.json`.
+The sync workflow currently pins Python 3.14 as `PYTHON_VERSION` for both the
+checks and sync jobs in `.github/workflows/sync-vorobey-hackerpolice.yml`. The
+project's declared minimum is Python 3.14; the scripts can also be run locally
+as shown above. Nothing here is published as a library; the file people
+download is `playerlist.garou3299.json`.
 
-That version is not bumped by hand. `.github/workflows/python-version-check.yml`
-runs monthly and opens a pull request only when **every** tool pinned in
-`pyproject.toml` declares support for a newer series, so an upgrade can never
-land ahead of the tools that have to check it.
+The monthly upgrade check is automated: `.github/workflows/python-version-check.yml`
+reads the stable series available to the workflow's Python installer and checks
+the PyPI classifiers for each exact tool version pinned in `pyproject.toml`. It
+selects the highest newer series that every pinned tool declares support for;
+if the newest available series is blocked, an earlier newer series can still be
+selected. There is no fixed "newest minus one" rule or requirement to upgrade
+one series at a time. Once every pinned tool declares support for a newer
+target, the workflow prepares a pull request (unless manually dispatched in
+dry-run mode) with the full-suite and real-sync comparison results. The PR
+step is not gated on those evidence checks: a PR can still be opened when the
+suite, proposed-version sync, or comparison fails; its body flags the failure,
+and the workflow run ends red. Review and resolve that
+evidence before treating the version change as ready.
 
 The interface (`--help` prints the long version):
 
 - `--database PATH` — the playerlist to update (default `playerlist.garou3299.json`)
 - `--source URL_OR_PATH` — the hackerpolice list, an HTTPS URL or a local path;
   repeat it for fallbacks (default: the built-in GitHub URLs)
-- `--snapshot PATH` — the demotion baseline, refreshed when upstream bytes differ
-  (unless `--no-update-snapshot`) as a verbatim copy (default
-  `snapshot/playerlist.vorobey-hackerpolice.json`)
+- `--snapshot PATH` — the demotion baseline, refreshed with upstream bytes when
+  it is safe to advance (unless `--no-update-snapshot`), as a verbatim copy
+  (default `snapshot/playerlist.vorobey-hackerpolice.json`)
 - `--report PATH` — also write the Markdown summary to this file
 - `--demote` — remove `cheater` only from IDs that were in the snapshot and are
   gone from the current list

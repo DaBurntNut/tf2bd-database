@@ -67,13 +67,12 @@ class HackerpoliceIndexTests(unittest.TestCase):
         self.assertEqual(len(index.by_steamid), 1)
         self.assertEqual(index.skipped, 2)
 
-    def test_the_list_build_date_is_read_from_the_document(self):
-        """The snapshot's own stamp names the version a paused run compares against.
+    def test_the_title_date_shaped_substring_is_read_from_the_document(self):
+        """The first YYYY-MM-DD-shaped substring in the title is reported.
 
-        Upstream writes the build time into file_info.title and the snapshot
-        keeps those bytes verbatim, so the stamp travels with the saved copy.
-        Only the date is taken: the time of day would age the sentence by the
-        hour without telling a reader anything they act on.
+        The snapshot keeps the source bytes verbatim, so this substring travels
+        with the saved copy. The extractor does not verify that the title uses
+        a fixed format or that the numbers form a calendar date.
         """
         document = {
             "file_info": {"title": "vorobey-hackerpolice - 2026-11-22 15:10:00"},
@@ -81,17 +80,17 @@ class HackerpoliceIndexTests(unittest.TestCase):
         }
         self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "2026-11-22")
 
-    def test_a_document_that_states_no_build_date_yields_no_stamp(self):
-        """Their text, their format -- so every other shape has to mean "say nothing".
+    def test_a_document_without_a_date_shaped_substring_yields_no_stamp(self):
+        """Missing fields, non-string titles and titles without YYYY-MM-DD yield "".
 
-        The stamp is reported to a maintainer as fact. A renamed field, a
-        reformatted title or a non-string must leave it empty so the sentence
-        drops the date, rather than printing a fragment or a guess.
+        The extractor searches only a string-valued ``file_info.title`` and
+        returns an empty stamp when that field has no complete date-shaped
+        substring; it does not infer a date from another field.
         """
         players = [hackerpolice_entry("[U:1:100]")]
         for name, file_info in (
             ("no file_info at all", None),
-            ("file_info is not a mapping", "vorobey-hackerpolice - 2026-11-22"),
+            ("file_info is not a mapping", "vorobey-hackerpolice"),
             ("no title key", {"description": "last updated 2026-11-22 15:10:00"}),
             ("title is not a string", {"title": 20261122}),
             ("title carries no date", {"title": "vorobey-hackerpolice"}),
@@ -103,12 +102,20 @@ class HackerpoliceIndexTests(unittest.TestCase):
                     document["file_info"] = file_info
                 self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "")
 
+    def test_a_date_shaped_substring_is_found_in_a_reformatted_title(self):
+        document = {"file_info": {"title": "Updated list on 2026-11-22 (version 7)"}, "players": []}
+        self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "2026-11-22")
+
+    def test_a_date_shaped_substring_is_not_calendar_validated(self):
+        document = {"file_info": {"title": "Last update: 2026-02-31"}, "players": []}
+        self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "2026-02-31")
+
     def test_what_could_not_be_read_is_kept_for_the_reader(self):
         """Unusable rows upstream are named, not just counted.
 
-        The question that matters is whether the row is a player upstream can
-        no longer read, or one of ours with a typo in the SteamID -- neither
-        can be answered from a count alone.
+        The preview lets a maintainer inspect the value that made a row
+        unusable. It does not establish whether the source intended to remove
+        a player or merely contains malformed data.
         """
         index = index_of(hackerpolice_entry("[U:1:-836357311]"), "not a dict", hackerpolice_entry("[U:1:100]"))
         self.assertEqual(index.skipped_examples, ("[U:1:-836357311]", "not a dict"))

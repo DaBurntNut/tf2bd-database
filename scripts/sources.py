@@ -245,13 +245,14 @@ _STAMP = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
 def _document_stamp(document: dict[str, Any]) -> str:
-    """The build date a hackerpolice document claims for itself, or "".
+    """Return the first date-shaped substring in ``file_info.title``, or "".
 
-    Upstream writes its own build time into ``file_info.title``, e.g.
-    ``vorobey-hackerpolice - 2026-11-22 15:10:00``. Every shape that is not
-    exactly that yields "", because this is their text and not ours: a
-    missing key, a renamed field or a reformatted title must leave the
-    sentence that reports it simply saying nothing, never guessing a date.
+    The upstream title usually looks like
+    ``vorobey-hackerpolice - 2026-11-22 15:10:00``. This extractor searches
+    any string-valued title for the first ``YYYY-MM-DD`` substring; it does
+    not require that title format or validate whether the numbers form a real
+    calendar date. Missing/non-string values and titles with no such substring
+    yield "". The result is a reported upstream claim, not a verified date.
     """
     file_info = document.get("file_info")
     title = file_info.get("title") if isinstance(file_info, dict) else None
@@ -261,31 +262,25 @@ def _document_stamp(document: dict[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class HackerpoliceIndex:
-    """Vorobey entries keyed by canonical SteamID.
+    """Index upstream entries by canonical SteamID.
 
-    The upstream list is a cheater list and nothing else: every entry has
-    carried the ``cheater`` attribute for as long as the list has existed,
-    and it is not expected to carry anything else. This index therefore
-    reads ``steamid`` and ignores attributes entirely -- being listed is the
-    whole signal, whether an entry says ``cheater``, says nothing, or says
-    something unexpected. Only ``proof`` is read, and only to show evidence
-    links in the pull request.
+    The sync treats membership by SteamID as its signal and does not inspect
+    upstream ``attributes``. The entry's ``proof`` values are consulted later
+    only for display in the promotion rows' evidence column.
     """
 
     by_steamid: dict[str, dict[str, Any]]
     total: int
     skipped: int
-    # Previews of the values that could not be read. A reader comparing one
-    # of these against the removed list can see at a glance that a row was
-    # mistyped rather than withdrawn -- which is the whole question when
-    # demotion is held back.
+    # Previews of the values that could not be read. They let a maintainer
+    # inspect why an upstream row was skipped and decide whether it looks like
+    # malformed data; the sync cannot infer whether the source intended a
+    # removal from an unusable value.
     skipped_examples: tuple[str, ...] = ()
-    # The day the list says it was built, as ``YYYY-MM-DD``, or "" when the
-    # document does not say. Upstream stamps every version it publishes, and
-    # the snapshot stores those bytes verbatim, so the stamp on a snapshot
-    # names the version the bot is comparing against. It is upstream's claim
-    # rather than a measurement of ours, so it is only ever reported, never
-    # used to decide anything.
+    # The first YYYY-MM-DD-shaped substring in file_info.title, or "" if
+    # there is none. It need not match a fixed title format and is not checked
+    # as a calendar date. The report treats it as an upstream claim, never as
+    # a value used to decide anything.
     stamp: str = ""
 
     @classmethod
@@ -327,11 +322,12 @@ def added_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) -> s
 
 
 def removed_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) -> set[str]:
-    """SteamIDs that were in the previous snapshot but are gone now.
+    """IDs in the previous snapshot but absent from the current usable index.
 
     This set -- and only this set -- may be demoted in the Garou database.
-    IDs absent from both lists (e.g. manually added cheaters) are not in it,
-    and IDs added upstream since the snapshot are not either.
+    IDs absent from both indexes are not in it, regardless of how a matching
+    local entry was created; IDs added upstream since the snapshot are not in
+    it either.
     """
     return previous.by_steamid.keys() - current.by_steamid.keys()
 

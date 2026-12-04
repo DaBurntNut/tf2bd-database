@@ -4,26 +4,31 @@
 Promotes matching entries (suspicious/racist -> cheater) and, with
 ``--demote``, removes cheater from entries that DISAPPEARED upstream.
 
-Demotion is snapshot-based, never "absent from the current list": an ID is
-only demoted if it is in the previous snapshot (``--snapshot``, default
-``snapshot/playerlist.vorobey-hackerpolice.json``) AND missing from the
-current list. Cheaters this database added manually -- never listed by
-Vorobey at all -- are therefore never touched. When it is safe and the
-upstream bytes differ, the snapshot is refreshed with the RAW BYTES of the
-current file (an exact replica, never decoded/re-serialized) alongside the
-database. Pull-request mode proposes both together; manual direct-commit mode
-publishes both together on the default branch.
+Demotion is snapshot-based, never just "absent from the current list": an ID
+is a removal candidate only if it is in the previous snapshot (``--snapshot``,
+default ``snapshot/playerlist.vorobey-hackerpolice.json``) and absent from the
+current usable-ID index. IDs outside the previous snapshot are not candidates,
+regardless of how a local entry was created. When it is safe to advance and
+``--no-update-snapshot`` is not set, differing upstream bytes refresh the
+snapshot with the RAW BYTES of the current file (an exact replica, never
+decoded/re-serialized). Pull-request mode proposes the resulting file changes;
+manual direct-commit mode publishes them on the default branch. A held-back
+snapshot remains unchanged even if other safe database changes are published.
 
 The snapshot is deliberately NOT advanced when the removals it found could
 not be applied -- demotion disabled (``--demote`` missing) or vetoed by the
 mass-demotion guard -- because advancing it would forget those removals.
-Unusable rows upstream are reported in the pull request, never used to veto.
+Unusable upstream rows appear in the run report (pull request body or job
+summary). Their previews do not identify intended removals or add a separate
+veto to the candidate set; the usual mass-demotion safeguards still apply.
 
-The report (pull request body / job summary) lists every SteamID that
-disappeared from the upstream list since the previous snapshot, as a
-``| SteamID | Profile Link | SteamHistory |`` table -- the upstream list
-stores no player names, so each ID is shown with its Steam profile
-permalink and its SteamHistory page.
+The report (pull request body / job summary) counts every ID in the difference
+between the previous snapshot and the current usable-ID index. Its
+``| SteamID | Profile Link | SteamHistory |`` table lists up to 300 IDs, or
+fewer when the body budget requires, with an overflow count. A last-resort
+line-boundary cut can omit later content and adds a truncation note. The
+upstream list stores no player names, so listed IDs have a Steam profile
+permalink and a SteamHistory page.
 
 Usage:
     python3 scripts/sync_vorobey_hackerpolice.py --dry-run
@@ -154,7 +159,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--allow-mass-demotion",
         action="store_true",
-        help="override the mass-demotion veto (unusable rows upstream are reported, they never block demotion)",
+        help="override the mass-demotion veto (unusable rows are reported, not a separate demotion veto)",
     )
     verbosity = parser.add_mutually_exclusive_group()
     verbosity.add_argument("-q", "--quiet", action="store_true", help="only print the Markdown summary")
@@ -482,7 +487,7 @@ def _reject_github_output_aliases(args: argparse.Namespace, database_path: Path,
 
 
 def _require_output_directories(args: argparse.Namespace, snapshot_path: Path) -> None:
-    """Fail before any work when an output directory is missing -- always a typo."""
+    """Require output directories to exist before the run starts doing work."""
     outputs = [("--snapshot", snapshot_path)]
     if args.report:
         outputs.append(("--report", Path(args.report)))
@@ -498,8 +503,8 @@ def _guard_paths(args: argparse.Namespace) -> tuple[Path, Path]:
     to make a run succeed while doing nothing: the report is written before
     the database, so an aliased report path would destroy it; a --source
     pointing at the database would compare the file with itself and then
-    rewrite it; and an output path in a directory that does not exist is a
-    typo, never a design case.
+    rewrite it; and output paths in missing directories are rejected before
+    the run starts writing anything.
     """
     _reject_empty_paths(args)
     database_path = Path(args.database)
@@ -534,10 +539,10 @@ def _demotion_impact(
 ) -> tuple[int, int]:
     """Return ``(to_demote, at_risk)`` for this database, in entries.
 
-    ``at_risk`` is every entry carrying ``cheater`` that the PREVIOUS snapshot
-    lists -- the whole population upstream could ever demote. Entries upstream
-    never listed were added by hand and are never demoted, so counting them
-    would make the guard fire on runs that are actually harmless.
+    ``at_risk`` is every entry carrying ``cheater`` whose ID appears in the
+    PREVIOUS snapshot -- the whole population this policy could demote. Entries
+    whose IDs are outside that baseline are not candidates, regardless of how
+    they entered the database, so counting them would distort the guard.
 
     ``to_demote`` is the part of that population this run would really change,
     i.e. the ones among ``removed`` (previous snapshot minus the current list).
@@ -567,17 +572,16 @@ def _demotion_impact(
 
 
 def _looks_like_mass_removal(removed: int, baseline: int, to_demote: int, at_risk: int) -> bool:
-    """True when these removals look like an upstream accident, not real news.
+    """True when either configured count-based mass-removal threshold is crossed.
 
-    Two independent tests, because they catch different shapes of accident:
+    The two checks cover different quantities; neither diagnoses whether the
+    source list is incorrect:
 
-    * the removals are a large share of the SNAPSHOT (upstream collapsed). This
-      measures ALL removals: upstream losing most of its list is a problem even
-      if this database happens to track few of them.
-    * the removals are a large share of what THIS database could lose. The
-      snapshot is much bigger than the database, so a purge of every tracked
-      cheater can still be a tiny fraction of the baseline and slip past the
-      first test.
+    * removals as a share of the SNAPSHOT. This measures all upstream ID
+      removals, even if this database tracks few of them.
+    * demotions as a share of the local entries whose IDs are in the snapshot.
+      The snapshot is much larger than the database, so a drop affecting most
+      tracked entries can be a small fraction of the baseline.
     """
     if removed > MASS_DEMOTION_MIN_IDS and baseline and removed > MASS_DEMOTION_MAX_FRACTION * baseline:
         return True
@@ -602,10 +606,11 @@ def _plan_demotion(
     The snapshot is held back whenever removals could not be applied, so a
     skipped removal is never silently forgotten.
 
-    Demotion is decided by SteamID alone: a SteamID that is in the snapshot
-    and not in today's list has been withdrawn, and the owner's rule is that
-    it is demoted. Rows upstream whose SteamID cannot be read are reported
-    in the pull request, never used to veto an unrelated removal.
+    Demotion candidates are determined by SteamID alone: an ID in the previous
+    snapshot but absent from the current usable index is a removal candidate.
+    The sync does not infer why that ID is absent. It is demoted only when
+    ``--demote`` is enabled and the safety checks allow it. Unusable upstream
+    rows appear in the run report, but do not veto candidate removals.
 
     ``demotion_impact`` is ``(to_demote, at_risk)`` for this database (see
     :func:`_demotion_impact`). It is a separate guard from the snapshot-relative
@@ -638,16 +643,13 @@ def _plan_demotion(
                 and _looks_like_mass_removal(len(removed), len(previous_index.by_steamid), *demotion_impact)
             ):
                 demotion_note = (
-                    # No count, and no percentage. Both are measured against a
-                    # snapshot deliberately frozen while demotions are paused,
-                    # so they only ever climb. Replayed 1,100 then 1,300 then
-                    # 400 missing on three nights: the third night lost the
-                    # fewest yet announced "1,700 ... 39%", up from "1,300 ...
-                    # 36%", reading as an escalation on the night the fault
-                    # began to settle. The two lines above give the figures
-                    # against a named baseline, where they cannot mislead.
-                    "skipped - SteamIDs have gone missing from the Vorobey hackerpolice list "
-                    "in bulk, which looks like a fault in that list, not real removals "
+                    # No count or percentage here. The snapshot is deliberately
+                    # frozen while demotions are paused, so the total missing
+                    # against it can grow or shrink as the upstream list changes;
+                    # it is not a daily rate or a diagnosis. The snapshot-diff
+                    # lines above already give the current figures and baseline.
+                    "skipped - candidate removals exceed the mass-demotion safety thresholds; "
+                    "review the upstream change before applying them "
                     # Name the control a maintainer can actually reach. This line
                     # is read on a run page by someone who has never typed a
                     # command, and "--allow-mass-demotion" is a dead end there:
@@ -659,12 +661,10 @@ def _plan_demotion(
                 LOGGER.warning("Demotion %s.", demotion_note)
                 removed = set()
                 update_snapshot = False
-                # Name the version the baseline is stuck at, right beside
-                # "not refreshed", which is where a reader asks "since when?".
-                # Dropped entirely when upstream does not stamp its file: a
-                # sentence that silently loses a few words beats one that
-                # prints a guess, and the stamp is their claim, not ours.
-                frozen_at = f" (still Vorobey's {previous_index.stamp} version)" if previous_index.stamp else ""
+                # Show the date-shaped substring parsed from the previous
+                # snapshot's title so readers can identify the baseline. It is
+                # not calendar-validated; omit it when no substring is present.
+                frozen_at = f" (snapshot title includes `{previous_index.stamp}`)" if previous_index.stamp else ""
                 snapshot_note = (
                     f"**not refreshed**{frozen_at} - demotion was skipped, so these removals stay demotion candidates"
                 )

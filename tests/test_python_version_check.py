@@ -339,6 +339,10 @@ class BadInputTests(unittest.TestCase):
         }
         self.assertEqual(checker.supported_series(metadata, "ruff"), frozenset({"3.14"}))
 
+    def test_a_malformed_pyproject_is_a_sync_error_not_a_traceback(self):
+        with self.assertRaisesRegex(SyncError, "could not parse the pins file as TOML"):
+            checker.pinned_tools("[dependency-groups]\nci = [\n")
+
     def test_a_missing_dependency_group_is_an_error(self):
         with self.assertRaises(SyncError):
             checker.pinned_tools("[tool.ruff]\nline-length = 120\n")
@@ -358,10 +362,20 @@ class BadInputTests(unittest.TestCase):
             "an extra": '"coverage[toml]==7.17.5"',
             "an environment marker": "\"mypy==2.4.1 ; python_version >= '3.9'\"",
             "a range rather than a pin": '"mypy>=2.4.1"',
+            "a literal-quoted range": "'mypy>=2.4.1'",
             "a bare name": '"mypy"',
         }.items():
             with self.subTest(case=label), self.assertRaises(SyncError):
                 checker.pinned_tools(f'[dependency-groups]\nci = [\n    "ruff==0.17.6",\n    {entry},\n]\n')
+
+    def test_a_literal_quoted_exact_pin_is_parsed(self):
+        pins = "[dependency-groups]\nci = [\n    'ruff==0.17.6',\n]\n"
+        self.assertEqual(checker.pinned_tools(pins), {"ruff": "0.17.6"})
+
+    def test_a_non_string_dependency_item_is_not_silently_ignored(self):
+        pins = '[dependency-groups]\nci = [\n    "ruff==0.17.6",\n    7,\n]\n'
+        with self.assertRaisesRegex(SyncError, "non-string entry"):
+            checker.pinned_tools(pins)
 
     def test_one_tool_pinned_twice_is_refused(self):
         """Last-one-wins would silently drop the first pin's verdict."""
@@ -454,7 +468,7 @@ class WorkflowEditTests(unittest.TestCase):
 
 
 class ComparisonTests(unittest.TestCase):
-    """The byte-for-byte proof. Its own failure modes matter as much as its verdict."""
+    """The report comparison masks only its run-timestamp line; failures matter."""
 
     REPORT = "## Vorobey hackerpolice sync\n\n- Run at: 2026-12-01 06:00 UTC\n- Entries: 6,418\n"
 
@@ -840,7 +854,7 @@ class EntryPointTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
-    """The pull-request body is the only thing a human reads before merging."""
+    """The pull-request body is the human-readable upgrade summary."""
 
     def decide(self, target, candidate="3.14", supported=True):
         verdicts = (checker.ToolVerdict("ruff", "0.17.6", supported), checker.ToolVerdict("mypy", "2.4.1", True))
@@ -856,7 +870,7 @@ class ReportTests(unittest.TestCase):
 
     def test_a_hold_says_how_many_tools_are_missing_and_when_it_retries(self):
         body = checker.render_report(self.decide(None, supported=False), "2026-12-01 06:00 UTC")
-        self.assertIn("not yet - 1 of 2 tools do not support 3.14", body)
+        self.assertIn("not yet — 1 of 2 tools does not support 3.14", body)
         self.assertIn("Will check again next month", body)
 
     def test_the_blocked_count_counts_the_tools_that_are_missing_not_the_ones_present(self):
@@ -873,7 +887,7 @@ class ReportTests(unittest.TestCase):
         )
         decision = checker.Decision("3.12", "3.14", "3.14", None, verdicts, {"3.14": "3.14.10"})
         body = checker.render_report(decision, "2026-12-01 06:00 UTC")
-        self.assertIn("not yet - 2 of 3 tools do not support 3.14", body)
+        self.assertIn("not yet — 2 of 3 tools do not support 3.14", body)
 
     def test_the_table_marks_each_tool_with_its_own_answer(self):
         """A row saying "yes" for a tool that said no is the worst outcome here.
@@ -896,10 +910,30 @@ class ReportTests(unittest.TestCase):
         self.assertIn("| ruff | 0.17.6 | **no** |", body)
         self.assertIn("| mypy | 2.4.1 | yes |", body)
 
-    def test_being_current_says_so_without_a_table(self):
-        body = checker.render_report(self.decide(None, candidate=None), "2026-12-01 06:00 UTC")
-        self.assertIn("already on the newest series", body)
+    def test_no_newer_series_says_so_without_a_table(self):
+        verdicts = (checker.ToolVerdict("ruff", "0.17.6", False), checker.ToolVerdict("mypy", "2.4.1", False))
+        decision = checker.Decision("3.14", "3.14", None, None, verdicts, {"3.14": "3.14.10"})
+        body = checker.render_report(decision, "2026-12-01 06:00 UTC")
+        self.assertIn("no newer stable series is available", body)
+        self.assertNotIn("tools support", body)
         self.assertNotIn("| Tool |", body)
+
+    def test_a_fallback_target_is_distinguished_from_the_newest_series(self):
+        verdicts = (checker.ToolVerdict("ruff", "0.17.6", True), checker.ToolVerdict("mypy", "2.4.1", True))
+        decision = checker.Decision(
+            "3.12",
+            "3.14",
+            "3.14",
+            "3.13",
+            verdicts,
+            {"3.12": "3.12.16", "3.13": "3.13.9", "3.14": "3.14.10"},
+        )
+        body = checker.render_report(decision, "2026-12-01 06:00 UTC")
+        self.assertIn("- Newest stable: `3.14` (running 3.14.10)", body)
+        self.assertIn("- Target: `3.13` (running 3.13.9)", body)
+        self.assertIn("all 2 tools support 3.13", body)
+        self.assertIn("| Tool | Pinned version | Supports 3.13 |", body)
+        self.assertIn("**Upgrading `3.12` -> `3.13`:**", body)
 
     def test_the_body_ends_with_a_newline(self):
         self.assertTrue(checker.render_report(self.decide("3.14"), "x").endswith("\n"))
