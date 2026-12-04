@@ -10,11 +10,8 @@ name: Sync Vorobey hackerpolice
 
 on:
   schedule:
-    # Nominally 05:23 UTC, off the busy top of the hour. GitHub queues scheduled
-    # jobs, and how long it queues them is a property of the repository rather
-    # than of this line: over two weeks in November 2026 two repositories running
-    # this exact expression started a median of 0.9 and 8.5 hours late. Read it as
-    # "once a day", never as a clock; nothing here depends on the time of day.
+    # Nominally 05:23 UTC. GitHub may delay scheduled jobs, so read this as a
+    # daily run, not a precise time; nothing here depends on the time of day.
     - cron: "23 5 * * *"
   # Reconcile only when a data file changes on the default branch. Unrelated pushes do not run the sync.
   push:
@@ -38,8 +35,8 @@ on:
         default: false
       allow_mass_demotion:
         # The skipped-demotion note tells a maintainer to tick "Allow mass
-        # demotion"; GitHub shows this description as the label, so the two
-        # have to start with the same words or the instruction points nowhere.
+        # demotion". Start the input description with the same phrase so the
+        # report text and configured workflow metadata stay aligned.
         description: "Allow mass demotion: demote even if a large share of the snapshot disappeared upstream"
         type: boolean
         default: false
@@ -137,11 +134,10 @@ jobs:
           python3 -m coverage report
 
       - name: No test may depend on the clock standing still
-        # Second pass with the displayed clock advancing on every read. A test
-        # that renders the same run twice and compares the results otherwise
-        # passes unless the minute ticks between them: a failure that shows up
-        # once in a few thousand runs and reproduces for nobody. Here it fails
-        # every time instead. See _tick_the_clock_on_every_read in
+        # Second pass with the displayed clock advancing on every read. This
+        # makes a test that compares renders across different wall-clock
+        # minutes fail deterministically instead of only when a minute boundary
+        # falls between them. See _tick_the_clock_on_every_read in
         # tests/_support.py; a failure below is fixed with frozen_clock().
         env:
           TF2BD_TICKING_CLOCK: "1"

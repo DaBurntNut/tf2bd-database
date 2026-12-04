@@ -55,14 +55,10 @@ SOURCE_BODY = b'\xef\xbb\xbf{"players": [{"steamid": "[U:1:100]", "attributes": 
 def frozen_clock():
     """Hold the report's ``Run at:`` line still for the duration of a test.
 
-    The header carries the wall-clock minute, so any test that renders the
-    same run twice and compares the two is a coin flip: it passes unless the
-    minute happens to tick between the renders. That failed once in CI here,
-    and a test that fails once every few thousand runs is worse than one that
-    fails every time, because it trains everyone to re-run instead of look.
-
+    The header carries the wall-clock minute. If a minute boundary falls
+    between two renders of the same run, otherwise identical reports differ.
     Tests about size, shrinking or stability should freeze the clock; tests
-    about the timestamp itself should not.
+    about the timestamp itself should leave it real.
     """
     fixed = _time.gmtime(1_700_000_000)
     with mock.patch.object(_time, "gmtime", return_value=fixed):
@@ -73,11 +69,11 @@ def _tick_the_clock_on_every_read() -> None:
     """Make the displayed clock read later on every call, process-wide.
 
     The inverse of ``frozen_clock`` and the guard behind it: freezing the
-    clock fixes the two tests that compared two renders of one run, but
-    nothing stops a third being written the same way. Under this mode such a
-    test cannot pass, so the flake becomes a build failure the first time
-    anybody writes one rather than a red run once in a few thousand that
-    reproduces for nobody.
+    clock fixes tests that compare two renders of one run, but it does not
+    prevent another one being written the same way. In this mode, successive
+    no-argument ``gmtime`` reads advance by a minute, so a test that depends on
+    an unchanged displayed timestamp fails deterministically instead of only
+    when a real minute boundary falls between renders.
 
     Enabled only by TF2BD_TICKING_CLOCK=1, which CI sets for a second pass
     over the suite. Only ``gmtime`` moves, and only when called with no

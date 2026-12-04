@@ -206,9 +206,9 @@ _URL_USERINFO_IN_TEXT = re.compile(
 # ends the run before the ``@`` and the credential survives -- the same hole
 # ``sources._SPLIT_USERINFO_IN_TEXT`` closes for prose, reached here through
 # the diagnostic preview of an unusable database value (which lands in a
-# public job log). The run before the break character must itself exclude
-# break characters: letting a blank match either the class or the repeat
-# costs cubic time on a long run with no closing ``@``.
+# public job log). The leading run must exclude break characters; otherwise a
+# blank may match all three adjacent repetitions, and a long run without a
+# closing ``@`` can trigger cubic backtracking.
 _SPLIT_USERINFO_IN_DIAGNOSTIC = re.compile(
     r"(?P<prefix>(?:https?:/{0,4}|//))[^/@?#<>\"'`\s]*[<>\"'`\s][^/@?#]*(?:@|%(?:25)*40)",
     re.IGNORECASE | re.ASCII,

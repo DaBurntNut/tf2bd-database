@@ -249,8 +249,8 @@ quiet period, even though the bot is still needed.
 
 So if the syncs have gone missing, check **Actions** before reading any code:
 open the workflow and use **Enable workflow**, or run
-`gh workflow enable "Sync Vorobey hackerpolice"`. Filtering the run list by
-the `schedule` event shows when the last automatic run was.
+`gh workflow enable "Sync Vorobey hackerpolice"`. To check for recent automatic
+runs, inspect the workflow's history for runs triggered by the `schedule` event.
 
 ## Run it yourself
 

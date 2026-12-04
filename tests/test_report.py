@@ -2662,8 +2662,8 @@ class CapBoundaryTests(unittest.TestCase):
             dry_run=False,
             changes=changes,
         )
-        # Two renders are compared, and the header carries the wall-clock
-        # minute, so the clock has to hold still or this is a coin flip.
+        # Two renders are compared; freeze the clock so the header's
+        # minute-resolution timestamp cannot differ across them.
         with frozen_clock():
             full = render_report(info)
             self.assertEqual(full.count("| `[U:1:"), 150)  # No entries were dropped.
@@ -2985,10 +2985,9 @@ class DatabaseWarningTests(unittest.TestCase):
     def test_warnings_cannot_push_the_report_over_the_byte_cap(self):
         """The warning block sits in the header, which the shrink steps cannot trim.
 
-        The budget is lowered rather than the fixture enlarged: a realistic
-        warning is ~120 characters, and the only values big enough to breach
-        the real cap land in the band where URL redaction is quadratic, which
-        costs the suite ~20 seconds to assert exactly this.
+        Lower the configured budget instead of building a large warning
+        fixture. The small input still exercises the final byte-budget fallback
+        without making the test depend on a particular redaction runtime.
         """
         warnings = tuple(f"[U:1:{n}] is marked both 'cheater' and 'suspicious'" for n in range(10))
         with mock.patch.object(report_module, "MAX_REPORT_BYTES", 400):

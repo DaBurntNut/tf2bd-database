@@ -163,15 +163,15 @@ class WorkflowContractTests(unittest.TestCase):
 
         Each optional flag travels in two halves: an ``env:`` entry that turns
         the input into a flag or an empty string, and a ``$VAR`` on the sync
-        command line that spends it. Every existing check guards the first
+        command line that spends it. The other workflow checks guard the first
         half -- the input stays boolean, the expression stays conditional, the
-        flag names a real option -- and nothing guards the second.
+        flag names a real option -- but do not check the second.
 
-        Delete either ``$VAR`` line and the whole suite still passes while the
-        control silently stops working. For ``allow_mass_demotion`` that kills
-        the one escape hatch every paused-demotion message tells a maintainer
-        to use. For ``dry_run`` it is worse than silence: someone ticks "report
-        the changes without updating the database" and the bot writes anyway.
+        Without this test, deleting either ``$VAR`` line would leave the suite
+        green while the control stopped working. For ``allow_mass_demotion``
+        that removes the escape hatch a paused-demotion message tells a
+        maintainer to use. For ``dry_run``, a run with changes could write even
+        after someone ticks "report the changes without updating the database".
         """
         invocation = self.sync_invocation()
         declared = re.findall(
@@ -333,26 +333,24 @@ class WorkflowContractTests(unittest.TestCase):
             f"the box cannot claim a save it runs too early to know about: {box}",
         )
 
-    def test_the_blocked_demotion_note_names_a_control_that_exists(self):
-        """Advice that names a thing the reader cannot find is worse than none.
+    def test_the_blocked_demotion_note_matches_the_manual_input_description(self):
+        """Keep the report's override instruction and workflow metadata aligned.
 
-        When the brake stops a mass demotion, the note is the only guidance
-        anyone gets, and it is read on a run page by someone who has never
-        typed a command. It therefore names the checkbox on the Run workflow
-        dialog -- where GitHub shows an input's description as its label. The
-        quoted words and that description have to agree, or the instruction
-        sends a maintainer looking for a control that is labeled something
-        else entirely.
+        The skipped-demotion note tells a maintainer which override to use.
+        The manual-dispatch input description starts with the same phrase, so
+        the two configured sources of guidance stay consistent. This checks
+        the workflow text itself; it does not assume how GitHub renders that
+        description in the dispatch form.
         """
         source = inspect.getsource(sync_module._plan_demotion)
         quoted = re.search(r'again with "([^"]+)" ', source)
         self.assertIsNotNone(quoted, "the skipped-demotion note must name the option to tick")
-        label = quoted.group(1)
+        control_name = quoted.group(1)
         description = re.search(r"allow_mass_demotion:\n(?:\s*#[^\n]*\n)*\s*description: \"([^\"]+)\"", self.workflow)
         self.assertIsNotNone(description, "the workflow must offer the override as an input")
         self.assertTrue(
-            description.group(1).lower().startswith(label.lower()),
-            f"the note says to tick {label!r}, the dialog shows {description.group(1)!r}",
+            description.group(1).lower().startswith(control_name.lower()),
+            f"the note says to tick {control_name!r}, the configured input description is {description.group(1)!r}",
         )
         self.assertIn("--allow-mass-demotion", source, "keep the flag for anyone running it by hand")
 
@@ -535,12 +533,12 @@ class WorkflowContractTests(unittest.TestCase):
         X, so the fallback is skipped, and a recovery path written precisely
         for that failure never executes.
 
-        Deleting that one line from the pull request step leaves the whole
-        suite green while the manual-branch fallback becomes unreachable: an
-        automatic pull request that fails on permissions would no longer push
-        the branch for a human to open by hand, and the comment above it
-        promising the failure is "handled by the fallback step below" would be
-        false.
+        Without this assertion, deleting that line from the pull request step
+        would leave the suite green while the manual-branch fallback became
+        unreachable: an automatic pull request that fails on permissions would
+        no longer push the branch for a human to open by hand, and the comment
+        above it promising the failure is "handled by the fallback step below"
+        would be false.
         """
         for path in self.workflow_files():
             text = path.read_text(encoding="utf-8")
@@ -564,14 +562,14 @@ class WorkflowContractTests(unittest.TestCase):
                     )
 
     def test_the_report_is_shown_even_when_the_run_is_already_failing(self):
-        """The summary step is the one place a red run explains itself.
+        """Append an existing report if the sync fails after creating it.
 
-        Default step conditions mean "only if everything so far worked", which
-        is the opposite of what a report is for. Drop ``always()`` and a run
-        that fails before it -- an unreachable list, an unreadable snapshot --
-        shows a bare red cross with no report, exactly when someone needs to
-        read one. The body already guards on the file existing, so running it
-        on a failed run is safe.
+        The sync writes its report before attempting database and snapshot
+        writes, so a later write error can leave a useful report file while
+        marking the step failed. Without ``always()``, the default success
+        condition skips this append. The body checks whether the file exists,
+        so it is safe after an earlier failure too; the script's error handler
+        also attempts a diagnostic for a pre-report ``SyncError`` or ``OSError``.
         """
         lines = self.workflow.splitlines()
         index = next(
@@ -580,10 +578,17 @@ class WorkflowContractTests(unittest.TestCase):
         )
         self.assertIsNotNone(index, "no step shows the report")
         assert index is not None
+        step = self._step_text(lines, index)
+        self.assertIn("if: always()", step, "the report must be appended even when an earlier step failed")
         self.assertIn(
-            "if: always()",
-            self._step_text(lines, index),
-            "the report must be written even when an earlier step failed",
+            'if [ -f "$RUNNER_TEMP/hackerpolice-sync-report.md" ]; then',
+            step,
+            "a failure before report creation must not make this step fail too",
+        )
+        self.assertIn(
+            'cat "$RUNNER_TEMP/hackerpolice-sync-report.md" >> "$GITHUB_STEP_SUMMARY"',
+            step,
+            "append an existing report to the job summary",
         )
 
     @staticmethod

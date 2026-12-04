@@ -476,11 +476,12 @@ _QUERY_PARAM_IN_TEXT = re.compile(
 # whole rather than parsed.
 #
 # The run before the break character must exclude break characters itself.
-# Spelling it ``[^/@?#]*[<>"'`\s]+[^/@?#]*@`` instead lets a blank match either
-# the class or the repeat, so a run of blanks with no closing ``@`` costs cubic
-# time -- 2,000 characters took 42 seconds, and ``proof`` strings arrive from
-# the upstream list. Anchoring on the first break character keeps the matched
-# span identical while leaving only one way to divide the text.
+# Spelling it ``[^/@?#]*[<>"'`\s]+[^/@?#]*@`` instead lets a blank match the
+# leading class as well as the separator; without a closing ``@``, the engine
+# can split a long blank run among overlapping repeats and backtrack cubically.
+# Proof strings arrive from the upstream list. Requiring the leading class to
+# stop at the first break character preserves the matched span without that
+# ambiguity.
 #
 # The ``//`` is optional after an explicit ``http:``/``https:``, because the
 # slashes are not what hides the credential: ``https:user name:SECRET@h.test``
@@ -1116,11 +1117,10 @@ def _unwrap_github_contents_envelope(document: dict[str, Any]) -> bytes | None:
 def _github_blob_url(source: str, sha: Any) -> str | None:
     """Git Blob API URL for a GitHub Contents API response, or ``None``.
 
-    The Contents API stops returning ``content`` for files over ~1 MB (this
-    list is ~2 MB), so the blob endpoint is the only API strategy that
-    still works -- and the only one that does not depend on
-    ``raw.githubusercontent.com`` being reachable, which makes it a genuinely
-    independent fallback rather than a second link to the same host.
+    The JSON Contents response omits ``content`` for files over ~1 MB (this
+    list is ~2 MB). The blob endpoint is an API fallback that does not depend
+    on ``raw.githubusercontent.com`` being reachable, so it remains independent
+    when a ``download_url`` on that host cannot be fetched.
     """
     if not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{40,64}", sha) is None:
         return None

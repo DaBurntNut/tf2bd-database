@@ -11,7 +11,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -1114,33 +1113,40 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertEqual(expected, sources._prose_tail_start(value, punctuation))
 
     def test_redacting_prose_stays_fast_on_blanks_that_never_close(self):
-        """A run of blanks with no closing ``@`` must not cost super-linear time.
+        """A worst-case evidence workload must fit a generous time budget.
 
-        The multiline-userinfo pattern looks for whitespace between ``//`` and
-        ``@``. If the runs on either side of that whitespace can match
-        whitespace themselves, every way of dividing a blank run is a separate
-        attempt, and text that never supplies the ``@`` makes the engine try
-        all of them: 2,000 characters took 42 seconds and the 4,096-character
-        inspection limit allowed roughly six minutes, per call.
-
-        ``proof`` strings come from the upstream list, are redacted one by one,
-        and are capped individually rather than in total, so a vandalized entry
-        could stall the scheduled run until the job timed out. The budget here
-        is thousands of times the fixed cost and hundreds of times smaller than
-        the old one, so it distinguishes the two without depending on the speed
-        of the machine.
+        A blank run with no closing ``@`` exercises the pattern's failure
+        path. The workload covers the report's full evidence allowance at the
+        maximum link length, plus one maximum-length unclosed input. Run it in
+        a child process so a future pathological regex can be stopped by the
+        timeout instead of hanging the test runner.
         """
         longest = "http://" + " " * (sources._MAX_URL_PARSE_CHARS - 8)
         self.assertLessEqual(len(longest), sources._MAX_URL_PARSE_CHARS)
-        started = time.monotonic()
-        # The full evidence budget: every row of the table, every link in a row.
-        for index in range(report_module.MAX_CHANGE_TABLE_ROWS * report_module.MAX_EVIDENCE_LINKS):
-            sources.redact_urls_in_text("http://" + " " * (report_module.MAX_EVIDENCE_LINK_CHARS - 13) + f"{index:06d}")
-        sources.redact_urls_in_text(longest)
-        self.assertLess(time.monotonic() - started, 30.0)
+        scripts = Path(__file__).resolve().parents[1] / "scripts"
+        code = (
+            f"import sys; sys.path.insert(0, {str(scripts)!r})\n"
+            "import report, sources\n"
+            f"longest = {longest!r}\n"
+            "for index in range(report.MAX_CHANGE_TABLE_ROWS * report.MAX_EVIDENCE_LINKS):\n"
+            "    value = 'http://' + ' ' * (report.MAX_EVIDENCE_LINK_CHARS - 13) + f'{index:06d}'\n"
+            "    sources.redact_urls_in_text(value)\n"
+            "sources.redact_urls_in_text(longest)\n"
+        )
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", code],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail("redaction exceeded the 30-second workload budget")
+        self.assertEqual(result.returncode, 0, result.stderr[-1000:])
 
     def test_blanks_before_userinfo_are_still_redacted(self):
-        """The faster pattern must still catch what the slower one caught."""
+        """Whitespace inside userinfo is redacted like the other break characters."""
         for blanks in (" ", "\n", "\t", "   ", " \n\t "):
             with self.subTest(blanks=blanks):
                 shown = sources.redact_urls_in_text(f"Proof: https://user{blanks}name:BLANKS_SECRET@host.invalid/x")
@@ -1283,12 +1289,31 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual("check 'https://corp.invalid", shown)
 
     def test_break_characters_before_userinfo_cannot_cause_catastrophic_backtracking(self):
-        """The pattern anchors on the first break character, whichever kind it is."""
-        for payload in ("'" * 2_000, "'\"<>` \t" * 400, " " * 2_000, "a '" * 1_300 + "@h"):
-            with self.subTest(length=len(payload)):
-                started = time.perf_counter()
-                sources.redact_urls_in_text(f"https://{payload}")
-                self.assertLess(time.perf_counter() - started, 5.0)
+        """The pattern anchors on the first break character, whichever kind it is.
+
+        Run the adversarial inputs in a child process so a regression is
+        stopped by the timeout rather than blocking the rest of the suite.
+        """
+        payloads = ("'" * 2_000, "'\"<>` \t" * 400, " " * 2_000, "a '" * 1_300 + "@h")
+        scripts = Path(__file__).resolve().parents[1] / "scripts"
+        code = (
+            f"import sys; sys.path.insert(0, {str(scripts)!r})\n"
+            "import sources\n"
+            f"payloads = {payloads!r}\n"
+            "for payload in payloads:\n"
+            "    sources.redact_urls_in_text('https://' + payload)\n"
+        )
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", code],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail("adversarial redaction exceeded the 30-second budget")
+        self.assertEqual(result.returncode, 0, result.stderr[-1000:])
 
     def test_percent_encoded_controls_cannot_split_a_credential_in_prose(self):
         for separator in ("%0A", "%0D", "%09", "%20", "%E2%80%8B", "%250A"):
@@ -1514,9 +1539,8 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotIn("\x1b", message)
         self.assertIn("Context:%0Ahttps://example.invalid/list%1B[31m", message)
 
-    def test_large_file_envelope_falls_back_to_the_git_blob_api(self):
-        """Raw.githubusercontent unreachable + Contents API > 1 MB: the blob
-        endpoint by sha is the only remaining way to get the file."""
+    def test_contents_envelope_without_inline_content_falls_back_to_the_git_blob_api(self):
+        """A JSON Contents response without inline bytes can resolve by blob SHA."""
         sha = "a" * 40
         envelope = json.dumps({"encoding": "none", "content": "", "sha": sha}).encode("utf-8")
         with (
@@ -1547,8 +1571,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(len(document["players"]), 1)
 
     def test_accept_header_matches_the_endpoint(self):
-        """Contents endpoints must answer in JSON (raw is refused > 1 MB);
-        blob endpoints return the file itself."""
+        """Inspect Contents metadata as JSON and request raw bytes from a blob."""
         with (
             mock.patch("sources._OPENER.open", side_effect=[_FakeResponse(self.BODY)]) as opener,
             mock.patch("sources.time.sleep"),

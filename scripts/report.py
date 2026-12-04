@@ -465,12 +465,12 @@ def _evidence_link_status(link: str) -> tuple[str, bool]:
 #
 # Why it is worth a module global: a report is re-rendered once per shrink
 # rung while it shrinks to fit, and each render processes every proof value
-# shown plus every value checked for a clickable-link note. Redaction is the
-# most expensive work in the renderer (it parses and re-encodes URLs, decodes
-# entities and walks nested layers), and it is a pure function of the link
-# text -- so the same links were being redacted over and over. The cache is
-# cleared by ``render_report``; a caller that uses the renderers directly
-# still gets correct output, it just does not benefit from the memo.
+# shown plus every value checked for a clickable-link note. Redaction may
+# parse and re-encode URLs, decode entities or inspect nested layers; because
+# it is a pure function of the link text, the cache lets later renders reuse the
+# result instead of repeating that work. The cache is cleared by
+# ``render_report``; a caller that uses the renderers directly still gets
+# correct output, it just does not benefit from the memo.
 _EVIDENCE_STATUS_CACHE: dict[str, tuple[str, bool]] = {}
 # Bounds the memo: a hostile list cannot grow it without limit during one report.
 _MAX_EVIDENCE_STATUS_CACHE = 20_000
@@ -548,9 +548,8 @@ def _count(value: int) -> str:
 def _overflow_note(total: int, limit: int, singular: str, plural_form: str) -> str | None:
     """The "and N more" note for a table whose body was cut to ``limit`` rows.
 
-    Callers cut the SEQUENCE first and render only ``limit`` rows: building
-    every row and throwing all but a hundred away cost 2.3 s for a 50,000-row
-    run, to produce a 46 kB report either way.
+    Table builders render only the requested prefix, then use this helper to
+    describe omitted rows. Hidden rows therefore do not need report-row text.
     """
     if total <= limit:
         return None
@@ -1094,9 +1093,9 @@ def _prepare_changes(info: RunInfo) -> tuple[list[Change], list[Change]]:
 
     Numeric order means the same run always renders the same table, and the
     reader can find an ID at a glance (changes arrive in database order).
-    Computed once per report: the body is rendered up to ten times while it
-    shrinks to fit, and re-sorting every change each time cost 1.6 s on a
-    100,000-change run.
+    The body may be rendered repeatedly with smaller row limits while it
+    shrinks to fit, so prepare the ordering once rather than sorting the same
+    changes on each pass.
     """
     return (
         sorted((change for change in info.changes if change.kind == "promote"), key=_change_sort_key),

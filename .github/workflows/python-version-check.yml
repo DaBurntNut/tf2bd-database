@@ -30,12 +30,10 @@ name: Python version check
 
 on:
   schedule:
-    # Nominally 06:00 UTC on the 1st. Read it as "once a month", never as a
-    # clock: GitHub queues scheduled jobs, and the sync workflow's own comment
-    # records runs starting a median of 0.9 and 8.5 hours late. Nothing here
-    # depends on the time, or on landing clear of the daily sync -- this job
-    # copies the database and snapshot into a temporary directory and never
-    # writes to either, so the two cannot collide whatever order they run in.
+    # Nominally 06:00 UTC on the 1st. GitHub may delay scheduled jobs, so read
+    # this as a monthly run, not a precise time. Nothing here depends on running
+    # before or after the daily sync: this job copies the database and snapshot
+    # into a temporary directory and never writes either, so they cannot collide.
     - cron: "0 6 1 * *"
   workflow_dispatch:
     inputs:
