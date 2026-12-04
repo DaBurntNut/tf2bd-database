@@ -215,28 +215,28 @@ _OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler)
 
 
 def _declared_length(response: object) -> int | None:
-    """Usable ``Content-Length`` of a response, or ``None`` when absent/invalid."""
+    """Return the parsed length, an over-limit sentinel, or ``None`` if absent/invalid."""
     response_headers = getattr(response, "headers", None)
     declared = response_headers.get("Content-Length") if response_headers is not None else None
     # Accept only ASCII digits in Content-Length.
     if isinstance(declared, str) and declared.isascii() and declared.isdigit():
-        # Bound the digits before int(): a hostile header with thousands of
-        # digits would otherwise trip Python's int-conversion limit and turn a
-        # malformed header into a ValueError traceback. Ten digits is ~10 GB,
-        # far beyond the byte cap, so a longer value is simply "too large".
+        # Bound significant digits before int(): a hostile header with thousands
+        # of nonzero digits could exceed Python's conversion limit. Ten significant
+        # digits can describe almost 10 GB, already above the byte cap; longer
+        # values are represented by an over-limit sentinel. Leading zeros do not
+        # count toward this bound.
         significant = declared.lstrip("0") or "0"
         return int(significant) if len(significant) <= 10 else MAX_SOURCE_BYTES + 1
     return None
 
 
 def _unusable_preview(value: Any) -> str:
-    """How an unusable steamid is shown to a reader.
+    """Return a readable preview of an unusable SteamID value.
 
-    A plain printable string is shown as written -- ``[U:1:-836357311]`` is
-    what the reader will search the file for, and quoting it as a Python
-    repr only gets in the way. Anything else (a number, an object, a value
-    carrying control or direction-changing characters) goes through the
-    bounded, escaped preview, which is also what keeps this safe.
+    A short printable string is shown as written so a reader can search for
+    it in the source file. Other values go through ``_shown``, which bounds
+    string previews, summarizes JSON containers, and makes control characters
+    visible in string representations.
     """
     if isinstance(value, str) and value.isprintable() and len(value) <= MAX_SKIPPED_EXAMPLES_CHARS:
         return value

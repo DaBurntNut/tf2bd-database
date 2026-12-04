@@ -473,13 +473,14 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
 
 
 def _shown(value: Any) -> str:
-    """A bounded, quoted preview so one bad entry cannot flood the log or RAM.
+    """Return a bounded preview so one bad entry cannot flood the log or RAM.
 
     Strings are sliced before ``repr``: clipping its result afterward still
-    allocated an escaped copy of an attacker-supplied 64 MiB value. JSON
-    arrays/objects are summarized by shape rather than fully rendered for the
-    same reason. ``repr`` rather than ``str`` keeps short scalar values safe: a
-    newline cannot start a fake log line and an ESC cannot repaint the terminal.
+    allocates an escaped copy of an attacker-supplied 64 MiB value. JSON
+    arrays and objects are summarized by shape rather than fully rendered for
+    the same reason. String previews use ``repr`` so newlines cannot start
+    fake log lines and ESC characters cannot repaint the terminal; other
+    scalar values use their bounded representation.
     """
     if isinstance(value, str):
         preview = _redact_diagnostic_preview(value, MAX_SHOWN_VALUE_CHARS - 1)
@@ -762,12 +763,11 @@ def steam_profile_url(steamid: Any) -> str | None:
 
 
 def steam_history_url(steamid: Any) -> str | None:
-    """SteamHistory profile page for a SteamID, or ``None`` if unusable.
+    """Return the SteamHistory URL for a SteamID, or ``None`` if unusable.
 
-    SteamHistory archives a profile's past names, avatars and bans, so it keeps
-    working after the player renames themselves: ``[U:1:269327660]`` ->
-    ``https://steamhistory.net/id/76561198229593388`` (same SteamID64 as the
-    Steam Community permalink).
+    The URL uses the same SteamID64 as the Steam Community profile link:
+    ``[U:1:269327660]`` -> ``https://steamhistory.net/id/76561198229593388``.
+    It is derived from the ID rather than the player's current name.
     """
     id64 = steamid64(steamid)
     return None if id64 is None else f"https://steamhistory.net/id/{id64}"

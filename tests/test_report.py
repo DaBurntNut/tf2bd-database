@@ -435,7 +435,7 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("ghp_SECRET", report)
 
     def test_every_change_row_links_the_player_to_steamhistory(self):
-        """Reviewers can open the archived profile (past names, bans) in one click."""
+        """Each change row uses the SteamID64-based SteamHistory URL."""
         promote = Change("[U:1:100]", "a", ("suspicious",), ("cheater",))
         demote = Change("[U:1:200]", "b", ("cheater",), ("racist",), kind="demote")
         report = render_report(self.info([promote, demote]))
@@ -525,7 +525,7 @@ class ReportTests(unittest.TestCase):
         )
 
     def test_normalized_file_is_reported_instead_of_no_changes(self):
-        """The sync always writes entries in canonical form.
+        """The sync serializes database writes in its canonical JSON format.
 
         A hand-appended entry is re-sorted without any tag changing: the file
         in the pull request differs, so the body must not claim "No changes".
@@ -2338,11 +2338,10 @@ class CapBoundaryTests(unittest.TestCase):
         self.assertEqual(display_path("a\u2028b"), "a\\u2028b")
 
     def test_a_youtube_link_targets_its_short_form(self):
-        """YouTube's own short domain is a faithful alias of the same video.
+        """The normalizer uses the short URL form for recognized YouTube links.
 
-        The LABEL stays uniform (see below); the TARGET uses the short form, so
-        the raw markdown is no longer than it was before and nothing raw sits in
-        the visible text.
+        The label stays uniform (see the evidence-label tests below), and the
+        target retains the video ID in the short form.
         """
         for link, expected in (
             ("https://www.youtube.com/watch?v=DXQ5gEDIhzE", "https://youtu.be/DXQ5gEDIhzE"),
@@ -2379,12 +2378,11 @@ class CapBoundaryTests(unittest.TestCase):
                 self.assertEqual(report_module._youtube_short_url(link), expected)
 
     def test_a_timestamp_without_a_seconds_part_is_still_a_timestamp(self):
-        """YouTube reads t=5m as 5:00 and t=1h30m as 1:30:00.
+        """The parser preserves minute-only and hour/minute timestamps.
 
-        These used to be dropped because the pattern demanded a trailing
-        seconds count, so a proof citing a moment in a long video silently
-        lost the moment and opened at 0:00 -- the one thing the rewrite
-        promises not to do.
+        The earlier pattern required a seconds component and dropped these
+        forms, so the normalized URL lost the supplied position. Keep the
+        timestamp value when rewriting each accepted form.
         """
         for value, expected in (
             ("2h", "https://youtu.be/DXQ5gEDIhzE?t=2h"),
@@ -2400,9 +2398,9 @@ class CapBoundaryTests(unittest.TestCase):
     def test_a_value_that_is_not_a_time_is_never_pasted_into_the_link(self):
         """Widening the accepted forms must not let arbitrary text through.
 
-        Each of these is rejected for its own reason: no digit at all, a unit
-        with no count, units out of order or repeated, the colon form YouTube
-        does not read, a sign or a decimal point, and an uppercase unit.
+        Each is rejected for a specific reason: no digits, a unit without a
+        count, units out of order or repeated, the colon form this parser does
+        not accept, a sign or decimal point, or an uppercase unit.
         """
         for value in (
             "",
@@ -2419,8 +2417,7 @@ class CapBoundaryTests(unittest.TestCase):
             "1.5",
             "1H30M",
             "5S",
-            # A single unit in the wrong case: the pattern is case-sensitive
-            # because YouTube's is, and "1H" is not a time YouTube reads.
+            # This parser is case-sensitive; uppercase units do not match.
             "1H",
             "2M",
             "3S",
@@ -2443,8 +2440,8 @@ class CapBoundaryTests(unittest.TestCase):
         """Two positions cannot both be the moment a proof means.
 
         Passing every match through produced links like ``?t=42s&t=1m30s``,
-        which leaves the reader guessing which one YouTube honors and
-        contradicts the single timestamp this function promises.
+        leaving multiple positions in the short URL despite this function's
+        contract to preserve only one timestamp.
         """
         for link, expected in (
             ("https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=42s&t=1m30s", "https://youtu.be/DXQ5gEDIhzE?t=42s"),
@@ -2461,12 +2458,10 @@ class CapBoundaryTests(unittest.TestCase):
         self.assertEqual(report_module._youtube_short_url(flood), "https://youtu.be/DXQ5gEDIhzE?t=1s")
 
     def test_the_moment_is_always_written_back_as_t(self):
-        """``start`` is the embed player's spelling; the output is a short link.
+        """The normalizer accepts ``start`` and writes the output key as ``t``.
 
-        An embed or live URL carries the moment as ``start``. Copying that
-        spelling onto youtu.be hands the reviewer a link that quietly opens at
-        0:00, because the short domain reads ``t``. Only the key changes; the
-        value is carried across untouched.
+        These cases cover embed, live, and watch URLs. The normalized URL
+        preserves the timestamp value while changing its key to ``t``.
         """
         for link, expected in (
             ("https://www.youtube.com/embed/DXQ5gEDIhzE?start=90", "https://youtu.be/DXQ5gEDIhzE?t=90"),
@@ -2684,10 +2679,9 @@ class RenderMemoTests(unittest.TestCase):
     def test_a_link_is_redacted_once_across_repeated_renders(self):
         """Redacting a proof link twice for the same report is wasted work.
 
-        Redaction is the most expensive step in the renderer (it parses and
-        re-encodes URLs, decodes entities and walks nested layers) and it is a
-        pure function of the link text, so a second sighting must reuse the first
-        answer rather than recompute it.
+        Redaction may parse and re-encode URLs, decode entities, and inspect
+        nested layers. Because it is a pure function of the link text, a second
+        sighting can reuse the first result instead of repeating that work.
         """
         change = Change(
             "[U:1:1]",

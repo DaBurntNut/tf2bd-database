@@ -32,8 +32,8 @@ line-length = 120
 # cannot parse. This syntax is intentional while the workflow targets Python
 # 3.14 or newer. The monthly check only proposes newer series and does not
 # change this setting. Lowering the runtime pin below 3.14 requires
-# parenthesizing these handlers first. Search for ``except `` rather than
-# relying on a count; an earlier count became stale.
+# parenthesizing each affected handler first. Search for ``except `` rather
+# than relying on a count; an earlier count became stale.
 target-version = "py314"
 
 [tool.ruff.lint]
@@ -75,7 +75,7 @@ branch = true
 source = ["scripts"]
 
 [tool.coverage.report]
-# Keep the suite above a 95% floor without requiring tests for unreachable code.
+# Require at least 95% measured coverage; complete coverage is not the gate.
 # Coverage measures execution, not verification, and has two relevant limits:
 #   * A conditional expression (``a if cond else b``) is one line and has no
 #     branch arcs, so the line may appear covered when only one outcome ran.

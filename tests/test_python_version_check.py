@@ -1,10 +1,11 @@
 """Tests for the monthly Python version check.
 
-This bot's whole job is to decide, unattended, that a new runtime is safe for
-the one that rewrites a published database. The decision it must never get
-wrong is the false "yes": proposing a version a tool does not support. Most of
-what follows pushes it toward "no" -- missing classifiers, prereleases,
-malformed metadata -- and checks it stays there.
+The checker proposes a Python series only when every pinned CI tool's PyPI
+classifiers declare support for it. Its critical false positive is proposing
+an unsupported series. These tests cover missing classifiers, prereleases,
+malformed metadata, and other inputs that must not produce a proposal. When
+an upgrade is proposed, the workflow also runs the full suite and a real-sync
+comparison.
 """
 
 from __future__ import annotations

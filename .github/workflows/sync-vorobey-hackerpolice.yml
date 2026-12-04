@@ -131,8 +131,8 @@ jobs:
         run: python3 -m bandit -q -r scripts
 
       - name: Run unit tests under the coverage gate
-        # The floor is fail_under in pyproject.toml (95%), not 100%: the
-        # gate must not demand a test for a branch that cannot be reached.
+        # Require at least 95% measured coverage, as set by fail_under in
+        # pyproject.toml; the gate does not require complete coverage.
         run: |
           python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m unittest discover -s tests -v
           python3 -m coverage report

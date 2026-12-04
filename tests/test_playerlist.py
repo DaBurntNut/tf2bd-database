@@ -209,7 +209,7 @@ class NormalizeSteamIdTests(unittest.TestCase):
         self.assertIsNone(normalize_steamid(int("9" * 400)))
 
     def test_steam_history_url(self):
-        # SteamHistory uses the same SteamID64 on its /id/ page.
+        # The generated /id/ URL uses SteamID64.
         self.assertEqual(steam_history_url("[U:1:269327660]"), "https://steamhistory.net/id/76561198229593388")
         self.assertEqual(steam_history_url("STEAM_0:1:865008"), "https://steamhistory.net/id/76561197961995745")
         self.assertEqual(steam_history_url(76561198229593388), "https://steamhistory.net/id/76561198229593388")

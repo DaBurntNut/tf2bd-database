@@ -343,11 +343,11 @@ def _markdown_link(url: str, label: str) -> str:
     return f"[{label}]({encoded})"
 
 
-# YouTube hosts that serve video pages, and the path forms carrying the video id.
+# YouTube hostnames accepted by the URL normalizer.
 _YOUTUBE_HOSTS = frozenset(
     {"youtube.com", "www.youtube.com", "m.youtube.com", "youtube-nocookie.com", "www.youtube-nocookie.com"}
 )
-# ``/shorts/<id>``, ``/embed/<id>``, ``/live/<id>`` and the legacy ``/v/<id>``.
+# ``/shorts/<id>``, ``/embed/<id>``, ``/live/<id>``, and ``/v/<id>``.
 _YOUTUBE_ID_PATH = re.compile(r"^/(?:shorts|embed|live|v)/(?P<id>[A-Za-z0-9_-]+)$", re.ASCII)
 # The already-short host. Its query is filtered like any other, so a share tag
 # cannot survive just because the proof link happened to use the short spelling.
@@ -355,19 +355,17 @@ _YOUTUBE_SHORT = re.compile(r"^https?://youtu\.be/(?P<id>[A-Za-z0-9_-]+)(?:\?(?P
 _VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]+$", re.ASCII)
 # The exact shape normalize_steamid emits; anything else is untrusted text.
 _CANONICAL_STEAMID = re.compile(r"^\[U:1:\d+\]$", re.ASCII)
-# Query keys that name a position in the video, and the forms YouTube accepts
-# for one: bare seconds ("42"), any of the hour/minute/second units in that
-# order ("42s", "5m", "2h", "1h30m", "1m30s", "1h2m3s"), and a trailing count
-# with the "s" left off ("1h30"). At least one digit is required, so an empty
-# or unit-only value is not a timestamp; the colon form ("1:30") is not one
-# either, because YouTube does not accept it. Anything else is dropped rather
-# than pasted into the link.
+# The renderer treats ``t`` and ``start`` as timestamp keys. This parser accepts
+# bare ASCII seconds ("42" or "42s") and ordered hour/minute/second components
+# ("2h", "5m", "1h30m", "1m30s", "1h2m3s"); the final seconds count may omit
+# its "s" ("1h30"). Empty, unit-only, and colon-form values such as "1:30" are
+# rejected. Other values are dropped rather than copied into the short URL.
 _YOUTUBE_TIMESTAMP_KEYS = frozenset({"t", "start"})
 _YOUTUBE_TIME = re.compile(r"^(?=\d)(?:\d+h)?(?:\d+m)?(?:\d+s?)?$", re.ASCII)
 
 
 def _youtube_short_url(link: str) -> str | None:
-    """Return a canonical ``youtu.be`` URL for a supported YouTube link.
+    """Return a canonical ``youtu.be`` URL for a recognized YouTube link.
 
     Recognizes ``youtu.be`` and the exact hosts in ``_YOUTUBE_HOSTS``. Long
     URLs must use ``/watch?v=...`` or a path in ``_YOUTUBE_ID_PATH``; video IDs
@@ -567,10 +565,10 @@ def _profile_cell(steamid: str) -> str:
 
 
 def _steam_history_cell(steamid: str) -> str:
-    """SteamHistory page for one SteamID, or ``-`` if it cannot be built.
+    """Render the SteamHistory URL for one SteamID, or ``-`` if unusable.
 
-    SteamHistory keeps a profile's history (past names, avatars, bans), so the
-    reviewer can see who a demoted or promoted player is even after a rename.
+    The link is generated from SteamID64 rather than the player's display
+    name, so the target does not change when the name in the database changes.
     """
     return _permalink_cell(steam_history_url(steamid), "SteamHistory")
 
@@ -581,8 +579,8 @@ def render_removed_table(steamids: Sequence[str], limit: int = MAX_REMOVED_TABLE
     Vorobey's list records no player names, so the table is
     ``| SteamID | Profile Link | SteamHistory |``: the supplied ID (normally
     canonical ``[U:1:x]`` from the index), the Steam Community profile
-    *permalink* and the SteamHistory page (both SteamID64 URLs, so they keep
-    working even when the player renames themselves). The default limit is 300
+    *permalink* and the SteamHistory URL, both built from SteamID64 rather than
+    a player-selected name. The default limit is 300
     rows; callers may pass a smaller limit when shrinking the body, and an
     overflow note counts
     the rows omitted by that table cap. A final report-level cut is separate

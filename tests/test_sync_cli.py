@@ -1320,9 +1320,9 @@ class CliTests(TempDirTestCase):
 
         Every existing check compares contents, which a pointless rewrite
         passes: the bot would replace both files with byte-for-byte copies of
-        themselves and no assertion would notice. The atomic write swaps a
-        temporary file into place, so a rewrite always lands on a new inode
-        and a new mtime -- that is what makes "did not touch it" checkable.
+        themselves and no assertion would notice. Atomic replacement gives
+        the destination a different inode even when the bytes and size are
+        unchanged. The fingerprint below also records its modification time.
 
         It matters beyond tidiness: a successful no-op run should leave the
         worktree alone rather than replacing the database and the large

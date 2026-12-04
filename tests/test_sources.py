@@ -245,7 +245,7 @@ class SourceFetchTests(unittest.TestCase):
             self.assertEqual(urlopen.call_count, 1)  # Only the API envelope was fetched.
 
     def test_cross_origin_https_download_urls_are_never_followed(self):
-        """An API response cannot make the sync job probe unrelated HTTPS hosts."""
+        """A Contents response cannot choose an unrelated direct download host."""
         for bad_url in (
             "https://attacker.invalid/raw.json",
             "https://user:secret@example.invalid/raw.json",
@@ -262,14 +262,14 @@ class SourceFetchTests(unittest.TestCase):
                     load_first_available_raw([self.URL])
                 self.assertEqual(urlopen.call_count, 1)  # The response URL was not followed.
 
-    def test_the_contents_api_may_only_hand_off_to_githubs_raw_host(self):
-        """The redirect guard, exercised with the address the bot really uses.
+    def test_the_contents_api_allowlist_accepts_same_origin_and_github_raw(self):
+        """The Contents API download allowlist accepts the shipped source.
 
-        Every other case here starts from the example.invalid fixture, so the
-        one branch that only exists for api.github.com was never tested from
-        api.github.com: loosening it to allow ANY destination from that host
-        left the whole suite green. The source is taken from the shipped list
-        rather than retyped, so it cannot drift away from the real one.
+        Other download-URL cases use ``example.invalid`` and do not exercise
+        the ``api.github.com`` exception. This test uses the shipped endpoint
+        so broadening the exception to any destination is caught. The source
+        is taken from the shipped list rather than retyped, so it cannot
+        drift from the configured endpoint.
         """
         api = next(url for url in sources.DEFAULT_SOURCES if urllib.parse.urlsplit(url).hostname == "api.github.com")
         self.assertTrue(sources._allowed_download_url(api, "https://raw.githubusercontent.com/Nocrex/Tom/x.json"))
@@ -2195,13 +2195,12 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(raw, self.BODY)
 
     def test_the_content_length_digit_cap_is_exact(self):
-        """Ten digits is the longest header still believed, not the first refused.
+        """The parser accepts ten significant digits and uses a sentinel beyond them.
 
-        The cap exists so a header of thousands of digits cannot turn into an
-        int-conversion error. One digit past it the response is treated as
-        oversized, which is a refusal -- so reading the boundary one place out
-        would either refuse a legitimate length or attempt the conversion the
-        cap exists to prevent.
+        The bound prevents an arbitrarily long significant value from reaching ``int()``.
+        Values with more than ten significant digits are represented by the
+        over-limit sentinel; the test pins the last exact value and the first
+        sentinel case. Leading zeros do not increase the significant-digit count.
         """
         for header, expected in (
             ("9" * 10, 9_999_999_999),

@@ -132,17 +132,16 @@ omitted count. The change record retains the shown values and that count, not
 the remaining values. Clickable URLs use the label `proof` when there is one
 shown value, or `proof N` for their position when several values are shown,
 regardless of destination. A URL that passes the safety checks links to its
-upstream address; a recognized YouTube video link is rewritten to YouTube's
-short form (`https://youtu.be/<id>`), a faithful alias that keeps the Markdown
-short.
+upstream address; a recognized YouTube video link is normalized to the
+short-link form (`https://youtu.be/<id>`), with its video ID retained.
 Oversized, malformed or credential-redacted values are shown as inert text or
 code instead of clickable links, and may be shortened.
 
 For YouTube URL forms the renderer recognizes—including watch links, `youtu.be`,
 and `/shorts/`, `/embed/`, `/live/` or `/v/` paths—it keeps the video ID and the
-first valid timestamp, if present. The timestamp may arrive as `t` or the embed
-player's `start`; it is always written back as `t`, the parameter the short
-domain reads. Other parameters are dropped, including the `si=` share tag, so
+first valid timestamp, if present. The renderer accepts `t` or `start` as the
+timestamp key and writes a retained value with the `t` key. Other parameters
+are dropped, including the `si=` share tag, so
 `youtu.be/ID?si=abc` → `youtu.be/ID`,
 `youtu.be/ID?si=abc&t=326` → `youtu.be/ID?t=326` and
 `youtube.com/embed/ID?start=90` → `youtu.be/ID?t=90`. No timestamp is invented.

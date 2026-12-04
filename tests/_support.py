@@ -2,7 +2,7 @@
 
 Importing this module isolates tests from the runner's GITHUB_OUTPUT file and
 its job summary (GITHUB_STEP_SUMMARY) and puts the production scripts on
-sys.path. Test discovery imports this module from each focused test module.
+sys.path. Each discovered ``test_*.py`` module imports this helper.
 """
 
 from __future__ import annotations
