@@ -793,9 +793,9 @@ class RunInfo:
     # Report the snapshot path actually used.
     snapshot_path: Path | None = None
     # Problems validate() found in the database. Warnings only -- an error
-    # aborts the run before a report is ever rendered. These reach the reader
-    # only here and in the Actions log, and a green run that published nothing
-    # is not one anyone opens.
+    # aborts the run before a report is ever rendered. The workflow shows this
+    # report in the job summary and uses it as a PR body when one is opened;
+    # validation warnings are also logged by the sync CLI.
     database_warnings: tuple[str, ...] = ()
     # Warnings validate() counted but did not keep, so the report can say so.
     database_warnings_omitted: int = 0
@@ -920,10 +920,9 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
     """Surface validate() warnings where the reader actually looks.
 
     Nothing here blocks the sync -- these are warnings, and an error would
-    have aborted the run before any report existed. They are published
-    because the alternative is invisible: the Actions log is the only other
-    place they appear, and nobody reads it on a day the bot had nothing to
-    report.
+    have aborted the run before any report existed. The workflow appends this
+    report to the job summary even when there is no pull request; the sync CLI
+    also logs validation warnings.
     """
     if not info.database_warnings:
         return []

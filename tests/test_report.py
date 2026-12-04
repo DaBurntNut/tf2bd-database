@@ -2830,11 +2830,12 @@ class UnreadableRowTests(unittest.TestCase):
 
 
 class DatabaseWarningTests(unittest.TestCase):
-    """validate() warnings have to reach the reader.
+    """validate() warnings are part of the report shown to the reader.
 
-    They appeared only in the Actions log, and on a day upstream did not
-    change there is no pull request and nobody opens the log, so a bad entry
-    could sit in the file unnoticed indefinitely.
+    The workflow includes this report in the job summary and uses it as the
+    pull-request body when one is opened, so warnings remain visible on runs
+    with no changes to publish. CLI tests separately pin the warning wiring;
+    this class covers rendering.
     """
 
     def info(self, **kwargs):

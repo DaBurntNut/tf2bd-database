@@ -194,13 +194,14 @@ than from the raw totals, so the line can never contradict itself.
   A file that is not UTF-8 is reported as an encoding problem rather than as
   invalid JSON, and a UTF-8 byte-order mark is accepted (and preserved in the
   snapshot).
-- **Bounded reads** — HTTPS only (a redirect downgrade or a URL over 4,096
-  characters is refused); API-provided follow-up URLs stay on the same origin,
-  except GitHub Contents API downloads from `api.github.com` to
-  `raw.githubusercontent.com`. Downloads are capped at 64 MiB, 30 s and 3
-  attempts before trying the next fallback. The same 64 MiB cap applies to
-  database, snapshot and local-source files. FIFOs/devices are refused before
-  reading, so a local path cannot hang the run or stream indefinitely.
+- **Bounded reads** — remote sources must use HTTPS; redirect downgrades and
+  URLs over 4,096 characters are refused. API-provided follow-up URLs stay on
+  the same origin except for GitHub Contents API downloads from `api.github.com`
+  to `raw.githubusercontent.com`. Responses are capped at 64 MiB; each request
+  has a 30-second timeout, and transient failures get up to 3 attempts before
+  the next fallback. Database, snapshot and local-source files use the same
+  64 MiB cap. FIFOs and devices are refused before reading: a FIFO cannot
+  block the run, and a device cannot stream without bound.
   Credentials in a URL (including nested links in proof text) are redacted before
   anything is printed or published; overlong URLs are omitted before parsing,
   and a URL cannot ping a user with `@handle`. A malformed `Content-Length`
@@ -239,22 +240,20 @@ than from the raw totals, so the line can never contradict itself.
   someone else's repository cannot run code here with a write token.
 - **Least-privilege workflow** — the workflow itself grants no permissions at
   all (`permissions: {}`); each job opts in to exactly what it needs, so a job
-  added later cannot inherit a write token by accident. The checks job does not
-  even fetch the Git history it never reads.
+  added later cannot inherit a write token by accident. The checks job fetches
+  a shallow checkout (one commit), not the full Git history.
 
 ## If the daily run seems to have stopped
 
-GitHub disables scheduled workflows in a public repository after 60 days with
-no repository activity. It does this silently — no email, no failed run, no
-entry in the log; the daily sync simply stops happening. This repository has
-never been quiet that long, but a cheater list that nobody touches for two
-months is exactly the case where it would bite, and the symptom looks like a
-broken bot rather than a paused one.
+GitHub automatically disables scheduled workflows in public repositories
+after 60 days without repository activity. Once disabled, the workflow no
+longer receives scheduled runs. This can leave the daily sync paused during a
+quiet period, even though the bot is still needed.
 
 So if the syncs have gone missing, check **Actions** before reading any code:
-a workflow switched off this way is grayed out there, and one click re-enables
-it (`gh workflow enable "Sync Vorobey hackerpolice"` does the same). Filtering
-the run list by the `schedule` event shows when the last automatic run was.
+open the workflow and use **Enable workflow**, or run
+`gh workflow enable "Sync Vorobey hackerpolice"`. Filtering the run list by
+the `schedule` event shows when the last automatic run was.
 
 ## Run it yourself
 
