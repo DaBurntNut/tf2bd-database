@@ -210,8 +210,8 @@ than from the raw totals, so the line can never contradict itself.
   mention. A malformed `Content-Length`
   header cannot crash a fetch, and a recognized non-HTTP(S) URL scheme such as
   `ftp://` is reported as unsupported instead of as a missing local file.
-- **Safe messages** — untrusted values that reach logs or pull-request output
-  are sanitized and bounded. Log previews escape controls so they cannot add
+- **Safe messages** — the sync's diagnostic and report renderers sanitize and
+  bound input-derived values. Log previews escape controls so they cannot add
   lines or terminal control sequences. The report neutralizes bidirectional
   controls and most invisible format characters, preserving joiners used in
   scripts and emoji; Markdown escaping keeps names and paths from creating
