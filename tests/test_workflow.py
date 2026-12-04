@@ -918,6 +918,53 @@ class WorkflowContractTests(unittest.TestCase):
         for watched in ("scripts/**", "tests/**", ".github/workflows/sync-vorobey-hackerpolice.yml"):
             self.assertIn(watched, self.workflow)
 
+    def test_default_branch_push_trigger_matches_only_the_two_data_paths(self):
+        """One default-branch push event covers both files without watching the rest of the repo."""
+        self.assertEqual(self.workflow.count("\n  push:\n"), 1, "there must be one push event, not one per file")
+        push = self.workflow.split("\n  push:\n", 1)[1].split("\n  workflow_dispatch:\n", 1)[0]
+        branches = push.split("    branches:\n", 1)[1].split("    paths:\n", 1)[0]
+        paths = push.split("    paths:\n", 1)[1]
+        self.assertEqual(re.findall(r"^      - ([^\s]+)$", branches, flags=re.MULTILINE), ["master"])
+        patterns = re.findall(r'^      - "([^"]+)"$', paths, flags=re.MULTILINE)
+        self.assertEqual(
+            patterns,
+            ["playerlist.garou3299.json", "snapshot/playerlist.vorobey-hackerpolice.json"],
+        )
+
+        for changed in patterns:
+            with self.subTest(changed=changed):
+                self.assertTrue(any(fnmatch.fnmatchcase(changed, pattern) for pattern in patterns))
+        for unrelated in ("unrelated.txt", "scripts/other.py", "snapshot/other.json"):
+            with self.subTest(unrelated=unrelated):
+                self.assertFalse(any(fnmatch.fnmatchcase(unrelated, pattern) for pattern in patterns))
+
+    def test_a_push_snapshot_change_stops_before_the_sync_and_requests_review(self):
+        sync = self.jobs()["sync"]
+        step = next(
+            (
+                part
+                for part in sync.split("\n      - ")
+                if part.startswith("name: Stop for review if this push changes the snapshot")
+            ),
+            None,
+        )
+        self.assertIsNotNone(step, "pushes need a guard against using a changed snapshot as the demotion baseline")
+        assert step is not None
+        self.assertIn("if: github.event_name == 'push'", step)
+        self.assertIn("PUSH_BEFORE: ${{ github.event.before }}", step)
+        self.assertIn("PUSH_AFTER: ${{ github.sha }}", step)
+        self.assertIn('git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" "$PUSH_AFTER"', step)
+        self.assertIn('git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"', step)
+        self.assertIn("The saved snapshot changed in this push; the sync stopped for maintainer review.", step)
+        self.assertIn("Could not verify the snapshot change", step)
+        self.assertIn('>> "$GITHUB_STEP_SUMMARY"', step)
+        self.assertIn("exit 1", step, "an altered or unverifiable baseline must halt this sync")
+        self.assertLess(
+            sync.index("Stop for review if this push changes the snapshot"),
+            sync.index("python3 scripts/sync_vorobey_hackerpolice.py"),
+            "the guard must fail before the sync can use the changed baseline",
+        )
+
 
 # Two tests below ask git itself what it would do with the shipped files:
 # whether a leftover temp file stays unstaged, and whether the JSON data keeps
@@ -1507,11 +1554,10 @@ class RepositoryDataTests(unittest.TestCase):
         the bot deleting a large share of the database after an upstream
         hiccup.
 
-        ``MODE`` is the third. A scheduled run must resolve to pull-request so
-        the nightly bot proposes rather than commits; the manual dropdown is the
-        only way to reach commit mode. Losing the ``github.event_name`` half of
-        that expression would let a scheduled run write straight to the default
-        branch.
+        ``MODE`` is the third. Push and scheduled runs must resolve to
+        pull-request so automatic runs propose rather than commit; the manual
+        dropdown is the only way to reach commit mode. Without that fallback, a
+        push event has no ``inputs.mode`` and could take an unintended path.
 
         All three are one-line expressions with no test of their own, and a
         wrong one produces a green run that does the opposite of what it says.
@@ -1536,9 +1582,9 @@ class RepositoryDataTests(unittest.TestCase):
             "mode must stay a choice so only the listed modes are reachable",
         )
         self.assertIn(
-            "MODE: ${{ github.event_name == 'schedule' && 'pull-request' || inputs.mode }}",
+            "MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'pull-request' }}",
             workflow,
-            "a scheduled run must be forced into pull-request mode",
+            "push and scheduled runs must default to pull-request mode",
         )
 
     def test_a_dry_run_of_the_version_check_publishes_nothing(self):

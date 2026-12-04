@@ -16,6 +16,13 @@ on:
     # this exact expression started a median of 0.9 and 8.5 hours late. Read it as
     # "once a day", never as a clock; nothing here depends on the time of day.
     - cron: "23 5 * * *"
+  # Reconcile only when a data file changes on the default branch. Unrelated pushes do not run the sync.
+  push:
+    branches:
+      - master
+    paths:
+      - "playerlist.garou3299.json"
+      - "snapshot/playerlist.vorobey-hackerpolice.json"
   workflow_dispatch:
     inputs:
       mode:
@@ -169,9 +176,9 @@ jobs:
       SNAPSHOT: snapshot/playerlist.vorobey-hackerpolice.json
       BOT_BRANCH: bot/vorobey-hackerpolice-sync
       BASE_BRANCH: ${{ github.event.repository.default_branch }}
-      # Scheduled runs always use pull-request mode; manual runs select the mode.
-      MODE: ${{ github.event_name == 'schedule' && 'pull-request' || inputs.mode }}
-      # Empty on scheduled runs, so cleanup compares a string rather than null.
+      # Push and scheduled runs use pull-request mode; only manual runs select the mode.
+      MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'pull-request' }}
+      # Empty on automatic runs, so cleanup compares a string rather than null.
       DRY_RUN_INPUT: ${{ inputs.dry_run }}
 
     steps:
@@ -180,6 +187,52 @@ jobs:
         with:
           # Always check out the default branch; manual dispatch may start from another ref.
           ref: ${{ github.event.repository.default_branch }}
+
+      - name: Stop for review if this push changes the snapshot
+        if: github.event_name == 'push'
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          review_required() {
+            local reason="$1"
+            echo "::error::$reason"
+            {
+              echo "## Maintainer review required"
+              echo ""
+              echo "$reason"
+              echo ""
+              echo "The sync stopped before using the snapshot baseline."
+              echo "Review the change and its pending removal evidence before manually dispatching another sync."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+          sha_pattern='^([0-9a-f]{40}|[0-9a-f]{64})$'
+          if [[ ! "$PUSH_BEFORE" =~ $sha_pattern ]] || [[ ! "$PUSH_AFTER" =~ $sha_pattern ]]; then
+            review_required "Could not verify this push's snapshot diff; stopping for maintainer review."
+          fi
+
+          # The remote default branch may advance while this run is queued.
+          # Fetch only the event commits so the comparison covers this push.
+          if ! git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" "$PUSH_AFTER"; then
+            review_required "Could not fetch both ends of this push; stopping for maintainer review."
+          fi
+
+          set +e
+          git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"
+          diff_status=$?
+          set -e
+
+          if [[ "$diff_status" -eq 0 ]]; then
+            echo "Snapshot unchanged in this push."
+          elif [[ "$diff_status" -eq 1 ]]; then
+            review_required "The saved snapshot changed in this push; the sync stopped for maintainer review."
+          else
+            review_required "Could not verify the snapshot change; stopping for maintainer review."
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
