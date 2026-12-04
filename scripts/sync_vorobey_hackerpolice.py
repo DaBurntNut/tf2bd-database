@@ -249,7 +249,7 @@ def _write_github_outputs(**outputs: str | int | bool) -> None:
 
 
 def _check_github_output() -> None:
-    """Refuse obvious ``$GITHUB_OUTPUT`` path failures before reading inputs.
+    """Check that ``$GITHUB_OUTPUT`` is appendable before reading inputs.
 
     Append-open catches a directory, special file, missing parent, and
     permission errors before network or database work begins. It cannot prove
@@ -549,12 +549,12 @@ def _demotion_impact(
     whose IDs are outside that baseline are not candidates, regardless of how
     they entered the database, so counting them would distort the guard.
 
-    ``to_demote`` is the part of that population this run would really change,
-    i.e. the ones among ``removed`` (previous snapshot minus the current list).
+    ``to_demote`` is the part of that population this run would change, i.e.
+    the entries among ``removed`` (previous snapshot minus the current list).
 
-    Measuring against the CURRENT index would be useless: demotion targets are
-    precisely the entries missing from it, so that denominator collapses to
-    zero exactly when a purge is largest and the guard is most needed.
+    Using the CURRENT index for ``at_risk`` would exclude the removed IDs this
+    guard needs to evaluate. The denominator must include the previous-snapshot
+    population that could be demoted.
     """
     players = database.get("players")
     if not isinstance(players, list):

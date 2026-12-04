@@ -62,10 +62,9 @@ class MassDemotionGuardTests(unittest.TestCase):
             return sync_module._plan_demotion(args, previous, removed, Path("snapshot.json"), demotion_impact=impact)
 
     def test_a_purge_of_the_databases_own_cheaters_is_vetoed(self):
-        # A representative baseline: 108 demotable cheaters against 5,574 snapshot
-        # entries, i.e. about 2%, well under the 20% snapshot threshold. The
-        # numbers are fixture values chosen to make that ratio obvious; they are
-        # not a measurement of the live data, which changes every run.
+        # 108 removals from a 5,574-entry snapshot are about 1.9%, below the
+        # snapshot-relative 20% threshold. The database-relative 100% loss still
+        # triggers the guard; these are fixture values, not live-data counts.
         removed, update_snapshot, note, snapshot_note = self.plan(108, 5574, impact=(108, 108))
         self.assertEqual(removed, set())
         self.assertFalse(update_snapshot)
@@ -88,14 +87,12 @@ class MassDemotionGuardTests(unittest.TestCase):
         self.assertIsNone(note)
 
     def test_the_database_floor_is_exact_at_five_entries(self):
-        """The floor is "at least 5", and only the floor may decide this case.
+        """Pin the inclusive five-entry floor of the database-relative threshold.
 
-        The small-purge test above holds the FRACTION below its threshold as
-        well, so it answers the same way whichever comparison the floor uses:
-        mutation testing replaced ``>=`` with ``>`` there and the whole suite
-        stayed green, which is how a guard that no longer fires at exactly its
-        documented floor would ship. Here the fraction is far above 25% in
-        both rows, so the floor is the only thing that can change the verdict.
+        The four-candidate case above is below both the count floor and the
+        25% fraction threshold, so it cannot distinguish ``>=`` from ``>`` at
+        the count floor. Here both ratios are above 25%; the floor alone
+        determines whether four or five candidates trigger the guard.
         """
         self.assertFalse(sync_module._looks_like_mass_removal(4, 5574, 4, 8))
         self.assertTrue(sync_module._looks_like_mass_removal(5, 5574, 5, 8))
@@ -145,11 +142,12 @@ class MassDemotionGuardTests(unittest.TestCase):
         self.assertEqual(sync_module._demotion_impact(database, {"[U:1:1]"}, previous), (1, 2))
 
     def test_the_impact_uses_the_previous_snapshot_not_the_current_list(self):
-        """Demotion targets are by definition MISSING from the current list.
+        """Use the previous-snapshot population for the at-risk denominator.
 
-        Measuring against the current index collapsed the denominator to zero
-        exactly when a purge was largest -- the guard went blind on the only
-        case it exists to catch. This pins the fix.
+        Removed IDs are absent from the current list by definition. A current-
+        index denominator would therefore exclude the entries this guard must
+        evaluate. This fixture verifies that all ten snapshot-backed cheaters
+        remain in the denominator when all ten are removed.
         """
         database = {"players": [player(f"[U:1:{n}]", ["cheater"]) for n in range(1, 11)]}
         previous = index_of(*[hackerpolice_entry(f"[U:1:{n}]") for n in range(1, 11)])
@@ -163,14 +161,12 @@ class MassDemotionGuardTests(unittest.TestCase):
         self.assertEqual(sync_module._demotion_impact({"players": "nope"}, {"[U:1:1]"}, index_of()), (0, 0))
 
     def test_a_malformed_entry_midway_does_not_cut_the_count_short(self):
-        """One bad entry must be stepped over, not treated as the end of the list.
+        """Continue measuring demotion impact after skipped malformed entries.
 
-        This count is what the mass-demotion guard divides by: understating it
-        understates the blast radius, so a purge that should be vetoed is
-        waved through. Entries the bot skips -- a non-dict row, a missing
-        SteamID, malformed attributes -- have to be skipped INDIVIDUALLY. The
-        existing coverage put the junk last, where abandoning the loop and
-        stepping over it produce the same answer.
+        The database-relative guard uses this count as its denominator. A
+        non-dict row, unusable SteamID, or malformed attribute list must be
+        skipped individually; encountering one must not stop the scan before
+        later valid entries are counted.
         """
         good = [player(f"[U:1:{n}]", ["cheater"]) for n in range(1, 7)]
         junk = ["not an entry", {"attributes": ["cheater"]}, {"steamid": "[U:1:8]", "attributes": "cheater"}]
@@ -201,18 +197,12 @@ class MassDemotionGuardTests(unittest.TestCase):
         self.assertIn("not refreshed", snapshot_note)
 
     def test_the_guard_counts_snapshot_steamids_not_raw_entries(self):
-        """Duplicated rows must not dilute the share that trips the brake.
+        """Use distinct snapshot SteamIDs, not raw rows, as the denominator.
 
-        The snapshot is a list of rows and the same SteamID can occupy several
-        of them. Counting rows inflates the denominator, which quietly raises
-        the bar the guard has to clear: a large ID-level removal set then
-        represents a smaller share of the baseline.
-
-        This fixture distinguishes the unique-ID denominator from raw rows.
-        The guard note no longer carries figures, so the verdict is the
-        witness: 51 removals against 250 distinct SteamIDs is 20.4% and must
-        trip; the same 51 against the 300 rows those SteamIDs occupy is 17.0%
-        and would not.
+        The snapshot may contain duplicate entries for one SteamID. This
+        fixture has 250 distinct IDs in 300 rows: 51 removals are 20.4% of the
+        distinct-ID baseline and exceed the 20% threshold, but only 17.0% of
+        the raw rows. The guard must use the distinct-ID count.
         """
         args = SimpleNamespace(demote=True, allow_mass_demotion=False, no_update_snapshot=False)
         distinct = [hackerpolice_entry(f"[U:1:{1000 + n}]") for n in range(250)]
@@ -229,12 +219,11 @@ class MassDemotionGuardTests(unittest.TestCase):
         self.assertIsNotNone(note)
 
     def test_a_held_back_snapshot_notes_the_previous_title_stamp(self):
-        """The "not refreshed" label invites "since when?", so the stamp sits beside it.
+        """Include the previous snapshot's title stamp when holding the baseline.
 
-        A paused run freezes the baseline, and every later run reports against
-        that same copy. The stamp is only the first date-shaped substring from
-        the previous snapshot's title; it is not checked as a calendar date or
-        a verified version. If absent, it is omitted.
+        The stamp is the first date-shaped substring in the previous title. It
+        identifies the baseline for readers but is not validated as a calendar
+        date or verified version; omit it when the title has no such substring.
         """
         args = SimpleNamespace(demote=True, allow_mass_demotion=False, no_update_snapshot=False)
         document = {
@@ -386,12 +375,10 @@ class PromoteTests(unittest.TestCase):
         self.assertEqual(database["players"][0]["attributes"], ["cheater", "racist"])
 
     def test_racist_only_promotion_leaves_the_existing_proof_alone(self):
-        """A racist-only entry that is on the Vorobey list becomes
-        cheater+racist, and the proof already on it is left exactly as it was.
+        """Promote a racist-only entry while leaving its proof values unchanged.
 
-        Worth pinning on its own: promotion starts from ``racist`` without
-        ``suspicious`` here. It preserves every existing proof value; a later
-        demotion applies its separate prefix-retention rule.
+        This covers promotion when ``suspicious`` is absent. Demotion applies a
+        separate proof-retention rule and is not part of this operation.
         """
         auto = "[auto] automatically marked: Racist | reason: slur"
         proof = [auto, "https://youtu.be/my-own-clip"]
@@ -402,10 +389,10 @@ class PromoteTests(unittest.TestCase):
         self.assertEqual(changes[0].after, ("cheater", "racist"))
 
     def test_promotion_cannot_write_a_proof_at_all(self):
-        """The capability is gone, not merely switched off.
+        """Confirm the removed proof-writing option is not part of promotion.
 
-        ``--include-proof`` was removed so a promotion can never add a proof
-        line: the parameter does not exist, and passing it is a TypeError.
+        ``include_proof`` is no longer accepted, and the former helper and
+        limit are absent from the policy module.
         """
         with self.assertRaises(TypeError):
             policy.promote({"players": []}, index_of(), include_proof=True)

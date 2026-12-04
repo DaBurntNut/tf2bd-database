@@ -50,13 +50,11 @@ from sync_vorobey_hackerpolice import DEFAULT_SNAPSHOT, build_parser, main
 
 
 class WriteSnapshotTests(TempDirTestCase):
-    """What reaches disk, which is the only thing this function decides.
+    """Test byte-exact writes and no-op behavior of the snapshot writer.
 
-    It used to return "did it change" and these tests asserted on that bool.
-    Nothing in the bot ever read it: the report, the log line and the
-    workflow's step output all come from the caller's own comparison, which
-    this function now takes as an argument instead of forming a second
-    opinion. So the contract worth testing is the file itself.
+    The caller supplies the ``changed`` decision. ``write_snapshot`` writes
+    the provided bytes only when that flag is true and the run is not a dry
+    run, so these tests assert the file contents and whether a write occurred.
     """
 
     def setUp(self):
@@ -82,11 +80,7 @@ class WriteSnapshotTests(TempDirTestCase):
 
 
 class UntouchedPathTests(TempDirTestCase):
-    """The branches nothing reached yet: error handling that protects the files.
-
-    Each of these is a guard that only fires when something goes wrong, which
-    is exactly the kind of code that rots silently without a test.
-    """
+    """Test defensive I/O and validation paths that protect existing files."""
 
     def test_oversize_body_is_rejected_then_the_next_source_is_used(self):
         # Reject a body over the download limit rather than writing it to disk.
@@ -281,11 +275,11 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertEqual(target.read_bytes(), b"long name\n")
 
     def test_no_at_risk_ids_is_never_a_mass_removal(self):
-        """With nothing at risk there is no proportion to judge.
+        """Skip the database-relative proportion when its denominator is zero.
 
-        The second test divides the demotions by what the database could lose;
-        at zero that comparison is ``to_demote > 0``, which calls any removal
-        at all a mass removal and blocks the run.
+        The guard requires a nonzero at-risk population. The second case uses a
+        positive denominator and confirms that the minimum count can still
+        trigger the threshold.
         """
         self.assertFalse(
             sync_module._looks_like_mass_removal(
@@ -305,11 +299,12 @@ class UntouchedPathTests(TempDirTestCase):
         )
 
     def test_a_zero_file_descriptor_is_still_closed(self):
-        """``fd == 0`` is a real descriptor: stdin may simply be closed.
+        """File descriptor 0 is valid and can be allocated when stdin is closed.
 
-        The guard exists to skip the close once the text handle owns the
-        descriptor, which it marks with -1. Treating 0 as "already handed
-        over" leaks the descriptor on every failure instead.
+        After ``os.fdopen`` takes ownership, the wrapper sets its local
+        descriptor variable to ``-1``. Treating descriptor 0 as already
+        transferred would skip cleanup if validation fails before ownership
+        changes.
         """
         with (
             mock.patch("sync_vorobey_hackerpolice.os.open", return_value=0),
@@ -432,12 +427,11 @@ class UntouchedPathTests(TempDirTestCase):
     def test_write_does_not_invent_a_missing_parent_directory(self):
         """A writer must not *create* state the operator never asked for.
 
-        It used to ``mkdir -p`` for any target, so a typo'd ``--snapshot``
-        silently produced a fresh baseline in a brand-new tree. That baseline
-        cannot prove removals that happened before it was created, so those
-        existing local entries would remain; future removals from the new
-        baseline could still be detected. The CLI refuses such a path up front
-        (by name); the writer itself must not paper over it either.
+        The writer must not create missing parent directories. A snapshot
+        written into a newly created tree would not contain earlier entries,
+        so removals that predate it could not be detected. The CLI validates
+        the target before writing, and this test also verifies the writer
+        preserves that constraint.
         """
         nested = self.root / "a" / "b" / "list.json"
         with self.assertRaises(OSError):
@@ -453,11 +447,10 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)  # Preserve the existing file mode.
 
     def test_a_new_file_takes_the_umask_not_a_hardcoded_0644(self):
-        """``chmod(0o644)`` overrode the operator's umask.
+        """Create a new file with permissions constrained by the process umask.
 
-        Under ``umask 077`` -- "only I may read this" -- the snapshot and the
-        report used to be created world-readable, which on a shared machine is
-        a silent exposure of the database and the review page.
+        With ``umask 077``, group and other permissions must be cleared rather
+        than overridden by a fixed mode such as ``0o644``.
         """
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "new.json"
@@ -640,11 +633,11 @@ class ValidationLoggingTests(unittest.TestCase):
         self.assertIn("database validation: 2 additional validation problems omitted", output)
 
     def test_a_single_omitted_validation_message_reads_as_one(self):
-        """These counts are written with the same plural helper as the report.
+        """Use singular nouns for a count of one in validation log messages.
 
-        The log line used to read "1 additional validation warning(s) omitted"
-        for every count. The report stopped writing "(s)" long ago, so the two
-        halves of the same run disagreed about how to say the same thing.
+        The previous format emitted ``warning(s)`` and ``problem(s)`` for all
+        counts, unlike the report. Pin the singular wording for validation
+        warnings and problems in the log.
         """
         result = playerlist_module.ValidationResult(
             errors=["invalid entry"],
@@ -1316,17 +1309,12 @@ class CliTests(TempDirTestCase):
         return snapshot_file
 
     def test_a_run_with_nothing_to_do_does_not_rewrite_either_file(self):
-        """Identical bytes are not the same thing as an untouched file.
+        """Content equality alone does not prove that a file was left untouched.
 
-        Every existing check compares contents, which a pointless rewrite
-        passes: the bot would replace both files with byte-for-byte copies of
-        themselves and no assertion would notice. Atomic replacement gives
-        the destination a different inode even when the bytes and size are
-        unchanged. The fingerprint below also records its modification time.
-
-        It matters beyond tidiness: a successful no-op run should leave the
-        worktree alone rather than replacing the database and the large
-        snapshot without a change to publish.
+        A rewrite could replace each file with identical bytes and pass a
+        content-only assertion. Atomic replacement gives the destination a
+        different inode, and the fingerprint also records modification time
+        and size. A successful no-op run must leave both files unchanged.
         """
         snapshot = self.root / "snapshot.json"
         first, _, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
@@ -2221,11 +2209,11 @@ class CliTests(TempDirTestCase):
         self.assertIn(f"{problem_count} problems found in", report)
 
     def test_a_count_of_one_reads_as_one(self):
-        """Every count in these lines agrees with its noun.
+        """Use singular nouns when a log message reports one item.
 
-        Each was written with the plural spelled into the format string, so a
-        single removal logged '1 SteamIDs'. They are the lines a maintainer
-        reads in the Actions log to see what the bot just did.
+        These log lines previously embedded plural nouns in their format
+        strings, producing messages such as ``1 SteamIDs``. The assertions pin
+        the wording maintainers see in the Actions log.
         """
         single = self.root / "one.json"
         single.write_text(
@@ -2821,17 +2809,13 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(sources._MAX_NESTED_URL_DEPTH, 8)
 
     def test_the_list_lengths_that_decide_how_much_a_reader_sees(self):
-        """How long each truncated list is before it says "...and N more".
+        """Pin the reader-facing list limits reported in logs and summaries.
 
-        These five are the same blind spot as the caps above, found the same
-        way: every test that exercises them builds its input as ``LIMIT + 3``
-        or ``LIMIT`` itself, so the list length and the assertion move together
-        and neither can notice the number drifting. Each of the five survived
-        being replaced by a neighboring value with the whole suite green.
-
-        They are all reader-facing budgets rather than safety limits, so a
-        drift breaks nothing -- it quietly shows less than the documentation
-        promises, which is exactly the kind of change no failure announces.
+        The behavioral tests build inputs from these constants, so changing a
+        limit can move both the generated output and its assertion together.
+        These checks pin the configured values so changes to visible output
+        receive review. They are presentation limits, not safety limits;
+        changing one affects how many details readers see.
         """
         # SteamIDs named in one contradiction warning, and problems listed in
         # the report's warning callout, before the rest become a count.
@@ -2846,13 +2830,11 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(sync_module.MAX_SUMMARY_DETAILS, 20)
 
     def test_the_records_passed_between_stages_cannot_be_edited_in_place(self):
-        """Each stage hands the next a fact, not a mutable buffer.
+        """Keep policy results and run metadata immutable across stages.
 
-        A change record is built by the policy and read by the report and the
-        pull request; a RunInfo is built once per run and reused for every
-        render. Freezing them is what stops a later stage from quietly
-        rewriting what an earlier one decided, so the suite should notice if
-        it is ever unfrozen.
+        The report and pull-request body consume ``Change`` records created by
+        the policy. Each render also reuses the same ``RunInfo``. Frozen records
+        prevent later stages from changing values established earlier in the run.
         """
         change = policy_module.Change("[U:1:1]", "n", ("suspicious",), ("cheater",))
         with self.assertRaises(dataclasses.FrozenInstanceError):

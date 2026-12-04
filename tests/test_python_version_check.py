@@ -247,17 +247,12 @@ class BadInputTests(unittest.TestCase):
         self.assertIsInstance(caught.exception.__cause__, RecursionError)
 
     def test_gather_cannot_be_called_without_saying_how_to_fetch(self):
-        """A forgotten stub must fail here, not reach api.github.com.
+        """Require an explicit fetcher so tests cannot reach the live API accidentally.
 
-        gather() used to default ``fetch`` to the real network fetcher. No
-        caller has ever used that default -- every call site that means to
-        run passes a fetcher -- so the only thing it could do was catch a
-        test that forgot one and send
-        it to the live internet, where it would pass locally, pass in review,
-        and fail on a runner with no outbound network or a rate limit.
-
-        Keeping ``fetch`` required also keeps the default in one place:
-        run() has one, and run() is the only caller that needs one.
+        ``gather()`` previously defaulted to the network fetcher. A test that
+        omitted its stub could therefore make a live request and pass or fail
+        depending on network access and rate limits. Production callers use
+        ``run()``, which supplies the default fetcher; tests pass a stub.
         """
         with self.assertRaises(TypeError):
             checker.gather(WORKFLOW, PINS)  # type: ignore[call-arg]
@@ -586,7 +581,7 @@ class ComparisonTests(unittest.TestCase):
 
 
 class CommandLineTests(unittest.TestCase):
-    """Exit codes are the only thing the workflow reads."""
+    """Test command-line behavior, workflow-facing outputs, and exit statuses."""
 
     def invoke(self, args, *fetch):
         """Call run() with its report and logging captured, as the other suites do.
@@ -760,12 +755,12 @@ class FailureToWriteTests(_support.TempDirTestCase):
         self.assertIn("cannot write", str(caught.exception))
 
     def test_a_path_cannot_forge_a_second_log_line(self):
-        """A path is operator input, and this file printed it raw.
+        """Keep a newline in an operator-supplied path inside one diagnostic line.
 
-        ``--workflow $'missing.yml\\nerror: Pinned 3.99 in sync.yml'`` turned
-        one failure into two printed lines, the second an invented claim that
-        a version had been pinned. The sync script has escaped paths for this
-        reason since the start; the version check simply never used it.
+        A value such as ``--workflow $'missing.yml\\nerror: Pinned 3.99'``
+        previously split the error message and made the second line look like
+        a separate version-check result. The diagnostic must escape the path
+        instead of printing its newline literally.
         """
         forged = "error: Pinned 3.99 in .github/workflows/sync.yml"
         with self.assertRaises(SyncError) as caught:

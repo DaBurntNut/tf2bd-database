@@ -68,10 +68,9 @@ _PINNED_VERSION = re.compile(r'^(?P<head>  PYTHON_VERSION: ")(?P<series>\d+\.\d+
 # Anchored with fullmatch, so anything it cannot read is reported, not skipped.
 _TOOL_PIN = re.compile(r"(?P<name>[A-Za-z][\w.-]*)==(?P<version>[\w.]+)")
 
-# The ci group is hand-maintained; stop rather than measure a runaway list.
+# Reject an unexpectedly large tool group before making one metadata request per tool.
 MAX_TOOLS = 50
-# A failing comparison prints a diff; cap it so a wholly different report
-# cannot bury the rest of the job log.
+# Limit comparison output so a large report diff does not overwhelm the job log.
 MAX_DIFF_LINES = 200
 
 # The sync report stamps the minute it ran. Pinned to the exact shape
@@ -108,7 +107,7 @@ class Decision:
 
 
 def _series_key(series: str) -> tuple[int, ...]:
-    """Sort key for ``3.9`` vs ``3.10`` -- string order gets this wrong."""
+    """Return a numeric sort key that orders series such as ``3.9`` and ``3.10`` correctly."""
     return tuple(int(part) for part in series.split("."))
 
 
@@ -430,9 +429,8 @@ def _read(path: Path) -> str:
     try:
         return path.read_text(encoding="utf-8")
     except (OSError, ValueError) as exc:
-        # ValueError as well: an undecodable file is a UnicodeDecodeError, and it
-        # is an input failure naming a path, not a bug -- it gets the same
-        # one-line message and exit code as any other unreadable input.
+        # ValueError can represent invalid UTF-8 or a path the OS cannot encode;
+        # report either with the same bounded, path-aware message as other read errors.
         raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
 
 
@@ -475,8 +473,8 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
             sync._atomic_write_bytes(args.report, report.encode("utf-8"))
         except (OSError, ValueError) as exc:
             raise SyncError(write_error_message(display_path(args.report), error_reason(exc))) from exc
-    # The summary has already been written to --report, which is what the
-    # workflow publishes; a stdout that cannot take it is not worth the run.
+    # Treat stdout as best-effort; a closed pipe must not replace the check's result.
+    # In the workflow, --report separately stores the summary used for publication.
     with contextlib.suppress(OSError, ValueError):
         print(report, end="")
     _write_outputs(decision)
@@ -505,7 +503,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return run(args)
     except SyncError as exc:
-        # A silent failure is worse than no check: make the run red.
+        # Log the failure and return a nonzero status so CI cannot treat it as a successful check.
         LOGGER.error("error: %s", exc)
         return 2
     except OSError as exc:

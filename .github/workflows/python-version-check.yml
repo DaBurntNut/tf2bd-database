@@ -168,10 +168,10 @@ jobs:
         with:
           python-version: ${{ steps.check.outputs.target }}
 
-      - name: Confirm the runner really switched
+      - name: Verify the runner uses the proposed Python
         if: steps.check.outputs.upgrade == 'true'
-        # Without this, a setup-python fallback could run both halves of the
-        # comparison on the same interpreter and report a perfect match.
+        # Check the active interpreter before the suite and sync comparison.
+        # Those checks are meaningful only when the proposed series is running.
         env:
           EXPECTED: ${{ steps.check.outputs.target }}
           PREVIOUS: ${{ steps.pinned.outputs.current }}

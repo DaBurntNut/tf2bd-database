@@ -1,7 +1,7 @@
-"""TF2BD playerlist file format helpers.
+"""Helpers for the TF2BD playerlist file format.
 
-Handles SteamID normalization, reading/writing playerlist JSON, validation,
-sorting and attribute ordering. Nothing here knows about the Vorobey
+This module normalizes SteamIDs, reads and writes playerlist JSON, validates
+entries, sorts players, and orders attributes. It does not load the Vorobey
 hackerpolice list.
 """
 
@@ -46,7 +46,7 @@ def write_error_message(subject: str, reason: str) -> str:
 
 
 def not_a_json_object_message(subject: str) -> str:
-    """The one phrasing for "this parsed, but it is not a JSON object"."""
+    """Return the standard message for valid JSON that is not an object."""
     return f"{subject} does not contain a JSON object"
 
 
@@ -83,9 +83,9 @@ _PROFILE_URL_RE = re.compile(
 MAX_SHOWN_VALUE_CHARS = 120
 # Bound integer formatting before building diagnostic previews: converting a
 # very large int to decimal costs quadratic time, so one is described rather
-# than rendered. Four bits per character over-estimates the ~3.32 a decimal
-# digit really needs, which keeps the guard on the safe side -- no value that
-# could fit the preview is rejected by it.
+# than rendered. Four bits per decimal character exceed the approximately 3.32
+# bits needed per digit, leaving a margin while allowing every integer that
+# could fit the preview.
 _MAX_SHOWN_INT_BITS = MAX_SHOWN_VALUE_CHARS * 4
 MAX_VALIDATION_MESSAGES = 100
 # Bound how many unexpected key names one warning spells out. Anything past
@@ -102,15 +102,13 @@ MAX_CONTRADICTION_IDS = 20
 MAX_JSON_INT_DIGITS = 4_300
 # A Steam account id is a 32-bit value, so it never needs more than 10 digits.
 MAX_ACCOUNT_ID_DIGITS = 10
-# Below this length a mixed-case blob is an ordinary word, not a credential.
+# Require this length before treating a mixed-case, punctuation-free token as a credential.
 MIN_OPAQUE_CREDENTIAL_CHARS = 12
 
-# The playerlist files declare the TF2BD v3 schema, and that schema is stricter
-# about shape than this tool needs to be about meaning. normalize_steamid
-# deliberately reads legacy and SteamID64 spellings so an upstream list in any
-# format can be matched, but a file that *stores* one of those spellings is
-# rejected by the editor validating against the declared schema. Warn, never
-# fail: the sync itself works fine either way.
+# The declared TF2BD v3 schema is stricter about SteamID spelling than this
+# runtime parser. It accepts legacy and SteamID64 forms for matching, but a
+# stored value in one of those forms can fail schema validation in the editor.
+# Report this mismatch as a warning; the sync can still normalize the ID.
 SCHEMA_STEAMID = re.compile(r"\[[A-Za-z]:\d:\d+(?::\d+)?\]")
 SCHEMA_LAST_SEEN_KEYS = frozenset({"player_name", "time"})
 SCHEMA_ENTRY_KEYS = frozenset({"attributes", "last_seen", "proof", "steamid"})
@@ -155,7 +153,7 @@ _AUTHORIZATION_HEADER = re.compile(r"(?i)(?P<header>\b(?:proxy-)?authorization\s
 _BEARER_CREDENTIAL = re.compile(
     r"(?i)\b(?P<scheme>Bearer|Basic)(?P<separator>\s*[:=]\s*|\s+)(?P<credential>[^\s,;&]+)", re.ASCII
 )
-# Characters that practically never appear inside an ordinary English word.
+# Digits and punctuation used as signals that a bearer/basic value is a token.
 _CREDENTIAL_CHARS = re.compile(r"[0-9_\-./+=:~]", re.ASCII)
 # Also sanitize URL userinfo when the generic path formatter is used directly.
 _URL_USERINFO_PREFIX = re.compile(r"(?:https?:/{0,4}|//)", re.IGNORECASE | re.ASCII)
@@ -369,16 +367,16 @@ def _looks_like_credential(token: str, separator: str) -> bool:
 
     - an explicit separator (``Bearer = ...``, ``Bearer: ...``) always wins,
       because prose does not write one there;
-    - otherwise the token must carry a character an English word does not
-      (a digit, an underscore, a dot, a slash...) or be a long mixed-case blob.
+    - otherwise the token must contain a digit or credential punctuation, or
+      be a mixed-case token at least ``MIN_OPAQUE_CREDENTIAL_CHARS`` long.
     """
     if separator.strip():
         return True
     token = token.rstrip(".,;:!?)]}>\"'")
     if _CREDENTIAL_CHARS.search(token):
         return True
-    # No digits or punctuation: only a long mixed-case blob is a credential. An
-    # ordinary word ("of", "Instinct", "King") has neither.
+    # Without digits or credential punctuation, require a long mixed-case token.
+    # Common words such as "of", "Instinct", and "King" do not meet that rule.
     return (
         len(token) >= MIN_OPAQUE_CREDENTIAL_CHARS
         and any(c.isupper() for c in token)
@@ -473,14 +471,14 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
 
 
 def _shown(value: Any) -> str:
-    """Return a bounded preview so one bad entry cannot flood the log or RAM.
+    """Return a bounded preview so one malformed entry cannot flood logs or memory.
 
-    Strings are sliced before ``repr``: clipping its result afterward still
-    allocates an escaped copy of an attacker-supplied 64 MiB value. JSON
-    arrays and objects are summarized by shape rather than fully rendered for
-    the same reason. String previews use ``repr`` so newlines cannot start
-    fake log lines and ESC characters cannot repaint the terminal; other
-    scalar values use their bounded representation.
+    Strings are sliced before ``repr``; clipping afterward would still
+    allocate an escaped copy of an attacker-supplied 64 MiB value. JSON arrays
+    and objects are summarized by shape instead of fully rendered. String
+    previews use ``repr`` so newlines cannot create additional log lines and
+    ESC characters cannot alter terminal output; other scalar values use their
+    bounded representation.
     """
     if isinstance(value, str):
         preview = _redact_diagnostic_preview(value, MAX_SHOWN_VALUE_CHARS - 1)
@@ -499,12 +497,11 @@ def _shown(value: Any) -> str:
 
 
 def _unexpected_keys(keys: list[str]) -> str:
-    """Name the unexpected keys, counting any this refuses to list.
+    """List unexpected keys up to the configured cap and count the remainder.
 
-    Reads as ``key: 'version'`` or ``keys: 'a', 'b', 'c' (2 more omitted)``.
-    Listing the first three and saying nothing about the rest makes a file
-    look fixed after three edits and then fails it again; every other cap in
-    here reports what it dropped.
+    The output reads as ``key: 'version'`` or
+    ``keys: 'a', 'b', 'c' (2 more omitted)``. Reporting the omitted count
+    makes clear that additional keys still need review.
     """
     label = "key" if len(keys) == 1 else "keys"
     listed = ", ".join(_shown(key) for key in keys[:_MAX_SHOWN_KEYS])
@@ -567,13 +564,13 @@ def display_path(path: Any) -> str:
 
 
 def error_reason(exc: BaseException) -> str:
-    """The human half of an OS error, without it repeating the path we just named.
+    """Return an OS error's description without repeating its path.
 
-    ``str(OSError)`` is ``[Errno 2] No such file or directory: '<the whole
-    path>'``, so a 100,000-character path would land in the message twice --
-    once clipped by ``display_path`` and once at full length here. ``strerror``
-    is the part that explains what went wrong; anything without one (a
-    ``ValueError`` from an unencodable path, say) falls back to ``str``.
+    ``str(OSError)`` includes the path, so a 100,000-character path could
+    appear twice in a message: clipped once by ``display_path`` and in full
+    here. ``strerror`` supplies the reason without the path. Exceptions
+    without ``strerror`` (such as ``ValueError`` for an unencodable path) fall
+    back to ``str``.
     """
     return getattr(exc, "strerror", None) or str(exc)
 
@@ -1007,10 +1004,8 @@ def _check_declared_schema(result: ValidationResult, shown: str, player: Player)
     # unresolvable one already produced an error naming the same field, and one
     # problem per field is the rule everywhere else in here.
     if canonical is not None and isinstance(steamid, str) and not SCHEMA_STEAMID.fullmatch(steamid):
-        # Name the spelling that is really in the file. ``shown`` is the
-        # canonical id, so reusing it here prints the same value twice --
-        # "([U:1:500]) ... expected [U:1:500]" -- which tells the maintainer
-        # nothing about what to change.
+        # Show the stored spelling rather than ``shown``, which is canonical.
+        # Repeating the canonical ID would not tell the maintainer what to change.
         result.add_warning(f"{_shown(steamid)} stores a steamid the declared schema rejects, expected {canonical}")
 
     unexpected_entry = sorted(set(player) - SCHEMA_ENTRY_KEYS)

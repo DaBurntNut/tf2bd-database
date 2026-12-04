@@ -115,12 +115,10 @@ def index_of(*entries):
 
 
 def operator_error_text(exc):
-    """Everything one failure shows a maintainer: the message plus its details.
+    """Combine a ``SyncError`` message and its detail lines for assertions.
 
-    A SyncError summarizes in the message and carries the specifics in
-    ``details``; both reach stderr and the run's summary page. A test that
-    reads only str(exc) pins half the output, and would pass just as happily
-    on the day the other half stopped being printed at all.
+    The exception stores a summary in ``str(exc)`` and additional context in
+    ``details``. Including both ensures tests cover each part of the failure.
     """
     return "\n".join([str(exc), *getattr(exc, "details", ())])
 

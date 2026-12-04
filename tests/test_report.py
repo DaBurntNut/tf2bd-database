@@ -92,18 +92,14 @@ def _code_span_ranges(text):
 
 class ReportTests(unittest.TestCase):
     def assertShrankWithoutLosingItsTail(self, report):
-        """The report fits the budget by shrinking tables, not by being cut off.
+        """Assert that pathological reports fit without the final truncation cut.
 
-        Five tests feed render_report() something pathological -- two hundred
-        900-character names; 150 changes carrying ten long links each; an
-        absurd path; a 5,000-character name; two thousand links in one row --
-        and every one of them then checked these same three things. Naming
-        the invariant says what is being tested; repeating it only said how.
-
-        The middle assertion reads the sentence from report.py rather than
-        repeating it. Spelled out by hand it was the weakest kind of check:
-        reword the production sentence and an assertNotIn for the old wording
-        passes whether or not the report was cut.
+        The five callers cover large name lists, long evidence links, oversized
+        paths and names, and many links in one row. This helper checks the byte
+        budget, absence of the production truncation note, and presence of the
+        closing sentence's final clause, ``; nothing else is modified.``
+        Reading the production note constant keeps the check aligned with the
+        marker used by the renderer.
         """
         self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
         self.assertNotIn(report_module._TRUNCATION_NOTE.strip(), report)
@@ -203,22 +199,21 @@ class ReportTests(unittest.TestCase):
                 self.assertIn("[U:1:100]", body)
 
     def test_running_text_does_not_get_the_table_escapes(self):
-        """Outside a table there is no cell splitter, so the escape is just a backslash.
+        """Outside tables, code spans retain backslashes without cell escaping.
 
-        The docstring warns that escaping here would print a Windows path as
-        ``C:\\\\x``; nothing checked it, so the default could have flipped and
-        put a stray backslash into every path the header shows.
+        The table-only escape would render a Windows path as ``C:\\\\x``.
+        These assertions distinguish the inline-code behavior used in running
+        text from the additional escaping required inside table cells.
         """
         self.assertEqual(report_module._code("C:\\x.json"), "`C:\\x.json`")
         self.assertEqual(report_module._code("a|b.json"), "`a|b.json`")
         self.assertEqual(report_module._code("C:\\x.json", in_table=True), "`C:\\\\x.json`")
 
     def test_an_angle_bracket_autolink_proof_is_rendered_inert(self):
-        """``<https://...>`` is an autolink: GFM turns it into a live link.
+        """``<https://...>`` is a GFM autolink and must remain inert in the report.
 
-        A proof that needs no redaction still must not become clickable by
-        accident, so the whole thing goes inside one code span rather than
-        being split into escaped text and a span.
+        Wrap the entire value in one code span rather than splitting it into
+        escaped text and a clickable link.
         """
         cell = report_module._evidence_cell(["<https://ok.invalid/p>"])
 
@@ -1553,7 +1548,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("and 3 more proof values", row)
 
     def test_a_report_that_already_fits_is_never_shrunk(self):
-        """The reduced caps only kick in when the body really is too big."""
+        """Reduced row caps apply only when the report exceeds the byte budget."""
         changes = [Change(f"[U:1:{1000 + n}]", f"n{n}", ("suspicious",), ("cheater",)) for n in range(5)]
         info = self.info(changes, removed_upstream=("[U:1:9]",))
         with frozen_clock():
@@ -1627,7 +1622,7 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
         self.assertIn("**No database changes** (snapshot refresh only).", report)
         self.assertIn("| SteamID | Profile Link | SteamHistory |", report)
         self.assertNotIn("nothing has changed", report)
-        # The table is the last thing in the report; no summary trails it.
+        # The report ends with the removed-ID table; no closing summary follows.
         self.assertTrue(report.rstrip().endswith("|"), report[-200:])
 
     def test_no_names_are_used_because_vorobey_stores_none(self):
@@ -1801,11 +1796,12 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
         self.assertIn("| `nonsense` | - |", report)
 
     def test_report_stays_utf8_encodable(self):
-        """A report must always encode: the CLI writes it with UTF-8.
+        """Verify that this rendered report produces UTF-8 bytes for CLI output.
 
-        Lone surrogates are legal in a JSON database and impossible to encode,
-        so this asserts the bytes really are produced -- not merely that no
-        exception escaped.
+        The fixture includes a removed upstream ID and a previous snapshot
+        total. Assert that encoding succeeds, produces nonempty output, and
+        retains the expected removed-ID summary text. Lone-surrogate replacement
+        is tested separately.
         """
         report = render_report(self.info(removed_upstream=("[U:1:1]",), previous_source_total=10))
         encoded = report.encode("utf-8")
@@ -2333,7 +2329,7 @@ class CapBoundaryTests(unittest.TestCase):
         self.assertTrue(display_path(at_limit + "d").endswith("…"))
 
     def test_a_printable_non_ascii_path_stays_readable(self):
-        """Only control characters are escaped; ü is a character, not junk."""
+        """Printable Unicode stays readable; control and line separators are escaped."""
         self.assertEqual(display_path("/tmp/über.json"), "/tmp/über.json")
         self.assertEqual(display_path("a\u2028b"), "a\\u2028b")
 
@@ -2359,10 +2355,10 @@ class CapBoundaryTests(unittest.TestCase):
                 self.assertEqual(report_module._youtube_short_url(link), expected)
 
     def test_a_timestamp_in_the_long_form_is_carried_over(self):
-        """A proof is often a specific MOMENT in a long video.
+        """Preserve a supplied timestamp while normalizing recognized video URLs.
 
-        Dropping the timestamp makes the reviewer hunt for the evidence, so it
-        survives the rewrite in every long form (watch, shorts, embed, live, v).
+        Watch, shorts, and embed URLs in these cases all retain the timestamp
+        value in the normalized short URL.
         """
         for link, expected in (
             ("https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=42s", "https://youtu.be/DXQ5gEDIhzE?t=42s"),
@@ -2677,11 +2673,11 @@ class RenderMemoTests(unittest.TestCase):
     """The per-run proof-link memo must never change what the report says."""
 
     def test_a_link_is_redacted_once_across_repeated_renders(self):
-        """Redacting a proof link twice for the same report is wasted work.
+        """Repeated links in one report should reuse the cached redaction result.
 
         Redaction may parse and re-encode URLs, decode entities, and inspect
-        nested layers. Because it is a pure function of the link text, a second
-        sighting can reuse the first result instead of repeating that work.
+        nested layers. The result depends only on the link text, so repeated
+        references can use the first result instead of repeating that work.
         """
         change = Change(
             "[U:1:1]",
@@ -2700,10 +2696,11 @@ class RenderMemoTests(unittest.TestCase):
         self.assertEqual(redaction.call_count, 1)
 
     def test_the_memo_stops_growing_at_its_bound(self):
-        """A list full of distinct links cannot grow the memo without limit.
+        """The memo stays bounded without changing lookup results.
 
-        Past the bound, lookups still answer correctly -- they are simply not
-        retained -- so a report larger than the bound loses speed, never accuracy.
+        Entries beyond the cache limit are evaluated but not stored. A report
+        with more distinct links may take longer to render, but its output is
+        unchanged.
         """
         link_a, link_b = "https://a.invalid/1", "https://b.invalid/2"
         with mock.patch.object(report_module, "_MAX_EVIDENCE_STATUS_CACHE", 1):

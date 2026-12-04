@@ -7,7 +7,7 @@ is copied into the database.
 
 Demotion is opt-in and limited to IDs present in the previous snapshot but
 absent from the current usable-ID index. A matching ``cheater`` entry without
-``racist`` is removed whole. A ``cheater`` + ``racist`` entry loses
+``racist`` is removed entirely. A ``cheater`` + ``racist`` entry loses
 ``cheater`` and retains only single-line proof values with the exact prefix
 checked by :func:`is_racist_proof`. That check verifies format, not authorship
 or evidence quality.
@@ -55,9 +55,8 @@ __all__ = [
 MAX_EVIDENCE_LINK_CHARS = 500
 MAX_EVIDENCE_LINKS = 10
 
-# How much of a long proof value to keep, named once so the cap and the extra
-# character cannot drift apart. The slice below is the only thing that bounds
-# the text, so a second copy of this width would be a knob that turns nothing.
+# Store one character beyond the display cap to mark clipped values. Derive
+# this width from the cap so the two limits stay consistent.
 _EVIDENCE_LINK_KEEP_CHARS = MAX_EVIDENCE_LINK_CHARS + 1
 
 
@@ -133,8 +132,8 @@ def _filter_racist_proofs(proofs: Any) -> list[str]:
 class Change:
     """One changed player, as reported in the Markdown summary.
 
-    ``kind`` is ``"promote"`` when ``cheater`` was added, ``"demote"`` when
-    ``cheater`` was removed (or the whole entry was dropped).
+    ``kind`` is ``"promote"`` when ``cheater`` was added and ``"demote"`` when
+    ``cheater`` was removed or the entire entry was dropped.
     """
 
     steamid: str
@@ -186,8 +185,8 @@ def promote(database: PlayerList, index: HackerpoliceIndex) -> list[Change]:
     source entry's ``attributes`` are ignored. Its ``proof`` values are read
     separately for display in the change record's evidence column.
 
-    The database is NOT sorted here; call ``sync()`` to sort once after all
-    changes are applied.
+    This function does not sort the database; call ``sync()`` to sort once
+    after all changes are applied.
     """
     changes: list[Change] = []
     players = database.get("players")
@@ -238,7 +237,7 @@ def promote(database: PlayerList, index: HackerpoliceIndex) -> list[Change]:
 
 
 def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Change | None]:
-    """Apply the demotion rule to ONE entry, in place.
+    """Apply the demotion rule to one entry in place.
 
     Returns ``(keep_entry, change)``: ``change`` is ``None`` when the rule does
     not apply to this entry, and ``keep_entry`` says whether the entry survives
@@ -317,11 +316,11 @@ def demote(database: PlayerList, removed_ids: Collection[str]) -> list[Change]:
     * ``cheater`` + ``racist``       -> only ``cheater`` is removed (``racist`` kept)
     * ``cheater`` alone (or with any other attribute but ``racist``) -> whole entry removed
 
-    Entries whose SteamID is not in ``removed_ids``, or without ``cheater``,
+    Entries whose SteamID is not in ``removed_ids`` or that lack ``cheater``
     are untouched.
 
-    The database is NOT sorted here; call ``sync()`` to sort once after all
-    changes are applied.
+    This function does not sort the database; call ``sync()`` to sort once
+    after all changes are applied.
     """
     removed = frozenset(removed_ids)
     changes: list[Change] = []
@@ -350,20 +349,18 @@ def sync(
 ) -> list[Change]:
     """Apply promotion and optionally demotion in one pass, sorting once.
 
-    Demotion only runs when ``enable_demote`` is set AND the caller supplies
-    ``removed_ids`` (previous snapshot minus current list). With the default
-    empty ``removed_ids`` demotion is a safe no-op, so forgetting the
-    snapshot can never fall back to deleting every unlisted cheater.
+    Demotion considers only IDs in ``removed_ids`` when
+    ``enable_demote`` is true. The default empty set is a no-op; if a caller
+    omits the snapshot diff, the policy does not infer removals from every
+    cheater missing from the current index.
 
-    Both ``promote`` and ``demote`` are applied, then the playerlist is
-    sorted once. This avoids redundant sorting when both operations run.
+    Promotion and optional demotion run before the playerlist is sorted once,
+    avoiding a second sort when both operations change entries.
 
-    An ID that is listed in ``index`` (i.e. upstream lists it RIGHT NOW) is
-    dropped from ``removed_ids`` before demotion. The caller already derives
-    the set as "previous snapshot minus current list", so real runs never
-    overlap -- but enforcing it here makes the operation idempotent no matter
-    what a future caller passes, instead of promoting and demoting the same
-    entry in one run.
+    Any ID present in the current ``index`` is removed from ``removed_ids``
+    before demotion. Normal callers already pass the difference between the
+    previous snapshot and current list; this filter also prevents an
+    overlapping ID from being promoted and demoted in the same run.
     """
     changes: list[Change] = []
     changes.extend(promote(database, index))

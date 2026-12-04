@@ -94,12 +94,11 @@ __all__ = [
 
 
 class SyncError(Exception):
-    """A user-facing failure (bad input, unreachable source) rather than a bug.
+    """An expected input or source failure that can be reported to an operator.
 
-    ``details`` carries the specific lines behind a summarizing message --
-    "the file has 3 problems" is not actionable without knowing which three.
-    The caller that knows them attaches them; the top-level handler prints
-    them where a maintainer will see them.
+    ``details`` holds itemized context behind a summary such as "the file has
+    3 problems." Callers attach those lines; the sync CLI includes them in its
+    log and job summary, while other callers may report only the summary.
     """
 
     def __init__(self, *args: object, details: Sequence[str] = ()) -> None:
@@ -115,10 +114,9 @@ class _ShortReadError(OSError):
     """A response body whose length differs from the length the server declared.
 
     Deliberately an OSError: the retry loop treats OSError as a transient
-    network failure. Returning mismatched bytes instead could fail to parse
-    (a confusing "not valid JSON" for what was really a transfer problem) or,
-    if they happen to form valid JSON, snapshot bytes inconsistent with the
-    server's declared response length.
+    network failure. Returning mismatched bytes could produce a misleading
+    JSON parse error or, if they happen to form valid JSON, snapshot bytes
+    inconsistent with the server's declared response length.
     """
 
 
@@ -393,15 +391,14 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
     return HackerpoliceIndex.build(document, what=f"the previous snapshot {display_path(path)}"), raw
 
 
-# Match credential-like parameter names broadly; false positives are safer than
-# leaks. The vocabulary is shared with the diagnostic redactor so the two cannot
-# drift apart: no case-folding limit here, because a query name reaches us
-# straight off the wire and ``KEY`` spelled with a Kelvin sign must still match.
+# Match credential-like parameter names broadly to avoid leaving tokens in output.
+# The shared normalizer and marker vocabulary keep URL and diagnostic redaction
+# consistent; substring matches may also classify benign names as sensitive.
 _SECRET_QUERY_PARAM = re.compile(CREDENTIAL_NAME_MARKERS, re.IGNORECASE)
 _SAFE_QUERY_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 
-# Three more published verdicts, each written out once for the same reason as
-# NESTED_URL_TOO_DEEP above.
+# Stable omission messages for malformed URLs, excessive encoding, and
+# queries with more fields than the parser is allowed to inspect.
 _MALFORMED_URL = "[malformed URL omitted]"
 _URL_TOO_DEEPLY_ENCODED = "[URL omitted: too deeply encoded to inspect safely]"
 # Message used if ``parse_qsl`` exceeds its parameter-count limit.
@@ -555,11 +552,11 @@ def _redact_nested_url(value: str, depth: int) -> str:
 def _sanitized_pairs(items: list[tuple[str, str]], depth: int) -> tuple[list[tuple[str, str]], bool]:
     """Replace secret values and redact nested URLs, reporting whether anything changed.
 
-    Shared by the query string and the fragment, which carry the same kind of
-    parameter. Sanitized before ``urlencode``: one lone surrogate in a name or a
-    value would raise instead of redacting. The change flag lets ordinary URLs
-    keep their original spelling and encoding untouched. ``depth`` bounds
-    recursive URL nesting.
+    Query strings and fragments can both contain credential-bearing
+    key-value pairs. Sanitize them before ``urlencode``: a lone surrogate in a
+    name or value would make encoding fail before the pair could be redacted.
+    The change flag lets ordinary URLs keep their original spelling and
+    encoding. ``depth`` bounds recursive URL nesting.
     """
     safe_items: list[tuple[str, str]] = []
     changed = False
@@ -1084,8 +1081,8 @@ def _unwrap_github_contents_envelope(document: dict[str, Any]) -> bytes | None:
         compact = content.translate(str.maketrans("", "", " \t\r\n"))
         decoded = base64.b64decode(compact, validate=True)
     except ValueError:
-        # binascii.Error, which b64decode raises for a non-Base64 character,
-        # subclasses ValueError; catching both would name one thing twice.
+        # Malformed Base64 raises ``binascii.Error``, a subclass of
+        # ``ValueError``, so this handler covers it.
         return None
     # ``None`` lets the caller try a download URL or Git Blob endpoint when no usable inline bytes exist.
     return decoded or None

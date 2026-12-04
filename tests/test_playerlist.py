@@ -52,10 +52,11 @@ class NormalizeSteamIdTests(unittest.TestCase):
         self.assertIsNone(playerlist_module._bounded_int("²"))  # Defensive guard; normal input cannot reach this case.
 
     def test_account_id_one_is_the_lowest_usable_steamid(self):
-        """The test above pins the id just below the range; this pins the first
-        id inside it, in every notation. Without it, narrowing either range
-        check to ``1 < account`` passes the entire suite while quietly dropping
-        a real player from the list.
+        """Pin the lowest accepted account ID in each supported notation.
+
+        The test above covers the value below the valid range. This test
+        detects an accidental change from ``account >= 1`` to ``account > 1``,
+        which would reject the valid account ID 1.
         """
         for probe in (
             1,
@@ -73,9 +74,12 @@ class NormalizeSteamIdTests(unittest.TestCase):
                 self.assertEqual(normalize_steamid(probe), "[U:1:1]")
 
     def test_non_ascii_digits_are_rejected_not_crashed(self):
-        """Regression: "²".isdigit() is True but int("²") raises, so a single
-        corrupted SteamID used to crash the whole run; "١٢٣" was silently
-        accepted and minted [U:1:123]. Both are now simply unusable."""
+        """Reject Unicode digits before they can crash or alias a SteamID.
+
+        ``"²".isdigit()`` is true even though ``int("²")`` raises. Arabic-Indic
+        digits convert to integers, so accepting them would alias ASCII IDs.
+        Both cases must be rejected by the ASCII-only parser.
+        """
         for probe in (
             "²",
             "1²3",
@@ -226,11 +230,11 @@ class AttributeTests(unittest.TestCase):
         self.assertEqual(order_attributes(["zeta", "racist", "cheater"]), ["cheater", "racist", "zeta"])
 
     def test_the_canonical_attribute_order_is_pinned(self):
-        """The order is part of the byte-identical-file guarantee.
+        """Pin the attribute order used when serializing the playerlist.
 
-        A single-element assertion cannot see an order, and nothing compared
-        suspicious with racist: typo-ing either name in ATTRIBUTE_ORDER left
-        the suite green while quietly reordering every future write.
+        The assertions cover the complete declared order, the order of
+        recognized attributes, and alphabetical placement of unknown tags.
+        This order affects the serialized output even when the data is equal.
         """
         self.assertEqual(ATTRIBUTE_ORDER, ("cheater", "suspicious", "exploiter", "racist"))
         self.assertEqual(order_attributes(list(reversed(ATTRIBUTE_ORDER))), list(ATTRIBUTE_ORDER))
@@ -242,10 +246,11 @@ class AttributeTests(unittest.TestCase):
         )
 
     def test_every_known_attribute_is_known_to_the_validator(self):
-        """No known attribute may draw an 'unknown attribute' warning.
+        """Check that each schema tag is recognized by the validator.
 
-        Split over two entries because 'cheater' and 'suspicious' on one
-        SteamID is itself a warning; all four names are still exercised.
+        ``cheater`` and ``suspicious`` together are a separate contradiction
+        warning, so the fixture uses two entries to exercise all four tags
+        without introducing that warning.
         """
         self.assertEqual(KNOWN_ATTRIBUTES, frozenset({"cheater", "suspicious", "exploiter", "racist"}))
         result = validate(
@@ -298,10 +303,11 @@ class SerializationTests(unittest.TestCase):
         self.assertEqual(dumps(json.loads(rendered)), rendered)
 
     def test_keys_are_written_in_sorted_order(self):
-        """The committed file is key-sorted; an unsorted dump would rewrite it.
+        """Assert that ``dumps`` sorts keys at the top level and in nested objects.
 
-        Nothing else pins this down: dict equality ignores order, so a dump that
-        kept insertion order would still round-trip and still parse.
+        JSON object equality ignores key order, so a round-trip assertion would
+        not detect a change to insertion-order serialization. These assertions
+        use deliberately unsorted input and compare the rendered key positions.
         """
         rendered = dumps({"z": 1, "players": [], "a": {"y": 2, "b": 3}})
         self.assertLess(rendered.index('"a"'), rendered.index('"players"'))
@@ -345,11 +351,10 @@ class StrictJsonTests(unittest.TestCase):
                 strict_json_loads('{"value": ' + digits + "}")
 
     def test_the_json_integer_digit_limit_is_exact(self):
-        """The cap is the longest integer still parsed, not the first refused.
+        """Accept the configured maximum digit count and reject one more digit.
 
-        It exists to keep the answer the same on every supported Python
-        rather than to depend on the interpreter's own conversion limit, so
-        the edge has to be the stated number and not one either side of it.
+        This fixed limit avoids depending on the interpreter's integer-string
+        conversion setting, which may differ across supported Python versions.
         """
         cap = playerlist_module.MAX_JSON_INT_DIGITS
         at_limit = "9" * cap
@@ -359,12 +364,11 @@ class StrictJsonTests(unittest.TestCase):
             strict_json_loads('{"value": ' + "9" * (cap + 1) + "}")
 
     def test_a_number_that_overflows_into_infinity_is_refused(self):
-        """``1e999`` is valid JSON syntax but becomes ``inf``.
+        """Reject JSON numbers that convert to non-finite floats.
 
-        ``inf`` cannot be written back out (``dumps`` refuses it, as TF2BD's
-        parser would), so a file holding one could never be round-tripped:
-        it was refused only after validation passed, when the writer raised an
-        uncaught ValueError -- a traceback instead of a named refusal.
+        Python's JSON decoder converts ``1e999`` to infinity, which ``dumps``
+        refuses to serialize. Reject the value during parsing so the CLI can
+        report an input error before validation or writing.
         """
         for body in ('{"t": 1e999}', '{"t": -1e999}', '{"players": [], "file_info": {"y": 1e400}}'):
             with self.assertRaises(ValueError) as caught:
@@ -394,7 +398,7 @@ class StrictJsonTests(unittest.TestCase):
         self.assertEqual(strict_json_loads(b'{"players": []}'), {"players": []})
 
     def test_serializing_a_non_finite_number_is_refused(self):
-        """Defense in depth: even a future code path cannot write NaN to disk."""
+        """Keep ``dumps`` from serializing NaN when a caller bypasses the parser."""
         with self.assertRaises(ValueError):
             dumps({"players": [{"time": float("nan")}]})
 
@@ -413,7 +417,7 @@ class DocumentHandlingTests(unittest.TestCase):
         self.assertEqual(player_name({}), "")
 
     def test_a_malformed_name_never_prints_python_syntax(self):
-        """A dict/list/float name is malformed: UNKNOWN, not "{'a': 1}"."""
+        """Treat unsupported name values as missing instead of formatting their Python representation."""
         for value in ({"a": 1}, ["x"], 1.5, True, None):
             self.assertEqual(player_name({"last_seen": {"player_name": value}}), "", value)
         self.assertEqual(player_name({"last_seen": {"player_name": 12345}}), "12345")
@@ -422,13 +426,11 @@ class DocumentHandlingTests(unittest.TestCase):
         self.assertIn("entry 1 is not an object: 'not a dict'", result.errors)
 
     def test_an_entry_with_no_usable_steamid_quotes_something_searchable(self):
-        """Messages normally name the SteamID; these two have none to name.
+        """Use a searchable name or value when an entry has no usable SteamID.
 
-        "entry 2" is not a locator a human can use: finding it means counting
-        hundreds of entries by hand, and the number stops matching the file
-        at all once the bot sorts it. Each message therefore quotes something
-        that can be searched for -- the last known name, or the unreadable
-        value itself -- and keeps the position only as a last resort.
+        The validator includes the last-known name and unreadable SteamID when
+        available. It falls back to the entry position when no name is present,
+        as in the non-object case below.
         """
         entry = {"steamid": "nonsense", "last_seen": {"player_name": "Bob"}}
         result = validate({"players": [player("[U:1:1]", ["cheater"]), entry]})
@@ -444,9 +446,10 @@ class DocumentHandlingTests(unittest.TestCase):
         self.assertIn("entry 2 has an unusable steamid: 'nonsense'", result.errors)
 
     def test_a_hostile_name_cannot_forge_a_message(self):
-        """The name is attacker-controlled text from the file: bound and quote
-        it like any other untrusted value, so it cannot fake a second error or
-        repaint a terminal.
+        """Keep attacker-controlled names bounded and on one diagnostic line.
+
+        An embedded newline must not create a second error, and a long name
+        must not make the validation message unbounded.
         """
         hostile = {"steamid": "nonsense", "attributes": ["cheater"]}
         result = validate({"players": [{**hostile, "last_seen": {"player_name": "x\n[U:1:1] is fine"}}]})
@@ -567,28 +570,25 @@ class DisplayPathTests(unittest.TestCase):
         )
 
     def test_the_size_limit_is_reported_in_mebibytes_not_bytes(self):
-        """The number in the sentence was never checked anywhere.
+        """Pin conversion of byte limits to mebibytes in error messages.
 
-        Three call sites each divided by ``1024 * 1024`` by hand, and every
-        test only looked for the words "safety limit". Break the arithmetic
-        and all three say "67108864 MiB" -- 64 TiB mislabeled as mebibytes --
-        while the suite stays green.
+        Earlier tests checked only for the phrase "safety limit", not the
+        computed unit value. Assert a known 64 MiB example and the production
+        file-size limit so a conversion regression is detected.
         """
         message = playerlist_module.size_limit_message("thing", 64 * 1048576)
         self.assertEqual(message, "thing is larger than the 64 MiB safety limit")
-        # The real limit, phrased the way an operator actually sees it.
+        # Check the production limit as well as the fixed 64 MiB example.
         self.assertIn(
             f"the {playerlist_module.MAX_FILE_BYTES // 1048576} MiB safety limit",
             playerlist_module.size_limit_message("db.json", playerlist_module.MAX_FILE_BYTES),
         )
 
     def test_the_read_and_write_failure_sentences_are_pinned(self):
-        """Same blind spot as the size limit, found the same way.
+        """Pin the full wording and punctuation of the shared I/O error builders.
 
-        Every test that touches these two only ever looked for the words
-        "cannot write", so the separator could become " - " and the whole
-        suite stayed green while the bot changed how it talks in a public
-        Actions log. The words AND the punctuation are the contract here.
+        Caller tests may assert only on the error prefix. These direct checks
+        preserve the colon separator and complete messages published in logs.
         """
         self.assertEqual(
             playerlist_module.read_error_message("db.json", "No such file or directory"),
@@ -600,13 +600,11 @@ class DisplayPathTests(unittest.TestCase):
         )
 
     def test_an_ordinary_long_url_is_still_shown_not_omitted(self):
-        """The omission must stay narrow, or every message turns into it.
+        """Clip a long plain URL as a preview instead of marking it uninspectable.
 
-        A long URL with no percent escapes has nothing hidden inside it to
-        decode, so it is previewed normally. Widen the condition -- treat a
-        URL prefix as sufficient on its own -- and any long URL in a
-        validation message becomes the placeholder, which tells a maintainer
-        nothing about which value was wrong.
+        This URL contains no encoded components to inspect. Its visible prefix
+        should remain in the diagnostic rather than being replaced by an
+        omission marker.
         """
         value = "https://example.invalid/" + "a" * 120
         shown = playerlist_module._shown(value)
@@ -614,16 +612,12 @@ class DisplayPathTests(unittest.TestCase):
         self.assertIn("https://example.invalid/", shown)
 
     def test_a_nested_secret_is_omitted_when_the_scheme_itself_is_encoded(self):
-        """The recognizable ``https%3A`` spelling is not the only one.
+        """Fail closed when a long plain URL prefix is followed by encoded content.
 
-        Encode the scheme LETTERS too and no encoded-scheme pattern matches,
-        so the omission rests entirely on the other half of the test: percent
-        escapes next to a plain URL prefix. The surrounding value is longer
-        than the preview, so the escapes cannot be decoded and checked -- and
-        showing it anyway publishes a credential a reader can decode by hand.
-
-        Nothing covered this branch: the existing cases all contain
-        ``https%3A``, which short-circuits the check before the flag is read.
+        The nested scheme percent-encodes its letters as well as its
+        separators, so the encoded-scheme matcher does not recognize it. The
+        plain URL prefix and percent escapes still trigger inspection; because
+        the complete value exceeds the preview window, it must be omitted.
         """
         encoded_scheme = "%68%74%74%70%73%3A%2F%2F"  # "https://"
         value = f"https://ok.invalid/{encoded_scheme}u%3Aghp_NESTEDSECRET%40evil.invalid/" + "z" * 80
@@ -633,12 +627,11 @@ class DisplayPathTests(unittest.TestCase):
         self.assertIn("too long to inspect safely", shown)
 
     def test_a_credential_whose_at_sign_lands_just_past_the_window_is_omitted(self):
-        """The preview holds the whole password but not the ``@`` ending it.
+        """Omit a credential when its terminating ``@`` is beyond the preview limit.
 
-        One character shorter and the terminator is inside the window, so the
-        ordinary redactor recognizes a URL and strips it. Exactly at the edge
-        there is no ``@`` to find, nothing in the preview looks like a URL,
-        and this check is the only thing between the password and the report.
+        The preview contains the password but not the ``@`` that completes the
+        authority, so a URL-pattern redactor cannot recognize the truncated
+        value. This boundary must fail closed rather than expose the credential.
         """
         limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
         head = "https://user:"
@@ -946,14 +939,12 @@ class ValidateTests(unittest.TestCase):
         self.assertLessEqual(len(result.errors[0]), 200)
 
     def test_an_ordinary_bad_integer_steamid_is_named_in_the_message(self):
-        """The "too large" guard must fire for pathological ints ONLY.
+        """Keep ordinary invalid integers visible in validation messages.
 
-        The schema lets ``steamid`` be a bare integer, so a broken one is a
-        plain number a maintainer has to recognize. Lower the guard's
-        threshold and every message here degrades to the placeholder --
-        telling the maintainer a number was wrong but not which one, which is
-        the whole value of the message. Only the huge-integer test above
-        existed, and it passes just as happily when the guard is too eager.
+        The schema accepts integer ``steamid`` values, so invalid integers
+        below the preview threshold should remain identifiable. The huge-value
+        test above covers the opposite boundary and would not detect a guard
+        that rejects ordinary values too early.
         """
         for steamid in (-5, 2**64, 99999999999999999999):
             with self.subTest(steamid=steamid):

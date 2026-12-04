@@ -51,12 +51,11 @@ _NEEDS_CHECKER = "needs scripts/python_version_check.py, which the daily sync ne
 
 
 class WorkflowContractTests(unittest.TestCase):
-    """Workflow definitions are executable configuration and part of the bot's
-    behavior and security.
+    """Verify workflow contracts that affect bot behavior, publishing, and security.
 
-    A changed CLI flag, stale step output, mismatched report path, unpinned
-    action, or check that no longer gates publishing can break the bot without
-    an obvious failure. This suite verifies those contracts.
+    These checks cover CLI flags, step outputs, report paths, action pins, and
+    job dependencies that gate publishing. A mismatch can change runtime
+    behavior without a failure in the workflow definition itself.
     """
 
     root = Path(__file__).resolve().parent.parent
@@ -732,12 +731,12 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn("concurrency:", block, f"the {name} job has no concurrency group")
 
     def test_the_second_test_pass_actually_ticks_the_clock(self):
-        """Without the env var the clock step is just the suite run twice.
+        """Verify that the second test step enables ticking-clock mode.
 
-        The step re-runs the same discover command the coverage step already
-        ran; TF2BD_TICKING_CLOCK is the only thing that makes it a different
-        test. Dropping the variable would leave a green step that proves
-        nothing, so assert the variable and the command travel together.
+        The step repeats the discovery command used by the coverage run.
+        ``TF2BD_TICKING_CLOCK`` makes the test helper advance displayed
+        timestamps between reads; without it, the second pass would not test
+        behavior across a minute boundary. Pin the variable and command together.
         """
         checks = self.jobs()["checks"]
         step = checks.split("No test may depend on the clock standing still", 1)[-1]
@@ -1025,9 +1024,8 @@ class RepositoryDataTests(unittest.TestCase):
         "whilst": "while",
     }
 
-    #: Where this bot's own prose lives: all Python code/tests and its two
-    #: explicitly owned workflows. Do not glob this directory; it may also
-    #: contain workflows that belong to the maintainer.
+    #: Python files and bot-owned workflows included in the US-English check.
+    #: Do not glob the directory; it may also contain maintainer-owned workflows.
     OWN_SOURCES: ClassVar[tuple[tuple[str, str], ...]] = (
         ("scripts", "*.py"),
         ("tests", "*.py"),
@@ -1036,24 +1034,16 @@ class RepositoryDataTests(unittest.TestCase):
     )
 
     def test_the_project_is_written_in_us_english(self):
-        """Files selected by ``OWN_SOURCES`` use US spellings.
+        """Check US English spellings in Python files and bot-owned workflows.
 
-        The owner asked for US English. Prose rots silently, so this reads the
-        selected source and bot-owned workflow files rather than trusting a
-        note: comments and docstrings count because contributors copy them.
+        The scan includes comments and docstrings as well as executable text.
+        Its scope is ``OWN_SOURCES``: maintainer-owned workflows, README, rules
+        data, and Dependabot configuration are intentionally excluded. Other
+        workflow files are checked only for bot-owned entry-point paths by the
+        ownership test.
 
-        The scope is deliberately not the whole repository. The static path
-        guard above prevents sync-focused tests from hard-coding maintainer
-        files; one version-check integration test separately reads the pins
-        file through the checker's path constant and skips if it is absent.
-        Other workflow YAML is scanned only by the ownership check for our
-        entry-point paths; it is not included in this spelling or full-contract
-        check. README, rules data, and Dependabot configuration are not opened
-        by these tests.
-
-        Every path selected below is matched only if it exists, so unrelated
-        repository assets, notes, binaries, and non-UTF-8 data are outside this
-        check and cannot fail it.
+        Paths are included only when the matching file exists. Unrelated
+        repository assets, binaries, and non-UTF-8 data are not read.
         """
         paths = sorted(
             path
@@ -1187,18 +1177,13 @@ class RepositoryDataTests(unittest.TestCase):
         )
 
     def test_no_except_clause_names_an_exception_twice(self):
-        """``except (JSONDecodeError, ValueError)`` is one thing written twice.
+        """Detect exception tuples that redundantly list a subclass and its base.
 
-        JSONDecodeError IS a ValueError, so the first name catches nothing the
-        second would miss. Four clauses read that way and the harm was not the
-        extra word: a reader cannot tell which names are load-bearing, and the
-        obvious tidy-up -- drop the vague ValueError, keep the specific one --
-        silently stops catching Python's integer digit limit, which has its own
-        test. One clause even argued the point in its own comment ("It is not a
-        ValueError, so it needs naming here") while naming a ValueError.
-
-        Every name is resolved to a real class, so this cannot pass by failing
-        to look one up.
+        ``JSONDecodeError`` subclasses ``ValueError``, so listing both in one
+        tuple adds no coverage. Keep the base class when it also handles other
+        ``ValueError`` cases, such as Python's integer-conversion digit limit.
+        Resolve every name to an exception class so an unknown name cannot
+        bypass the check.
         """
 
         def resolve(dotted):
@@ -1384,11 +1369,11 @@ class RepositoryDataTests(unittest.TestCase):
             checkout = root / "checkout"
 
             def clone_from_remote(directory: Path) -> None:
-                """A checkout wired to the remote the way the workflow's is.
+                """Set up a checkout with the workflow's fetch refspec.
 
-                Only ``main`` is in the fetch refspec, so the bot branch has no
-                remote-tracking ref until the workflow fetches one -- which is
-                the thing under test.
+                Only ``main`` is fetched initially. The bot branch has no
+                remote-tracking ref until the script explicitly fetches it;
+                this test verifies that lease derivation path.
                 """
                 git(root, "init", str(directory))
                 git(directory, "remote", "add", "origin", str(remote))

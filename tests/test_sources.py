@@ -935,7 +935,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(shown, "[nested URL omitted: too deep to inspect safely]")
 
     def test_the_no_inspect_pass_does_not_decode_an_encoded_url(self):
-        """``inspect_encoded_urls=False`` must really not inspect.
+        """``inspect_encoded_urls=False`` must skip encoded-URL inspection.
 
         This is the inner pass the nested walk makes on an already-decoded view;
         decoding again here would re-enter the walk it was told to skip. The
@@ -1058,14 +1058,12 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("https://example.invalid/watch", shown)
 
     def test_a_semicolon_after_a_link_stays_with_the_sentence(self):
-        """The prose trim list includes ';'; the query one must not.
+        """Preserve a sentence-ending semicolon after redacting a URL.
 
-        Mutation testing killed neither direction: no test distinguished the
-        two punctuation lists, so collapsing them to one string -- the obvious
-        "tidy-up" -- passed the whole suite. The cost is not cosmetic. A
-        semicolon left attached to the match is swallowed by the redaction
-        along with everything after it, so the remainder of the sentence
-        disappears from the report.
+        The prose matcher may include trailing punctuation in its URL match.
+        This case checks that redaction trims the semicolon before parsing the
+        URL and restores it afterward; query handling separately treats
+        semicolons as parameter separators.
         """
         shown = sources.redact_urls_in_text("see https://e.invalid/?token=SECRET; next")
         self.assertEqual("see https://e.invalid/?token=REDACTED; next", shown)
@@ -1808,13 +1806,12 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(raw, self.BODY)
 
     def test_oversized_local_source_is_rejected(self):
-        """The size limit must be the thing that rejects it, not a later parse error.
+        """Reject an oversized source before parsing or silently using a prefix.
 
-        A file of junk fails JSON parsing as well, so asserting SyncError alone
-        still passes with the limit deleted. The second body is the one that
-        matters: its first MAX_SOURCE_BYTES bytes are valid JSON, so without the
-        limit the oversized read is simply truncated and accepted, and the bot
-        syncs against a silently shortened upstream list.
+        Invalid JSON would fail even if the size limit were removed, so the
+        error alone would not test the limit. The second fixture begins with a
+        valid document; without the limit, a bounded read could accept that
+        prefix and sync against an incomplete source.
         """
         prefix = b'{"players":[{"steamid":"[U:1:100]","attributes":["cheater"]}]}'
         for label, body in (("junk", b"x" * 4096), ("valid JSON prefix", prefix + b" " * 4096)):
@@ -2416,10 +2413,11 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(calls, 3)
 
     def test_a_hostile_content_length_cannot_crash_the_fetch(self):
-        """Thousands of digits used to raise Python's int-conversion ValueError.
+        """Treat a header with thousands of significant digits as over the limit.
 
-        A header is server-controlled, so it must never turn into a traceback;
-        a length that long is simply "too large" and is rejected unread.
+        The header is server-controlled and must not trigger an integer
+        conversion traceback. The over-limit sentinel rejects it before the
+        response body is read.
         """
         response = _FakeResponse(self.BODY, {"Content-Length": "9" * 5_000})
         with (
