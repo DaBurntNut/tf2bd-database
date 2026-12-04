@@ -845,6 +845,11 @@ class WorkflowContractTests(unittest.TestCase):
         # Two numbers only: a third would freeze the bot on one patch release
         # and silently skip every later security fix.
         self.assertRegex(version, r"^3\.\d+$", "pin the series, never the patch")
+        self.assertGreaterEqual(
+            tuple(map(int, version.split("."))),
+            (3, 14),
+            "the bot requires Python 3.14 or newer",
+        )
 
         for name in ("checks", "sync"):
             with self.subTest(job=name):
