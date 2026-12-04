@@ -598,7 +598,7 @@ def _safe_steamid(steamid: str) -> str:
     A canonical SteamID is returned verbatim, so real reports are unchanged
     to the byte. Anything else is escaped like any other untrusted text.
     """
-    return steamid if _CANONICAL_STEAMID.match(steamid) else _text(steamid)
+    return steamid if _CANONICAL_STEAMID.fullmatch(steamid) else _text(steamid)
 
 
 def _steamid_list(steamids: Sequence[str]) -> str:

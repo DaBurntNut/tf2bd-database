@@ -1841,6 +1841,14 @@ class ClosingSentenceShapeTests(unittest.TestCase):
         self.assertNotIn("proof", sentence)
         self.assertNotIn("attribute", sentence)
 
+    def test_a_trailing_newline_cannot_split_the_closing_sentence(self):
+        """A canonical-ID check must not accept ``$`` before a final newline."""
+        change = Change("[U:1:100]\n", "a", ("suspicious",), ("cheater",), kind="promote")
+        sentence = render_closing([change])
+        self.assertNotIn("\n", sentence)
+        self.assertIn(r"\[`U:1:100]` ", sentence)
+        self.assertIn("; nothing else is modified.", sentence)
+
 
 class RemovedProofTableTests(unittest.TestCase):
     """The table naming each proof line a demotion deletes.
