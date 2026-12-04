@@ -255,20 +255,19 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn("steps.sync.outputs.changed == 'true'", block)
 
     def test_a_refused_removal_is_announced_above_the_report(self):
-        """ "Nothing to do" is the one thing a blocked demotion does not mean.
+        """Make a blocked removal conspicuous without calling it a sync failure.
 
-        The brake keeps every player in place when too much of the upstream
-        list vanishes at once. Promotions still run, so on most days a pull
-        request carries the explanation. On a day with no promotions nothing
-        is published at all, and the run then looks exactly like a quiet day
-        while removals stay unapplied indefinitely -- a state that persists
-        until a person decides, and that nothing else on the page announces.
+        The veto holds the snapshot and keeps those removal candidates out of
+        demotion; ``sync()`` still processes promotions independently. Any
+        other changes remain eligible for normal publishing, but a run with no
+        other publishable changes opens no pull request. The report still
+        records the pause and the later "Nothing to publish" step still runs,
+        so the run is not silent; the annotation and callout make the reason
+        more conspicuous than a generic no-change message.
 
-        It stays green deliberately: the refusal is correct, it is the safe
-        direction to fail in, and a daily red cross for a self-healing
-        condition teaches a maintainer to ignore red. So the run says it in
-        words instead, above the report, where someone checking whether they
-        are needed will actually see it.
+        This is an expected safety refusal, not a sync error. Turning each
+        veto into a red run would report correct behavior as failure, so keep
+        the run green and put the explanation above the detailed report.
         """
         steps = [step for step in self.workflow.split("\n      - ") if step.startswith("name: ")]
         names = [step.split("\n", 1)[0].removeprefix("name: ").strip() for step in steps]
@@ -938,7 +937,7 @@ class WorkflowContractTests(unittest.TestCase):
             with self.subTest(unrelated=unrelated):
                 self.assertFalse(any(fnmatch.fnmatchcase(unrelated, pattern) for pattern in patterns))
 
-    def test_a_push_snapshot_change_stops_before_the_sync_and_requests_review(self):
+    def test_a_push_snapshot_change_stops_before_the_sync_and_reports_review_needed(self):
         sync = self.jobs()["sync"]
         step = next(
             (
@@ -1485,12 +1484,13 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertIn("superseded", close_command)
 
     def test_every_publishing_step_requires_a_successful_sync(self):
-        """A red run must never publish, and must never claim "nothing to do".
+        """Tie publishing, no-op reporting and stale-PR cleanup to sync success.
 
-        GitHub runs a step with an explicit `if:` even when an earlier step
-        failed or was skipped, so each of these five steps has to test the
-        sync step's own outcome -- otherwise a failing lint/test step turns
-        the job red while a later publishing or cleanup step still runs.
+        The sync appends its outputs before writing the report and data files,
+        so the step can fail after exposing a `changed` value. Keep each
+        downstream condition tied to the sync's actual outcome as well as its
+        outputs; that way, a later status-check change cannot mistake partial
+        output for an intentional no-op or run cleanup after a failed sync.
         """
         workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
         steps = workflow.split("\n      - ")

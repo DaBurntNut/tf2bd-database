@@ -253,12 +253,11 @@ jobs:
             --demote
 
       - name: Flag a demotion the brake refused to apply
-        # Runs before the report so the box lands at the top of the page, which
-        # is the only part read by someone checking whether anything needs them.
-        # Not a failure: the run is correct, promotions still happened, and the
-        # refusal clears itself when upstream recovers. But with no promotions
-        # that day the run publishes nothing and would otherwise report
-        # "nothing to do" -- while removals quietly stay unapplied indefinitely.
+        # Runs before the detailed report so the warning is at the top of the page.
+        # The veto is not a failure: promotion processing is unaffected, and
+        # upstream recovery can clear the candidates. If no other changes exist,
+        # no PR is opened; the report below still records the pause, so this
+        # callout makes it conspicuous.
         if: steps.sync.outcome == 'success' && steps.sync.outputs.demotion_blocked == 'true'
         run: |
           set -euo pipefail

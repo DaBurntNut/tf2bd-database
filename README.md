@@ -21,19 +21,20 @@ Send a permanent Steam profile link or ID **with video evidence** to
 
 The daily schedule compares this database with Vorobey's list. Pushes to the
 default branch (`master`) that change the database or snapshot also trigger the
-workflow; unrelated pushes do not. If a push changes the snapshot, or its
-diff cannot be verified, that push-triggered run stops and requests maintainer
-review instead of syncing with the baseline in that run. When an automatic
-sync has changes to publish, it tries to open or update a pull request. If PR
-creation fails, the fallback tries to push the bot branch; on success, it adds
-a compare link to the job summary for opening the PR manually. The schedule
-asks for **05:23 UTC**, but GitHub may delay scheduled jobs, so treat that as a
-requested time rather than a clock. Read it as "once a day"; nothing in the bot
-depends on the time of day. Scheduled syncs do not directly change the default
-branch; merge their pull request to publish any changes. In pull-request mode,
-each sync with changes to publish rebuilds the bot branch from the default
-branch, replacing commits pushed onto that branch.
-Correct the entry on the default branch, or merge first and then edit.
+workflow; unrelated pushes do not. If a push changes the snapshot, or the
+workflow cannot verify the push's snapshot diff, the write-capable sync job
+stops before the sync script runs and writes a maintainer-review notice to the
+run summary. It does not use that snapshot as the demotion baseline. When an
+automatic sync has changes to publish, it tries to open or update a pull
+request. If pull-request creation fails, the fallback tries to push the bot
+branch; on success, it adds a compare link to the job summary for opening the
+PR manually. The schedule asks for **05:23 UTC**, but GitHub may delay scheduled
+jobs, so treat that as a requested time rather than a clock. Read it as
+"once a day"; nothing in the bot depends on the time of day. Scheduled syncs
+do not directly change the default branch; merge their pull request to publish
+any changes. In pull-request mode, each sync with changes to publish rebuilds
+the bot branch from the default branch, replacing commits pushed onto that
+branch. Correct the entry on the default branch, or merge first and then edit.
 A manual run from the default branch (**Actions → Run workflow**) can instead
 open a pull request, commit directly, or only report a dry run; a dispatch from
 another branch runs read-only checks but never the write-capable sync.
@@ -276,11 +277,14 @@ python3 -X warn_default_encoding -W error::EncodingWarning -m unittest discover 
 ```
 
 The current workflow pin is CPython 3.14 with SSL support; the project minimum
-is Python 3.14. Without SSL, one test in `tests/test_sources.py` cannot pass
-(it relies on the HTTP layer rejecting a control character before any network
-traffic); it fails there on the unmodified default branch too, and passes
-anywhere with SSL. Lint and formatting are the pinned ruff in the `ci`
-group (`ruff check scripts tests`, `ruff format --check scripts tests`).
+is Python 3.14. The `test_malformed_url_errors_do_not_echo_raw_credentials`
+test in `tests/test_sources.py` relies on urllib's HTTPS handler rejecting a
+newline in a URL before any network request. A Python build without SSL has no
+HTTPS handler and reports a generic network error instead, so this test fails
+without SSL; the same test is on the unmodified default branch. With SSL
+support, the handler rejects the URL as malformed and the test passes. Lint
+and formatting use the pinned `ruff` in the `ci` group; the commands are
+`ruff check scripts tests` and `ruff format --check scripts tests`.
 
 The sync workflow currently pins Python 3.14 as `PYTHON_VERSION` for both the
 checks and sync jobs in `.github/workflows/sync-vorobey-hackerpolice.yml`. The
