@@ -204,11 +204,10 @@ class UntouchedPathTests(TempDirTestCase):
             load_first_available_raw([SOURCE_API_URL])
 
     def test_an_empty_username_still_hides_the_token(self):
-        """``https://:TOKEN@host/`` is a real basic-auth form (empty user name).
+        """Redact basic-auth credentials even when the username is empty.
 
-        ``urlsplit`` reports the user name as ``""`` there, and ``""`` is
-        falsy: a truthiness test instead of ``is not None`` would leave the
-        token in the URL, and this URL is published in the pull request.
+        ``urlsplit`` returns ``""`` rather than ``None`` for this form. The
+        redactor must still remove the token and preserve any port number.
         """
         self.assertEqual(
             sources.redact_url("https://:ghp_secret@example.invalid/list.json"),
@@ -1116,16 +1115,10 @@ class FailureSummaryTests(unittest.TestCase):
         self.assertIn("[spoof](https://example.invalid)", detail)
 
     def test_the_reason_a_fetch_failed_is_listed_rather_than_flattened(self):
-        """The one page a maintainer lands on must not show them a literal backslash-n.
+        """Place source failures in summary details, not inside the primary diagnostic.
 
-        "cannot load" has one reason per source it tried. Those used to be
-        newlines inside the message, and the summary flattens a message to a
-        single line deliberately -- see the quote-block test below -- so the
-        page read "...list:\\n  cannot read...". Mid-sentence, in the only
-        sentence explaining why nothing happened, to a reader who is there
-        precisely because they do not know what went wrong. Carrying them as
-        details instead renders them as the list they always were, and
-        leaves the flattening guard alone rather than weakening it.
+        The primary diagnostic stays on one line; each fallback reason is
+        rendered as an individual detail.
         """
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1645,7 +1638,7 @@ class CliTests(TempDirTestCase):
         self.assertIn("dry run", (self.root / "r.md").read_text(encoding="utf-8"))
 
     def test_empty_paths_are_refused_with_a_clear_message(self):
-        """An unset shell variable used to surface as "Is a directory: '.'"."""
+        """Reject empty database, snapshot, and report arguments with a clear error."""
         for flag in ("--database", "--snapshot", "--report"):
             with self.subTest(flag=flag):
                 code, _, stderr = self.run_cli("--source", str(self.source), flag, "")
@@ -2229,8 +2222,7 @@ class CliTests(TempDirTestCase):
         self.assertEqual(stderr.strip(), "")
 
     def test_verbose_reports_each_source_it_tries(self):
-        """--verbose must actually add something: it used to set DEBUG with no
-        DEBUG record anywhere, so it printed exactly what the default run did."""
+        """Verbose mode logs source attempts; default mode omits those records."""
         code, _, verbose = self.run_cli("--source", str(self.source), "--dry-run", "-v")
         self.assertEqual(code, 0)
         self.assertIn("Trying source", verbose)
@@ -2245,11 +2237,10 @@ class CliTests(TempDirTestCase):
         self.assertIn("Indexed 2 Vorobey hackerpolice SteamIDs", stderr)
 
     def test_a_database_problem_reaches_the_run_report(self):
-        """Database warnings must reach the report shown to a human.
+        """Pass database validation warnings into the report.
 
-        The workflow includes this report in the job summary and uses it as the
-        pull-request body when one is opened. ``test_report`` covers rendering;
-        this pins the CLI wiring that passes validation warnings into it.
+        The workflow uses the report in its job summary and pull-request body.
+        Rendering is tested separately; this test covers the CLI data flow.
         """
         self.database.write_text(
             dumps(
@@ -2457,12 +2448,10 @@ class CliTests(TempDirTestCase):
         self.assertIn("--source must not be the same file as --database", stderr)
 
     def test_source_must_not_be_the_snapshot(self):
-        """Aliasing the baseline with the source silently disables the bot.
+        """Reject the snapshot as an upstream source.
 
-        The run would compare the snapshot with itself: "0 added, 0 removed"
-        every time, so no removal can ever be proven and promotions come from
-        the stale baseline instead of the live list -- while the run exits 0
-        and looks completely healthy.
+        Comparing a baseline with itself produces no additions or removals and
+        can prevent the sync from detecting changes in the live upstream list.
         """
         snapshot = self.write_snapshot_fixture(hackerpolice_entry("[U:1:300]"))
         before = snapshot.read_bytes()
@@ -2496,11 +2485,10 @@ class CliTests(TempDirTestCase):
         self.assertEqual(snapshot.read_bytes(), before)
 
     def test_a_broken_snapshot_is_not_reported_as_a_broken_upstream_list(self):
-        """The index builder serves two documents: the list AND the snapshot.
+        """Name the snapshot when its JSON has an invalid playerlist shape.
 
-        A snapshot with no 'players' array used to be reported as "the Vorobey
-        hackerpolice list has no 'players' array" -- pointing the operator at a
-        file that was perfectly fine while the broken one stayed unnamed.
+        A snapshot validation error must not be reported as an error in the upstream
+        list, which may be valid.
         """
         broken = self.root / "snapshot.json"
         broken.write_text('{"$schema": "x"}', encoding="utf-8")  # Valid JSON with an invalid playerlist shape.
@@ -2678,7 +2666,7 @@ class UnpublishableJsonTests(TempDirTestCase):
         )
 
     def test_duplicate_players_key_in_the_database_is_refused(self):
-        """Two 'players' keys would silently empty the database."""
+        """Reject duplicate top-level ``players`` keys instead of using the later array."""
         self.assert_refused(
             database='{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"]}],"players":[]}',
             upstream=self.UPSTREAM,
@@ -2932,7 +2920,7 @@ class DocumentedLimitsTests(unittest.TestCase):
 
 
 class InterruptTests(unittest.TestCase):
-    """Ctrl-C used to leave a KeyboardInterrupt traceback on stderr."""
+    """Convert ``KeyboardInterrupt`` to exit status 130 and a one-line diagnostic."""
 
     def test_an_interrupt_is_reported_in_one_line_with_exit_130(self):
         stderr = io.StringIO()

@@ -117,15 +117,10 @@ class ReportTests(unittest.TestCase):
         return RunInfo(source=source, **values)
 
     def test_the_header_keeps_a_hostile_path_readable_and_on_one_line(self):
-        """``--database`` and ``--snapshot`` arrive from the command line.
+        """Render command-line paths as bounded, redacted, single-line code spans.
 
-        ``display_path`` redacts URL userinfo and common bare credentials,
-        bounds the value, and flattens it to one line; ``_code`` renders it in
-        a code span. Without ``display_path``, a 5,000-character path is
-        replaced wholesale by "[text omitted:
-        too long to inspect safely]" -- the line loses the one fact it exists
-        to carry -- while a newline inside the path becomes a blank instead of
-        a visible ``\n``. The assertions below pin both behaviors.
+        These long benign paths must be clipped rather than omitted; embedded newlines
+        must remain visible without creating additional report lines.
         """
         huge = self.info(
             database_path=Path("l" * 5000 + ".json"),
@@ -361,11 +356,11 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("\x1b", report)
 
     def test_an_enormous_proof_link_cannot_collapse_the_report(self):
-        """Regression: ten 6,000-character links used to hard-truncate the body.
+        """Keep oversized proof links within the report cap without dropping
+        required sections.
 
-        The body collapsed to 494 bytes -- header, table header and "report
-        truncated" -- losing the closing sentence and the removed-SteamID table
-        the report exists to publish.
+        The closing sentence and removed-ID table must remain in the report,
+        whose encoded size must stay within ``MAX_REPORT_BYTES``.
         """
         long_url = "https://example.invalid/" + "a" * 6000
         change = Change("[U:1:100]", "n", ("suspicious",), ("cheater",), evidence=tuple([long_url] * 10))
@@ -376,7 +371,7 @@ class ReportTests(unittest.TestCase):
         self.assertLessEqual(len(report.encode()), MAX_REPORT_BYTES)
 
     def test_an_enormous_attribute_list_cannot_collapse_the_report(self):
-        """Same regression through the database side of the report."""
+        """Keep a large attribute list from triggering report truncation."""
         attributes = tuple(f"attr{position}-" + "z" * 5900 for position in range(20))
         report = render_report(
             self.info([Change("[U:1:100]", "n", attributes, ("cheater",))], removed_upstream=("[U:1:300]",))
@@ -1261,13 +1256,10 @@ class ReportTests(unittest.TestCase):
         report.encode("utf-8")
 
     def test_the_closing_sentence_escapes_a_steamid_it_cannot_vouch_for(self):
-        """The closing sentence is prose: no code span protects a value there.
+        """Render canonical SteamIDs verbatim and escape other untrusted values.
 
-        It used to paste SteamIDs in raw, which is safe only while
-        normalize_steamid keeps returning ``[U:1:<digits>]`` -- an invariant
-        held in a different module. A canonical ID must still appear verbatim,
-        so real reports do not change, but anything else is escaped like any
-        other untrusted text.
+        The closing sentence has no code-span protection, so only IDs matching
+        the canonical SteamID pattern may appear without escaping.
         """
         canonical = render_report(self.info([Change("[U:1:7]", "n", ("suspicious",), ("cheater",))]))
         self.assertIn("for this SteamID: [U:1:7];", canonical)
@@ -1451,12 +1443,10 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn(secret, report)
 
     def test_an_absurd_database_path_is_clipped_instead_of_truncating_the_report(self):
-        """A 100,000-character path can no longer blow the body budget.
+        """Clip a very long database path while retaining the complete report.
 
-        The path is operator input and used to be the last way to overflow the
-        body from inside the header. It is clipped now, so the header -- and
-        every line of it -- stays readable; ``_fit_body`` remains as defense in
-        depth and is tested directly (ReportBoundaryTests).
+        The path appears in the header and promotion headline. Clipping must
+        keep the report under its byte cap without dropping later sections.
         """
         absurd = Path("/tmp/" + "d" * 100_000 + ".json")
         info = RunInfo(
@@ -2878,9 +2868,9 @@ class UnreadableRowTests(unittest.TestCase):
         self.assertNotIn("&", body)
 
     def test_a_steamid_survives_the_rendering(self):
-        """_text() reads 'U:1:1001' as a URI scheme and fences part of it, and
-        a half-rendered SteamID is useless for the comparison this line exists
-        to support.
+        """Render the complete bracketed SteamID example as code.
+
+        Preserve the brackets and full account number in the displayed example.
         """
         body = render_report(self.info(source_skipped=1, source_skipped_examples=("[U:1:1001]",)))
         self.assertIn("`[U:1:1001]`", body)

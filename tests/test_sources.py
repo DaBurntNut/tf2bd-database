@@ -620,11 +620,11 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("X-Amz-Signature=REDACTED", redacted)
 
     def test_every_credential_named_parameter_is_redacted_not_just_the_common_few(self):
-        """An exact-name list leaked private_token, refresh_token, pass, bearer.
+        """Redact credential markers in parameter names, not only exact common keys.
 
-        Any of these can appear in a --source URL, and the URL is printed in the
-        public pull request body, so a leak cannot be undone -- over-redacting a
-        harmless parameter costs a reader nothing.
+        A source URL can appear in the public pull-request body. The cases below
+        cover names such as ``private_token``, ``refresh_token``, ``pass``, and
+        ``bearer``.
         """
         for name in (
             "token",
@@ -1237,10 +1237,10 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("omitted", shown)
 
     def test_a_quote_inside_userinfo_cannot_smuggle_a_password_through_prose(self):
-        """``'`` is a legal sub-delimiter in userinfo, and the prose patterns stop at it.
+        """Redact credentials when userinfo contains quote delimiters.
 
-        ``redact_url`` always stripped these; only the in-prose scan let them
-        past, so the leak needed the URL to be surrounded by other words.
+        The free-text URL scanner must handle these forms as ``redact_url``
+        does, even when the URL is surrounded by prose.
         """
         for delimiter in ("'", '"', "`", "<", ">"):
             for scheme in ("https://", "http://", "ftp://", "//"):
@@ -1251,11 +1251,10 @@ class SourceFetchTests(unittest.TestCase):
                     self.assertEqual(f"Proof: {scheme}host.invalid/x end", shown)
 
     def test_a_quote_cannot_be_used_to_reach_a_line_break(self):
-        """Neither half of the old pair caught both at once.
+        """Redact credentials when userinfo mixes quotes, whitespace, and line breaks.
 
-        The line-break pattern's leading run stopped at a quote, and a
-        quote-only pattern would stop at the blank, so one character of each
-        kind slipped between them.
+        Test inputs place quotes and whitespace before the userinfo delimiter
+        to cover boundary combinations in the free-text scanner.
         """
         for userinfo in ("us'er na\nme", "<;a\tb", "x\n'y", "'", " '"):
             with self.subTest(userinfo=userinfo):
@@ -1726,13 +1725,10 @@ class SourceFetchTests(unittest.TestCase):
                 load_first_available_raw([str(good)])
 
     def test_sources_that_all_fail_are_reported_once_not_twice(self):
-        """Each dead source is named once per surface, never twice on one.
+        """Include each failed source once in both the error details and the log.
 
-        The reasons live in the error's details so the run's summary page can
-        list them instead of showing an escaped newline mid-sentence, and the
-        log prints them too because the handler above only prints the
-        headline. Two surfaces, one line each: a second copy on either would
-        make two dead mirrors look like four.
+        The aggregate error and logger should each report one reason per
+        source, without duplicating any reason within that output.
         """
         with tempfile.TemporaryDirectory() as tmp:
             first = Path(tmp) / "a.json"
@@ -1965,7 +1961,7 @@ class SourceFetchTests(unittest.TestCase):
             load_first_available_raw([self.URL])
 
     def test_the_retry_count_comes_from_the_module_constant(self):
-        """It used to be frozen into a keyword default, so patching did nothing."""
+        """Read ``FETCH_ATTEMPTS`` at request time so its configured value controls retries."""
         with (
             mock.patch.object(sources, "FETCH_ATTEMPTS", 1),
             mock.patch("sources._OPENER.open", side_effect=urllib.error.URLError("boom")) as opener,
@@ -2028,13 +2024,11 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(upgraded.full_url, "https://cdn.invalid/list.json")
 
     def test_a_redirect_to_another_host_does_not_carry_credentials(self):
-        """``urllib`` carries ordinary request headers such as Authorization.
+        """Strip authentication and cookie headers when a redirect changes host or port.
 
-        The redirect handler strips the selected authentication and cookie
-        headers when its host/port comparison treats the target as different.
-        The fetch code does not configure application credentials today; this
-        guard keeps adding them later from silently sending them to a redirect
-        target.
+        ``urllib`` otherwise forwards these headers to the new target. The
+        fetcher currently adds no application credentials; keep the redirect
+        safe if that changes.
         """
         handler = sources._HttpsOnlyRedirectHandler()
         secrets = {
@@ -2513,14 +2507,11 @@ class SnapshotReadTests(unittest.TestCase):
             self.assertTrue(path.is_symlink())
 
     def test_a_loop_resolve_reports_is_a_read_error_not_a_missing_snapshot(self):
-        """pathlib used to raise RuntimeError for a loop; pin the branch so it cannot rot.
+        """Translate ``Path.resolve()`` loop errors into the standard read error.
 
-        Python 3.14's resolve(strict=False) does not raise on a symlink loop on
-        Linux anymore -- the same path then fails at stat() with ELOOP, which the
-        test above already covers. The RuntimeError catch is still what other
-        pathlib versions and platforms can raise, so it stays; this test takes
-        over the line by mocking resolve() to raise it instead of relying on the
-        interpreter's loop detection doing it.
+        The preceding test covers the filesystem's symlink-loop error. Mock
+        ``resolve()`` raising ``RuntimeError`` to cover that path independently
+        of platform-specific loop detection.
         """
         with (
             mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop from '/tmp/snap.json'")),
@@ -2676,10 +2667,9 @@ class CredentialVocabularyTests(unittest.TestCase):
                 )
 
     def test_folding_is_by_unicode_category_not_a_fixed_list(self):
-        """Any control, format or separator character must fold away.
+        """Remove control, format, and separator characters when folding names.
 
-        An enumerated list silently stops covering characters assigned after
-        it was written, which is how U+00AD came to be missing from it.
+        The cases include U+00AD, which a fixed per-character list can omit.
         """
         for code in ("\u0000", "\u001f", "\u007f", "\u00ad", "\u061c", "\u2060", "\u206a", "\u3000", "\ufff9"):
             with self.subTest(char=hex(ord(code))):

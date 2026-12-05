@@ -1135,11 +1135,11 @@ class ValidateTests(unittest.TestCase):
             self.assertNotIn("\x1b", message)
 
     def test_no_malformed_entry_can_flood_the_log(self):
-        """One bad entry used to print a single 3,000,038-character log line.
+        """Bound diagnostics for records with oversized or malformed fields.
 
-        Every combination matters: one entry produces several messages, and
-        each of them used to carry the raw value (fixing only the first left
-        the second just as long).
+        The combinations cover SteamIDs, attributes, and proofs. Each emitted
+        message must stay under 400 characters, contain no newline, and omit ANSI
+        escapes.
         """
         big = "x" * 3_000_000
         seen = 0
@@ -1383,11 +1383,10 @@ class DeclaredSchemaTests(unittest.TestCase):
         self.assertIsNone(playerlist_module.SCHEMA_STEAMID.fullmatch("[U:1:١٢٣]"))
 
     def test_the_rejected_spelling_warning_names_the_spelling_to_change(self):
-        """The warning has to say what is in the file and what to write instead.
+        """Include the stored spelling and expected canonical form in the warning.
 
-        It used to label the entry with the canonical id, so it printed the
-        same value on both sides -- "([U:1:500]) ... expected [U:1:500]" --
-        leaving the maintainer no way to see what was wrong with it.
+        The diagnostic must distinguish the rejected legacy spelling from the
+        normalized SteamID it recommends.
         """
         warnings = self._only_warnings({"steamid": "STEAM_0:0:250", "attributes": ["cheater"]})
         self.assertEqual(
