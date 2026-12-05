@@ -1331,7 +1331,7 @@ class CliTests(TempDirTestCase):
             dumps(
                 {
                     "$schema": "x",
-                    "file_info": {},
+                    "file_info": {"authors": ["test"], "title": "test"},
                     "players": [
                         player("[U:1:100]", ["suspicious"]),
                         player("[U:1:200]", ["racist"]),
@@ -2243,7 +2243,7 @@ class CliTests(TempDirTestCase):
             dumps(
                 {
                     "$schema": "x",
-                    "file_info": {},
+                    "file_info": {"authors": ["test"], "title": "test"},
                     "players": [player("[U:1:100]", ["cheater", "suspicious"])],
                 }
             ),
@@ -2273,7 +2273,7 @@ class CliTests(TempDirTestCase):
             dumps(
                 {
                     "$schema": "x",
-                    "file_info": {},
+                    "file_info": {"authors": ["test"], "title": "test"},
                     "players": [player(f"[U:1:{n + 1}]", ["cheater", "suspicious"]) for n in range(problem_count)],
                 }
             ),
@@ -2489,8 +2489,13 @@ class CliTests(TempDirTestCase):
         """
         broken = self.root / "snapshot.json"
         broken.write_text('{"$schema": "x"}', encoding="utf-8")  # Valid JSON with an invalid playerlist shape.
-        # Use a local source to avoid a slow live fetch in offline tests.
-        code, _, stderr = self.run_cli("--source", str(self.source))
+        # Use a local source to avoid a slow live fetch in offline tests. A
+        # broken local baseline should fail before even trying that source.
+        with mock.patch.object(
+            sync_module, "_load_index", side_effect=AssertionError("must not fetch with a corrupt snapshot")
+        ) as load_index:
+            code, _, stderr = self.run_cli("--source", str(self.source))
+        load_index.assert_not_called()
         self.assertEqual(code, 2)
         self.assertIn(f"the previous snapshot {broken}", stderr)
         self.assertNotIn("the Vorobey hackerpolice list has no", stderr)

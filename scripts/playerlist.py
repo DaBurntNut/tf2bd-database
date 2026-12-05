@@ -117,6 +117,8 @@ SCHEMA_ENTRY_KEYS = frozenset({"attributes", "last_seen", "proof", "steamid"})
 # document fail schema validation, not just the entry that contains it.
 SCHEMA_TOP_LEVEL_KEYS = frozenset({"$schema", "file_info", "players"})
 SCHEMA_FILE_INFO_KEYS = frozenset({"authors", "description", "title", "update_url"})
+SCHEMA_FILE_INFO_REQUIRED_KEYS = frozenset({"authors", "title"})
+SCHEMA_FILE_INFO_STRING_KEYS = frozenset({"title", "description", "update_url"})
 
 # Shared replacement marker used by the diagnostic and URL redactors.
 REDACTED = "REDACTED"
@@ -1104,14 +1106,18 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
     ``file_info`` value this helper flags. Surface these mismatches without
     blocking a sync over metadata the tool does not rely on.
 
-    This helper reports unexpected keys and the invalid ``file_info`` shapes
-    it checks, but it is not a full JSON Schema validator. The declared schema
-    requires ``$schema`` and ``players`` (with ``players`` enforced separately
-    by ``validate()``); ``file_info`` is optional. This runtime check
-    intentionally tolerates a missing ``$schema`` because it also sees partial
-    in-memory databases. The sync-owned file's schema URL is checked separately
-    in the test suite. An extra key, by contrast, is easy to add and overlook.
+    This helper reports unexpected keys and the known ``file_info`` field
+    requirements, but it is not a full JSON Schema validator. The declared
+    schema requires ``$schema`` and ``players`` (with ``players`` enforced
+    separately by ``validate()``); ``file_info`` is optional, but requires
+    ``authors`` and ``title`` when present. This runtime check intentionally
+    tolerates a missing ``$schema`` because it also sees partial in-memory
+    databases. The sync-owned file's schema URL is checked separately in the
+    test suite. An extra key, by contrast, is easy to add and overlook.
     """
+    if "$schema" in database and not isinstance(database["$schema"], str):
+        result.add_warning("'$schema' must be a string in the declared schema")
+
     unexpected_top = _unexpected_keys(key for key in database if key not in SCHEMA_TOP_LEVEL_KEYS)
     if unexpected_top is not None:
         result.add_warning(f"the file has unexpected top-level {unexpected_top}")
@@ -1125,9 +1131,18 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
     unexpected_info = _unexpected_keys(key for key in file_info if key not in SCHEMA_FILE_INFO_KEYS)
     if unexpected_info is not None:
         result.add_warning(f"'file_info' has unexpected {unexpected_info}")
+
+    for key in sorted(SCHEMA_FILE_INFO_REQUIRED_KEYS - file_info.keys()):
+        result.add_warning(f"'file_info' is missing required {key!r}")
+
     authors = file_info.get("authors")
-    if "authors" in file_info and (not isinstance(authors, list) or not authors):
-        result.add_warning("'file_info.authors' must be a non-empty array, which the declared schema requires")
+    if "authors" in file_info and (
+        not isinstance(authors, list) or not authors or not all(isinstance(author, str) for author in authors)
+    ):
+        result.add_warning("'file_info.authors' must be a non-empty array of strings, as the declared schema requires")
+    for key in sorted(SCHEMA_FILE_INFO_STRING_KEYS):
+        if key in file_info and not isinstance(file_info[key], str):
+            result.add_warning(f"'file_info.{key}' must be a string in the declared schema")
 
 
 def _warn_contradictory(result: ValidationResult, examples: list[str], total: int) -> None:

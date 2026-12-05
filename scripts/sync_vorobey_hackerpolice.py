@@ -728,10 +728,11 @@ def run(args: argparse.Namespace) -> int:
     database_path, snapshot_path = _guard_paths(args)
     _check_github_output()
     database, original = load_database(database_path)
-    index, source, source_bytes = _load_index(args)
-
+    # Validate local inputs before contacting the upstream source; a corrupt
+    # snapshot cannot provide a trustworthy baseline and needs no network call.
     snapshot = load_snapshot(snapshot_path)
     previous_index, previous_bytes = snapshot if snapshot is not None else (None, None)
+    index, source, source_bytes = _load_index(args)
     # Compute the snapshot diff even when demotion is disabled; a first snapshot counts all IDs as new.
     added_count = len(index.by_steamid)
     removed_upstream: set[str] = set()

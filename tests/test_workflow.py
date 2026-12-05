@@ -715,6 +715,58 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn("timeout-minutes:", block, f"the {name} job has no timeout")
             self.assertIn("concurrency:", block, f"the {name} job has no concurrency group")
 
+    def test_sync_git_credentials_are_scoped_to_fetch_and_publish_steps(self):
+        """Do not leave a write token in the checkout while parsing upstream data."""
+        sync = self.jobs()["sync"]
+        job_config, separator, _ = sync.partition("\n    steps:\n")
+        self.assertTrue(separator, "the sync job must declare steps")
+        self.assertNotIn("GH_TOKEN", job_config)
+        self.assertNotIn("secrets.BOT_TOKEN", job_config)
+        steps = [step for step in sync.split("\n      - ") if step.startswith("name: ")]
+
+        checkout = next((step for step in steps if step.startswith("name: Check out repository")), None)
+        self.assertIsNotNone(checkout)
+        assert checkout is not None
+        self.assertIn("persist-credentials: false", checkout)
+
+        sync_step = next((step for step in steps if step.startswith("name: Sync database with")), None)
+        self.assertIsNotNone(sync_step)
+        assert sync_step is not None
+        self.assertNotIn("GH_TOKEN", sync_step)
+        self.assertNotIn("secrets.BOT_TOKEN", sync_step)
+
+        credential_steps = (
+            "name: Stop for review if this push changes the snapshot",
+            "name: Open or update pull request",
+            "name: Push branch and link a manual pull request",
+            "name: Commit directly to the default branch",
+            "name: Close a stale bot pull request",
+        )
+        token_bearing = [step for step in steps if "GH_TOKEN" in step or "secrets.BOT_TOKEN" in step]
+        self.assertEqual(
+            [step.splitlines()[0] for step in token_bearing],
+            list(credential_steps),
+            "write credentials must appear only on the trusted fetch and publishing steps",
+        )
+        pull_request = next(step for step in token_bearing if step.startswith("name: Open or update pull request"))
+        self.assertIn("token: ${{ secrets.BOT_TOKEN || github.token }}", pull_request)
+
+        guard = next((step for step in steps if step.startswith("name: Stop for review")), None)
+        self.assertIsNotNone(guard)
+        assert guard is not None
+        self.assertIn("GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}", guard)
+        self.assertLess(guard.index("gh auth setup-git"), guard.index("git fetch"))
+
+        for name, push in (
+            ("Push branch and link a manual pull request", "git push --force-with-lease"),
+            ("Commit directly to the default branch", "git push"),
+        ):
+            step = next((item for item in steps if item.startswith(f"name: {name}")), None)
+            self.assertIsNotNone(step)
+            assert step is not None
+            self.assertIn("GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}", step)
+            self.assertLess(step.index("gh auth setup-git"), step.index(push))
+
     def test_the_second_test_pass_actually_ticks_the_clock(self):
         """Verify that the second test step enables ticking-clock mode.
 
@@ -770,6 +822,67 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("ref: ${{ github.event.repository.default_branch }}", checkout)
         self.assertIn("contents: write", check_job)
         self.assertIn("pull-requests: write", check_job)
+
+    def test_python_version_tools_do_not_inherit_git_write_credentials(self):
+        """Keep checkout credentials out of tests and scope Git auth to publishing.
+
+        The monthly writer installs pinned third-party tools before it may push
+        a proposal. Persisting checkout's write token in the Git config would
+        expose it to those tools, so checkout stays credential-free and the
+        fallback enables gh's credential helper only in its publishing step.
+        """
+        workflow = (self.root / ".github/workflows/python-version-check.yml").read_text(encoding="utf-8")
+        _, job_separator, job_body = workflow.partition("\n  check:\n")
+        self.assertTrue(job_separator, "the workflow must declare its writer job")
+        job_config, separator, _ = job_body.partition("\n    steps:\n")
+        self.assertTrue(separator, "the writer job must declare steps")
+        self.assertNotIn("GH_TOKEN", job_config)
+        self.assertNotIn("secrets.BOT_TOKEN", job_config)
+        steps = [step for step in workflow.split("\n      - ") if step.startswith("name: ")]
+
+        checkout = next((step for step in steps if step.startswith("name: Check out the repository")), None)
+        self.assertIsNotNone(checkout)
+        assert checkout is not None
+        self.assertIn("persist-credentials: false", checkout)
+
+        token_bearing = [step for step in steps if "GH_TOKEN" in step or "secrets.BOT_TOKEN" in step]
+        self.assertEqual(
+            [step.splitlines()[0] for step in token_bearing],
+            ["name: Open a pull request", "name: Push the branch and link a manual pull request"],
+            "write credentials must be limited to the PR action and fallback publisher",
+        )
+
+        for marker in (
+            "python3 scripts/python_version_check.py",
+            "python3 -m pip install",
+            "python3 -m ruff check",
+            "name: Run the full CI checks on the proposed version",
+            "name: Run the real sync on the CURRENT version",
+            "name: Run the real sync on the PROPOSED version",
+        ):
+            step = next((item for item in steps if marker in item), None)
+            self.assertIsNotNone(step, f"expected workflow step containing {marker!r}")
+            assert step is not None
+            self.assertNotIn("GH_TOKEN", step)
+            self.assertNotIn("secrets.BOT_TOKEN", step)
+
+        fallback = next(
+            (step for step in steps if step.startswith("name: Push the branch and link a manual pull request")), None
+        )
+        self.assertIsNotNone(fallback)
+        assert fallback is not None
+        self.assertIn("GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}", fallback)
+        self.assertIn("gh auth setup-git --hostname github.com", fallback)
+        self.assertLess(fallback.index("gh auth setup-git"), fallback.index("git push"))
+        for name in (
+            "name: Run the full CI checks on the proposed version",
+            "name: Run the real sync on the CURRENT version",
+            "name: Run the real sync on the PROPOSED version",
+        ):
+            step_index = next((index for index, step in enumerate(steps) if step.startswith(name)), None)
+            self.assertIsNotNone(step_index, f"expected workflow step {name!r}")
+            assert step_index is not None
+            self.assertLess(step_index, steps.index(fallback), f"{name} must finish before Git auth is configured")
 
     def test_a_new_job_cannot_inherit_a_write_token(self):
         """Workflow-level permissions default to empty; jobs opt in individually.

@@ -184,12 +184,16 @@ jobs:
         with:
           # Always check out the default branch; manual dispatch may start from another ref.
           ref: ${{ github.event.repository.default_branch }}
+          # The sync reads untrusted upstream JSON; do not leave a write token in Git config.
+          # Trusted workflow steps configure token-backed Git access only when needed.
+          persist-credentials: false
 
       - name: Stop for review if this push changes the snapshot
         if: github.event_name == 'push'
         env:
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
+          GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
         run: |
           set -euo pipefail
 
@@ -214,6 +218,9 @@ jobs:
 
           # The remote default branch may advance while this run is queued.
           # Fetch only the event commits so the comparison covers this push.
+          # Checkout credentials are disabled; configure authentication for
+          # this fetch only after both event SHAs have been validated.
+          gh auth setup-git --hostname github.com
           if ! git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" "$PUSH_AFTER"; then
             review_required "Could not fetch both ends of this push; stopping for maintainer review."
           fi
@@ -333,9 +340,12 @@ jobs:
         env:
           # Pass expressions through the environment instead of interpolating them into shell.
           REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
         run: |
           set -euo pipefail
 
+          # Checkout credentials are disabled. Configure Git auth only for this publisher.
+          gh auth setup-git --hostname github.com
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
@@ -381,6 +391,8 @@ jobs:
       - name: Commit directly to the default branch
         id: direct_commit
         if: steps.sync.outcome == 'success' && steps.sync.outputs.changed == 'true' && env.MODE == 'commit'
+        env:
+          GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -388,6 +400,7 @@ jobs:
           # Stage only the two files the sync owns.
           git add -- "$DATABASE" "$SNAPSHOT"
           git commit -m "Sync the Vorobey hackerpolice matches"
+          gh auth setup-git --hostname github.com
           git push
 
       - name: Nothing to do

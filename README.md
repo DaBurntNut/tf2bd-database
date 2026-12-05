@@ -268,6 +268,10 @@ than from the raw totals, so the line can never contradict itself.
   all (`permissions: {}`); each job opts in to exactly what it needs, so a job
   added later cannot inherit a write token by accident. The checks job fetches
   a shallow checkout (one commit), not the full Git history.
+- **Git credentials stay scoped** — both bot workflows disable checkout
+  credential persistence. The sync parser and pinned check tools do not inherit
+  Git write credentials from the checkout; steps that need authenticated Git
+  access configure it only for their fetch or publish operation.
 
 ## If the daily run seems to have stopped
 

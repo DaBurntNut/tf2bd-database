@@ -1524,7 +1524,9 @@ class DeclaredSchemaTests(unittest.TestCase):
         """Verify consistent overflow reporting at all four document levels."""
         extra = dict.fromkeys(("alpha", "beta", "delta", "gamma"), 1)
         player = {"steamid": "[U:1:1]", "attributes": ["cheater"], "last_seen": {"time": 1, **extra}, **extra}
-        result = validate({"$schema": "x", "players": [player], "file_info": {"authors": ["a"], **extra}, **extra})
+        result = validate(
+            {"$schema": "x", "players": [player], "file_info": {"authors": ["a"], "title": "t", **extra}, **extra}
+        )
 
         self.assertEqual(result.errors, [])
         tail = "'alpha', 'beta', 'delta' (1 more omitted)"
@@ -1538,6 +1540,45 @@ class DeclaredSchemaTests(unittest.TestCase):
                     f"[U:1:1] has unexpected 'last_seen' keys: {tail}",
                 ]
             ),
+        )
+
+    def test_present_file_info_requires_authors_and_title(self):
+        """An optional file_info object still has required keys when it exists."""
+        base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
+        cases = (
+            ({}, ["'file_info' is missing required 'authors'", "'file_info' is missing required 'title'"]),
+            ({"authors": ["a"]}, ["'file_info' is missing required 'title'"]),
+            ({"title": "t"}, ["'file_info' is missing required 'authors'"]),
+        )
+        for file_info, expected in cases:
+            with self.subTest(file_info=file_info):
+                result = validate({**base, "file_info": file_info})
+                self.assertEqual(result.errors, [])
+                self.assertEqual(result.warnings, expected)
+
+    def test_file_info_field_types_match_the_declared_schema(self):
+        """Catch invalid metadata values as warnings without blocking a sync."""
+        database = {
+            "$schema": 7,
+            "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}],
+            "file_info": {
+                "authors": ["valid", 7],
+                "title": None,
+                "description": [],
+                "update_url": False,
+            },
+        }
+        result = validate(database)
+        self.assertEqual(result.errors, [])
+        self.assertEqual(
+            result.warnings,
+            [
+                "'$schema' must be a string in the declared schema",
+                "'file_info.authors' must be a non-empty array of strings, as the declared schema requires",
+                "'file_info.description' must be a string in the declared schema",
+                "'file_info.title' must be a string in the declared schema",
+                "'file_info.update_url' must be a string in the declared schema",
+            ],
         )
 
     def test_invalid_present_file_info_shapes_warn_without_failing(self):
