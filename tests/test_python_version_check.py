@@ -659,6 +659,20 @@ class ComparisonTests(unittest.TestCase):
         self.assertTrue(any("lengths:" in line for line in diff))
 
 
+def _command_args(default_workflow: Path, default_pins: Path, **overrides: object) -> argparse.Namespace:
+    """Build checker CLI arguments with the shared defaults used by both CLI suites."""
+    values: dict[str, object] = {
+        "workflow": default_workflow,
+        "pins": default_pins,
+        "report": None,
+        "write": False,
+        "compare": None,
+        "quiet": True,
+    }
+    values.update(overrides)
+    return argparse.Namespace(**values)
+
+
 class CommandLineTests(unittest.TestCase):
     """Test command-line behavior, workflow-facing outputs, and exit statuses."""
 
@@ -672,16 +686,7 @@ class CommandLineTests(unittest.TestCase):
             return checker.run(args, *fetch)
 
     def args(self, **overrides):
-        defaults = {
-            "workflow": Path("w.yml"),
-            "pins": Path("p.toml"),
-            "report": None,
-            "write": False,
-            "compare": None,
-            "quiet": True,
-        }
-        defaults.update(overrides)
-        return argparse.Namespace(**defaults)
+        return _command_args(Path("w.yml"), Path("p.toml"), **overrides)
 
     def test_an_unreadable_file_exits_two(self):
         with mock.patch.object(checker, "run", side_effect=SyncError("nope")), quiet_logger():
@@ -871,16 +876,7 @@ class FailureToWriteTests(_support.TempDirTestCase):
         self.fetch = fetcher(manifest("3.12.16", "3.14.10"), ruff=pypi("3.12", "3.14"), mypy=pypi("3.12", "3.14"))
 
     def args(self, **overrides):
-        defaults = {
-            "workflow": self.workflow,
-            "pins": self.pins,
-            "report": None,
-            "write": False,
-            "compare": None,
-            "quiet": True,
-        }
-        defaults.update(overrides)
-        return argparse.Namespace(**defaults)
+        return _command_args(self.workflow, self.pins, **overrides)
 
     def test_an_unreadable_input_names_the_file(self):
         with self.assertRaises(SyncError) as caught:
