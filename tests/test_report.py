@@ -1723,6 +1723,22 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
         selected = report_module._first_sorted_steamids(values, 3)
         self.assertEqual(selected, ["[U:1:1]", "[U:1:2]", "[U:1:3]"])
 
+    def test_report_reuses_the_removed_id_prefix_while_shrinking(self):
+        removed = tuple(f"[U:1:{number}]" for number in reversed(range(1, 401)))
+        info = self.info(removed_upstream=removed)
+        with (
+            mock.patch.object(report_module, "MAX_REPORT_BYTES", 1_000),
+            mock.patch.object(report_module, "_render_body", wraps=report_module._render_body) as render_body,
+            mock.patch.object(
+                report_module, "_first_sorted_steamids", wraps=report_module._first_sorted_steamids
+            ) as sort_ids,
+        ):
+            render_report(info)
+
+        self.assertGreater(render_body.call_count, 1, "fixture must exercise repeated shrink renders")
+        removed_id_sorts = [call for call in sort_ids.call_args_list if call.args[0] is removed]
+        self.assertEqual(len(removed_id_sorts), 1, "the large input should be traversed only once for report ordering")
+
     def test_bounded_sort_keeps_unusable_ids_last_and_stable(self):
         values = ("unusable first", "[U:1:2]", "unusable second", "[U:1:1]")
         self.assertEqual(

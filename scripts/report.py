@@ -638,12 +638,17 @@ def render_removed_table(steamids: Sequence[str], limit: int = MAX_REMOVED_TABLE
     omitted by the table cap. A separate report-level cut can omit later
     content and adds a truncation note.
     """
+    return _render_removed_table(steamids, limit, sorted_prefix=None)
+
+
+def _render_removed_table(steamids: Sequence[str], limit: int, sorted_prefix: Sequence[str] | None) -> list[str]:
+    """Render the table, optionally reusing a preselected ordered prefix."""
     count = len(steamids)
     overflow = _overflow_note(count, limit, "SteamID", "SteamIDs")
     if not steamids:
         return []
 
-    ordered = _first_sorted_steamids(steamids, limit)
+    ordered = _first_sorted_steamids(steamids, limit) if sorted_prefix is None else sorted_prefix[:limit]
     rows = [_row((_steamid_cell(steamid), _profile_cell(steamid), _steam_history_cell(steamid))) for steamid in ordered]
     headline = (
         f"**{_count(count)} {plural(count, 'SteamID', 'SteamIDs')} removed from the Vorobey hackerpolice list "
@@ -657,9 +662,11 @@ def render_removed_table(steamids: Sequence[str], limit: int = MAX_REMOVED_TABLE
     ]
 
 
-def _with_removed_table(lines: list[str], steamids: Sequence[str], limit: int) -> list[str]:
+def _with_removed_table(
+    lines: list[str], steamids: Sequence[str], limit: int, sorted_prefix: Sequence[str] | None = None
+) -> list[str]:
     """Append the removed-ID table using the row limit selected by the caller."""
-    table = render_removed_table(steamids, limit)
+    table = _render_removed_table(steamids, limit, sorted_prefix)
     if not table:
         return lines
     while lines and not lines[-1].strip():
@@ -1073,6 +1080,7 @@ def _render_body(
     promotions: Sequence[Change] | None = None,
     demotions: Sequence[Change] | None = None,
     closing_sentence: str | None = None,
+    removed_prefix: Sequence[str] | None = None,
 ) -> str:
     """Render the body with at most ``change_limit``/``removed_limit`` rows per table.
 
@@ -1096,7 +1104,7 @@ def _render_body(
             lines += ["**No database changes** (snapshot refresh only).", ""]
         else:
             lines += ["**No changes.**", ""]
-        return "\n".join(_with_removed_table(lines, info.removed_upstream, removed_limit))
+        return "\n".join(_with_removed_table(lines, info.removed_upstream, removed_limit, removed_prefix))
 
     if promotions:
         lines += _promotion_lines(promotions, change_limit, database=info.database_label)
@@ -1109,7 +1117,7 @@ def _render_body(
         )
 
     # Place the removed-ID table before the closing summary and proof note.
-    lines = _with_removed_table(lines, info.removed_upstream, removed_limit)
+    lines = _with_removed_table(lines, info.removed_upstream, removed_limit, removed_prefix)
 
     if closing_sentence is None:
         closing_sentence = render_closing(info.changes, database=info.database_label)
@@ -1170,13 +1178,28 @@ def render_report(info: RunInfo) -> str:
     promotions, demotions = _prepare_changes(info)
     closing_sentence = render_closing(info.changes, database=info.database_label)
     try:
+        removed_prefix = _first_sorted_steamids(info.removed_upstream, MAX_REMOVED_TABLE_ROWS)
         text = _render_body(
-            info, MAX_CHANGE_TABLE_ROWS, MAX_REMOVED_TABLE_ROWS, promotions, demotions, closing_sentence
+            info,
+            MAX_CHANGE_TABLE_ROWS,
+            MAX_REMOVED_TABLE_ROWS,
+            promotions=promotions,
+            demotions=demotions,
+            closing_sentence=closing_sentence,
+            removed_prefix=removed_prefix,
         )
         for change_limit, removed_limit in _SHRINK_STEPS:
             if _utf8_len(text) <= MAX_REPORT_BYTES:
                 break
-            text = _render_body(info, change_limit, removed_limit, promotions, demotions, closing_sentence)
+            text = _render_body(
+                info,
+                change_limit,
+                removed_limit,
+                promotions=promotions,
+                demotions=demotions,
+                closing_sentence=closing_sentence,
+                removed_prefix=removed_prefix,
+            )
     finally:
         # Clear cached proof text whether rendering succeeds or raises.
         _EVIDENCE_STATUS_CACHE.clear()
