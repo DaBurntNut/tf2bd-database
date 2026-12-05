@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from playerlist import (
+    _UNSAFE_TRUNCATION_PREVIEW,
+    _can_truncate_without_exposing_credentials,
     display_path,
     display_raw,
     join_with_and,
@@ -70,9 +72,9 @@ MAX_REPORT_BYTES = 60_000
 _TRUNCATION_NOTE = "\n\n… report truncated to fit the pull request body limit."
 # Cap row counts and cell lengths so large values cannot crowd out closing details.
 MAX_NAME_CHARS = 80
-#: Rows in "proof removed"; clipped values retain at most this many characters
-#: before an added ellipsis marks the cut.
+# Maximum rows in the "proof removed" table; larger lists get an overflow note.
 MAX_REMOVED_PROOF_ROWS = 100
+# Maximum source characters shown per removed proof value; a cut adds an ellipsis.
 MAX_PROOF_CHARS = 200
 MAX_DATABASE_LABEL_CHARS = 80
 MAX_ATTRIBUTE_CHARS = 40
@@ -151,7 +153,7 @@ _MEANINGFUL_JOINERS = frozenset(("\u200c", "\u200d"))
 
 
 def _neutralize(value: str) -> str:
-    """Redact URLs and make a value safe to put in front of a human or terminal."""
+    """Redact recognized credentials and neutralize unsafe display characters."""
     return _neutralize_characters(redact_urls_in_text(value))
 
 
@@ -165,15 +167,19 @@ def _neutralize_characters(value: str) -> str:
 
 
 def _shorten(value: str, limit: int) -> str:
-    """Keep at most ``limit`` leading characters and mark any cut with an ellipsis.
+    """Keep a bounded preview, omitting values whose cut could expose a credential.
 
     Trailing whitespace at the cut is stripped before the ellipsis is added.
     The ellipsis is extra, so a shortened result can be one character longer
-    than ``limit``. Truncation happens BEFORE escaping (a cut through an escape
-    sequence would otherwise leave a half-written entity), and only applies to
-    values longer than the display limit.
+    than ``limit``. Truncation happens before Markdown escaping, but only after
+    the full input is checked for recognized credentials; an unsafe boundary
+    returns a fixed omission marker instead of a partial secret.
     """
-    return value if len(value) <= limit else value[:limit].rstrip() + "…"
+    if len(value) <= limit:
+        return value
+    if not _can_truncate_without_exposing_credentials(value, limit):
+        return _UNSAFE_TRUNCATION_PREVIEW
+    return value[:limit].rstrip() + "…"
 
 
 def _cell(value: str) -> str:

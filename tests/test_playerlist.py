@@ -644,6 +644,135 @@ class DisplayPathTests(unittest.TestCase):
         self.assertNotIn(secret, shown)
         self.assertEqual(shown, "[credential-bearing URL omitted: too long to inspect safely]")
 
+    def test_an_encoded_userinfo_delimiter_beyond_the_window_is_omitted(self):
+        """Encoded delimiters must not leave the password in a clipped preview."""
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        head = "https://user:"
+        for delimiter in ("%40", "%2540", "&#64;", "&#x40;", "&commat;", "%26commat%3B"):
+            with self.subTest(delimiter=delimiter):
+                secret = "E" * (limit + 1 - len(head))
+                value = head + secret + delimiter + "host.invalid/path"
+                self.assertEqual(value.index(delimiter), limit + 1)
+
+                shown = playerlist_module._redact_diagnostic_preview(value, limit)
+
+                self.assertNotIn(secret, shown)
+                self.assertIn("omitted: too long to inspect safely", shown)
+
+    def test_encoded_userinfo_delimiters_are_safe_at_each_cut_boundary(self):
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        head = "https://user:"
+        for delimiter in ("%40", "&commat;"):
+            for position in range(limit - 2, limit + 2):
+                with self.subTest(delimiter=delimiter, position=position):
+                    secret = "E" * (position - len(head))
+                    value = head + secret + delimiter + "host.invalid/path"
+                    self.assertEqual(value.index(delimiter), position)
+
+                    self.assertFalse(playerlist_module._can_truncate_without_exposing_credentials(value, limit))
+
+    def test_nested_html_userinfo_delimiters_are_safe_at_each_cut_boundary(self):
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        head = "https://user:"
+        deeply_nested = "&" + "amp;" * (playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH + 1) + "commat;"
+        delimiters = (
+            "&amp;commat;",
+            "&amp;#64;",
+            "&amp;#x40;",
+            "&amp;amp;commat;",
+            "&#38;commat;",
+            "&#x26;#64;",
+            deeply_nested,
+        )
+        for delimiter in delimiters:
+            for position in range(limit - 2, limit + 2):
+                with self.subTest(delimiter=delimiter, position=position):
+                    secret = "E" * (position - len(head))
+                    value = head + secret + delimiter + "host.invalid/path"
+                    self.assertEqual(value.index(delimiter), position)
+
+                    shown = playerlist_module._redact_diagnostic_preview(value, limit)
+
+                    self.assertNotIn(secret, shown)
+                    self.assertEqual(shown, "[credential-bearing URL omitted: too long to inspect safely]")
+                    self.assertFalse(playerlist_module._can_truncate_without_exposing_credentials(value, limit))
+
+    def test_html_encoded_percent_escapes_cannot_hide_a_truncated_userinfo_delimiter(self):
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        head = "https://user:"
+        deeply_nested = "&" + "amp;" * (playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH + 1) + "percnt;40"
+        delimiters = (
+            "&percnt;40",
+            "&amp;percnt;40",
+            "&amp;amp;percnt;40",
+            "&#37;40",
+            "&#x25;40",
+            "&amp;#37;40",
+            "&#38;percnt;40",
+            deeply_nested,
+        )
+        for delimiter in delimiters:
+            for position in range(limit - 2, limit + 2):
+                with self.subTest(delimiter=delimiter, position=position):
+                    secret = "E" * (position - len(head))
+                    value = head + secret + delimiter + "host.invalid/path"
+                    self.assertEqual(value.index(delimiter), position)
+
+                    shown = playerlist_module._redact_diagnostic_preview(value, limit)
+
+                    self.assertNotIn(secret, shown)
+                    self.assertEqual(shown, "[nested URL omitted: too long to inspect safely]")
+                    self.assertFalse(playerlist_module._can_truncate_without_exposing_credentials(value, limit))
+
+    def test_an_earlier_at_sign_does_not_hide_a_later_credential_url(self):
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        head = "https://outer.invalid/path@marker/ and https://user:"
+        secret = "E" * (limit + 1 - len(head))
+        value = head + secret + "@host.invalid/path"
+
+        shown = playerlist_module._redact_diagnostic_preview(value, limit)
+
+        self.assertNotIn(secret, shown)
+        self.assertIn("credential-bearing URL omitted: too long to inspect safely", shown)
+        self.assertFalse(playerlist_module._can_truncate_without_exposing_credentials(value, limit))
+
+    def test_a_nested_userinfo_delimiter_beyond_the_window_is_omitted(self):
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        head = "https://outer.invalid/?next=https://user:"
+        secret = "E" * (limit + 1 - len(head))
+        value = head + secret + "%40host.invalid/path"
+
+        shown = playerlist_module._redact_diagnostic_preview(value, limit)
+
+        self.assertNotIn(secret, shown)
+        self.assertIn("omitted: too long to inspect safely", shown)
+
+    def test_an_over_encoded_url_scheme_is_omitted_after_the_inspection_budget(self):
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        head = "https" + "%25" * (playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH + 1) + "3A" + "%252F" * 2 + "user:"
+        secret = "E" * (limit + 1 - len(head))
+        value = head + secret + "%2540host.invalid/path"
+
+        shown = playerlist_module._redact_diagnostic_preview(value, limit)
+
+        self.assertNotIn(secret, shown)
+        self.assertIn("omitted: too long to inspect safely", shown)
+
+    def test_an_encoded_url_prefix_cannot_hide_a_truncated_userinfo_delimiter(self):
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        for head in (
+            "https&#x3a;&#x2f;&#x2f;user:",
+            "%68%74%74%70%73%3A%2F%2Fuser:",
+        ):
+            with self.subTest(head=head):
+                secret = "E" * (limit + 1 - len(head))
+                value = head + secret + "&commat;host.invalid/path"
+
+                shown = playerlist_module._redact_diagnostic_preview(value, limit)
+
+                self.assertNotIn(secret, shown)
+                self.assertEqual(shown, "[nested URL omitted: too long to inspect safely]")
+
     def test_a_percent_encoded_field_name_cannot_hide_its_value(self):
         # A key can encode its own separator, so the raw spelling never looks
         # like a field name. Both the raw and the decoded spelling must redact.
@@ -1238,6 +1367,9 @@ class DeclaredSchemaTests(unittest.TestCase):
                     any("declared schema rejects" in w for w in warnings),
                     f"{spelling} is stored in a form the schema forbids: {warnings}",
                 )
+
+    def test_declared_schema_steamid_digits_are_ascii(self):
+        self.assertIsNone(playerlist_module.SCHEMA_STEAMID.fullmatch("[U:1:١٢٣]"))
 
     def test_the_rejected_spelling_warning_names_the_spelling_to_change(self):
         """The warning has to say what is in the file and what to write instead.

@@ -105,6 +105,11 @@ class HackerpoliceIndexTests(unittest.TestCase):
         document = {"file_info": {"title": "Updated list on 2026-11-22 (version 7)"}, "players": []}
         self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "2026-11-22")
 
+    def test_a_date_uses_ascii_digits(self):
+        title = "Updated list on \u0662\u0660\u0662\u0666-\u0661\u0661-\u0662\u0662"
+        document = {"file_info": {"title": title}, "players": []}
+        self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "")
+
     def test_a_date_shaped_substring_is_not_calendar_validated(self):
         document = {"file_info": {"title": "Last update: 2026-02-31"}, "players": []}
         self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "2026-02-31")

@@ -9,14 +9,14 @@ Demotion is snapshot-based, never just "absent from the current list": an ID
 is a removal candidate only if it is in the previous snapshot (``--snapshot``,
 default ``snapshot/playerlist.vorobey-hackerpolice.json``) and absent from the
 current usable-ID index. IDs outside the previous snapshot are not candidates,
-regardless of how a local entry was created. When it is safe to advance and
-``--no-update-snapshot`` is not set, differing upstream file-content bytes
-refresh the snapshot. The loader decodes a separate UTF-8 view for parsing but
-passes the retained bytes through unchanged, so the snapshot is an exact copy
-of the upstream file rather than a re-serialized document. Pull-request mode
-proposes the resulting file changes; manual direct-commit mode publishes them
-on the default branch. A held-back snapshot remains unchanged even if other
-safe database changes are published.
+regardless of how a local entry was created. On a non-dry run, when it is
+safe to advance and ``--no-update-snapshot`` is not set, differing upstream
+file-content bytes refresh the snapshot. The loader decodes a separate UTF-8
+view for parsing but passes the retained bytes through unchanged, so the
+snapshot is an exact copy of the upstream file rather than a re-serialized
+document. Pull-request mode proposes the resulting file changes; manual
+direct-commit mode publishes them on the default branch. A held-back snapshot
+remains unchanged even if other safe database changes are published.
 
 The snapshot is deliberately NOT advanced when the removals it found could
 not be applied -- demotion disabled (``--demote`` missing) or vetoed by the
@@ -25,12 +25,14 @@ Unusable upstream rows appear in the run report (pull request body or job
 summary). Their previews do not identify intended removals or add a separate
 veto to the candidate set; the usual mass-demotion safeguards still apply.
 
-The report (pull request body / job summary) counts every ID in the difference
-between the previous snapshot and the current usable-ID index. Its
-``| SteamID | Profile Link | SteamHistory |`` table lists up to 300 IDs, or
-fewer when the body budget requires, with an overflow count. A last-resort
-line-boundary cut can omit later content and adds a truncation note. The
-upstream list stores no player names, so listed IDs have a Steam profile
+When a previous snapshot exists, the report (pull request body / job summary)
+counts every distinct ID in its difference with the current usable-ID index;
+on the first run, all current usable IDs count as added. The
+``| SteamID | Profile Link | SteamHistory |`` table lists up to 300 removed IDs,
+or fewer when the body budget requires; an overflow note counts rows omitted
+by the table cap. If the report still exceeds the byte budget, a final
+line-boundary cut can omit later content and add a truncation note. The upstream
+list stores no player names, so listed IDs have a Steam profile
 permalink and a SteamHistory page.
 
 Usage:
@@ -38,9 +40,8 @@ Usage:
     python3 scripts/sync_vorobey_hackerpolice.py --report out.md
     python3 scripts/sync_vorobey_hackerpolice.py --demote --report out.md
 
-Exit codes: 0 = success, 2 = refused or failed (an unusable database or
-upstream list, paths that alias each other, or output that cannot be written),
-130 = interrupted (Ctrl-C).
+Exit codes: 0 = success; 2 = command-line usage error or handled sync/I/O
+failure; 130 = interrupted (Ctrl-C).
 """
 
 from __future__ import annotations
@@ -170,7 +171,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def _open_github_output(path: str) -> TextIO:
-    """Open a regular GitHub output file for append without blocking on a special file."""
+    """Open a regular GitHub output file for append and reject nonregular files."""
     target = Path(path)
     try:
         existing = target.stat()
@@ -474,7 +475,7 @@ def _reject_report_aliases(args: argparse.Namespace, database_path: Path, snapsh
 
 
 def _reject_source_aliases(args: argparse.Namespace, database_path: Path, snapshot_path: Path) -> None:
-    """Keep a local source from aliasing an input or output, especially the snapshot baseline."""
+    """Reject local sources that alias the database or snapshot paths."""
     for source in args.source or []:
         if http_scheme(source):
             continue
@@ -498,7 +499,7 @@ def _reject_github_output_aliases(args: argparse.Namespace, database_path: Path,
 
 
 def _require_output_directories(args: argparse.Namespace, snapshot_path: Path) -> None:
-    """Require output directories to exist before the run starts doing work."""
+    """Require snapshot and report parent directories to exist before work begins."""
     outputs = [("--snapshot", snapshot_path)]
     if args.report:
         outputs.append(("--report", Path(args.report)))
@@ -512,7 +513,8 @@ def _guard_paths(args: argparse.Namespace) -> tuple[Path, Path]:
 
     Rejects report aliases with the database, snapshot, or local sources;
     database/snapshot aliases; local sources that alias either; and GitHub
-    output aliases with any of them. Output directories must already exist.
+    output aliases with any of them. Snapshot and report parent directories
+    must already exist.
     """
     _reject_empty_paths(args)
     database_path = Path(args.database)
@@ -760,10 +762,10 @@ def run(args: argparse.Namespace) -> int:
             database_warning_count=result.warning_count,
         )
     )
-    # Use exactly one trailing newline for both the report file and stdout.
+    # Ensure the report has a trailing newline before writing it to either destination.
     body = report if report.endswith("\n") else report + "\n"
 
-    # Append required step outputs before file writes so failures cannot leave unpublished data changes.
+    # Append required step outputs before publishing data files; if the append fails, neither data file is written.
     changed = (modified or snapshot_changed) and not args.dry_run
     _write_github_outputs(
         changed=changed,

@@ -883,6 +883,29 @@ class EvidenceTests(unittest.TestCase):
         self.assertEqual(len(change.evidence[0]), policy.MAX_EVIDENCE_LINK_CHARS + 1)
         self.assertEqual(change.evidence_omitted, 0)
 
+    def test_a_long_userinfo_credential_is_not_clipped_before_its_delimiter(self):
+        for delimiter in (
+            "@",
+            "%40",
+            "&#64;",
+            "&commat;",
+            "&amp;commat;",
+            "&amp;#64;",
+            "&percnt;40",
+            "&amp;percnt;40",
+        ):
+            with self.subTest(delimiter=delimiter):
+                password = "TRUNCATION_SECRET_" * 40
+                link = f"https://user:{password}{delimiter}example.invalid/proof"
+                self.assertGreater(link.index(delimiter), policy.MAX_EVIDENCE_LINK_CHARS)
+                index = index_of(hackerpolice_entry("[U:1:100]", [link]))
+                database = {"players": [player("[U:1:100]", ["suspicious"])]}
+
+                change = promote(database, index)[0]
+
+                self.assertEqual(change.evidence, ("[value omitted: unsafe to truncate]",))
+                self.assertNotIn("TRUNCATION_SECRET", repr(change.evidence))
+
     def test_a_link_sitting_exactly_at_the_cap_is_kept_whole(self):
         """The clip must not nibble a link that is already short enough.
 

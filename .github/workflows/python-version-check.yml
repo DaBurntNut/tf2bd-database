@@ -7,9 +7,9 @@
 # declares support for. If none qualifies, it reports no upgrade and leaves
 # the workflow unchanged.
 #
-# The workflow does not commit to the default branch. When an upgrade qualifies
-# and the run is not a manual dry run, it attempts to open or update a pull
-# request for review with two pieces of evidence:
+# The workflow does not commit to the default branch. After the check and
+# current-version sync succeed, a qualifying upgrade on a non-dry run triggers
+# a pull-request attempt with two pieces of evidence:
 #
 #   1. the full test suite runs on the proposed version; and
 #   2. the production sync runs on both versions using the same downloaded
@@ -52,6 +52,9 @@ concurrency:
 
 jobs:
   check:
+    # Manual dispatch from another ref must not run branch-controlled code
+    # with permissions to change the default-branch Python pin or open PRs.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     name: Check for a supported Python upgrade
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -76,15 +79,15 @@ jobs:
           set -euo pipefail
           # Parse the same line the check edits, so a drift in either is caught here.
           # current_series() in the checker refuses anything but exactly one
-          # PYTHON_VERSION line. Count matches and stop unless there is exactly
-          # one before extracting or writing a value; otherwise multiple matches
-          # could make "current=" a malformed multi-line GITHUB_OUTPUT entry.
-          found="$(grep -cP '^  PYTHON_VERSION: "\d+\.\d+"$' "$WORKFLOW" || true)"
+          # top-level PYTHON_VERSION declaration in the supported quoted form.
+          # Count declarations first so a malformed duplicate cannot hide beside
+          # one valid line; then extract only a complete major.minor value.
+          found="$(grep -cP '^  PYTHON_VERSION[[:blank:]]*:' "$WORKFLOW" || true)"
           if [ "$found" != "1" ]; then
             echo "::error::expected exactly one PYTHON_VERSION line in $WORKFLOW, found $found"
             exit 1
           fi
-          version="$(grep -oP '^  PYTHON_VERSION: "\K\d+\.\d+' "$WORKFLOW")"
+          version="$(grep -oP '^  PYTHON_VERSION: "\K[0-9]+\.[0-9]+(?="$)' "$WORKFLOW")"
           test -n "$version"
           echo "current=$version" >> "$GITHUB_OUTPUT"
 

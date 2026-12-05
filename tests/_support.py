@@ -70,10 +70,11 @@ def _tick_the_clock_on_every_read() -> None:
 
     The inverse of ``frozen_clock`` and the guard behind it: freezing the
     clock fixes tests that compare two renders of one run, but it does not
-    prevent another one being written the same way. In this mode, successive
-    no-argument ``gmtime`` reads advance by a minute, so a test that depends on
-    an unchanged displayed timestamp fails deterministically instead of only
-    when a real minute boundary falls between renders.
+    prevent another test from making the same assumption. Here, each
+    no-argument ``gmtime`` read advances by at least a minute, plus any real
+    elapsed time. Tests that rely on an unchanged displayed timestamp therefore
+    fail deterministically rather than only when a real minute boundary falls
+    between renders.
 
     Enabled only by TF2BD_TICKING_CLOCK=1, which CI sets for a second pass
     over the suite. Only ``gmtime`` moves, and only when called with no

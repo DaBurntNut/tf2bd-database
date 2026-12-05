@@ -379,6 +379,11 @@ class BadInputTests(unittest.TestCase):
         pins = "[dependency-groups]\nci = [\n    'ruff==0.17.6',\n]\n"
         self.assertEqual(checker.pinned_tools(pins), {"ruff": "0.17.6"})
 
+    def test_tool_pin_names_and_versions_are_ascii(self):
+        for pin in ("ruffé==0.17.6", "ruff==٠.17.6"):
+            with self.subTest(pin=pin), self.assertRaises(SyncError):
+                checker.pinned_tools(f'[dependency-groups]\nci = [\n    "{pin}",\n]\n')
+
     def test_a_non_string_dependency_item_is_not_silently_ignored(self):
         pins = '[dependency-groups]\nci = [\n    "ruff==0.17.6",\n    7,\n]\n'
         with self.assertRaisesRegex(SyncError, "non-string entry"):
@@ -520,6 +525,12 @@ class ComparisonTests(unittest.TestCase):
     def test_a_missing_timestamp_raises_instead_of_masking_nothing(self):
         with self.assertRaises(SyncError):
             checker.mask_clock("## report\n", "test report")
+
+    def test_non_ascii_digits_are_not_accepted_in_the_timestamp(self):
+        arabic_year = "\u0662\u0660\u0662\u0666"
+        report = self.REPORT.replace("2026", arabic_year)
+        with self.assertRaises(SyncError):
+            checker.mask_clock(report, "test report")
 
     def test_a_duplicated_timestamp_raises_instead_of_masking_both(self):
         with self.assertRaises(SyncError):
@@ -713,6 +724,30 @@ class CommandLineTests(unittest.TestCase):
             self.assertIn('PYTHON_VERSION: "3.14"', workflow.read_text(encoding="utf-8"))
             self.assertIn("all 2 tools support 3.14", report.read_text(encoding="utf-8"))
 
+    def test_report_output_cannot_alias_the_workflow_or_pins(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflow = root / "w.yml"
+            pins = root / "p.toml"
+            workflow.write_text(WORKFLOW, encoding="utf-8")
+            pins.write_text(PINS, encoding="utf-8")
+            originals = {workflow: workflow.read_bytes(), pins: pins.read_bytes()}
+
+            for report in (workflow, pins):
+                with self.subTest(report=report), self.assertRaisesRegex(SyncError, "--report must not"):
+                    checker.run(self.args(workflow=workflow, pins=pins, report=report), lambda _url: b"{}")
+
+            self.assertEqual({path: path.read_bytes() for path in originals}, originals)
+
+    def test_workflow_and_pins_must_not_alias_when_writing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            shared = Path(directory) / "same.toml"
+            shared.write_text(WORKFLOW, encoding="utf-8")
+            before = shared.read_bytes()
+            with self.assertRaisesRegex(SyncError, "--workflow and --pins must be different"):
+                checker.run(self.args(workflow=shared, pins=shared, write=True), lambda _url: b"{}")
+            self.assertEqual(shared.read_bytes(), before)
+
     def test_the_step_outputs_carry_the_decision(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -795,9 +830,11 @@ class FailureToWriteTests(_support.TempDirTestCase):
 
     def test_a_report_that_cannot_be_written_is_an_error(self):
         target = self.root / "missing-directory" / "out.md"
+        before = self.workflow.read_bytes()
         with self.assertRaises(SyncError) as caught:
-            checker.run(self.args(report=target), self.fetch)
+            checker.run(self.args(report=target, write=True), self.fetch)
         self.assertIn("cannot write", str(caught.exception))
+        self.assertEqual(self.workflow.read_bytes(), before, "a failed report write must not change the version pin")
 
     def test_a_path_cannot_forge_a_second_log_line(self):
         """Keep a newline in an operator-supplied path inside one diagnostic line.
@@ -822,6 +859,28 @@ class FailureToWriteTests(_support.TempDirTestCase):
         ):
             checker._write_outputs(decision)
         self.assertIn("step outputs", str(caught.exception))
+
+    def test_step_output_failure_precedes_report_and_workflow_writes(self):
+        report = self.root / "report.md"
+        before = self.workflow.read_bytes()
+        with (
+            mock.patch.object(checker, "_write_outputs", side_effect=SyncError("output append failed")),
+            self.assertRaisesRegex(SyncError, "output append failed"),
+        ):
+            checker.run(self.args(write=True, report=report), self.fetch)
+        self.assertEqual(self.workflow.read_bytes(), before)
+        self.assertFalse(report.exists())
+
+    def test_a_bad_or_aliased_step_output_cannot_leave_a_version_change(self):
+        before = self.workflow.read_bytes()
+        fifo = self.root / "output-fifo"
+        os.mkfifo(fifo)
+        for output in (fifo, self.workflow):
+            with self.subTest(output=output), mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)}):
+                with self.assertRaises(SyncError):
+                    checker.run(self.args(write=True, report=self.root / "out.md"), self.fetch)
+                self.assertEqual(self.workflow.read_bytes(), before)
+                self.assertFalse((self.root / "out.md").exists())
 
     def test_a_dead_stdout_does_not_cost_a_finished_check_its_exit_code(self):
         """The summary is already in --report, which is what the workflow reads.

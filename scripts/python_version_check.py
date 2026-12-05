@@ -26,6 +26,7 @@ import contextlib
 import difflib
 import itertools
 import logging
+import os
 import re
 import sys
 import time
@@ -73,12 +74,13 @@ _RELEASE = re.compile(
 )
 # The pinned version lives in exactly one line of the workflow; capture its
 # halves so a rewrite cannot disturb the quoting or indentation around it.
+_PINNED_VERSION_KEY = re.compile(r"^  PYTHON_VERSION[ \t]*:", re.MULTILINE | re.ASCII)
 _PINNED_VERSION = re.compile(
     rf'^(?P<head>  PYTHON_VERSION: ")(?P<series>{_VERSION_SERIES_PATTERN})(?P<tail>")$',
     re.MULTILINE,
 )
 # Anchored with fullmatch, so anything it cannot read is reported, not skipped.
-_TOOL_PIN = re.compile(r"(?P<name>[A-Za-z][\w.-]*)==(?P<version>[\w.]+)")
+_TOOL_PIN = re.compile(r"(?P<name>[A-Za-z][\w.-]*)==(?P<version>[\w.]+)", re.ASCII)
 _PACKAGE_NAME_SEPARATORS = re.compile(r"[-_.]+")
 
 # Reject an unexpectedly large tool group before making one metadata request per tool.
@@ -88,7 +90,7 @@ MAX_DIFF_LINES = 200
 
 # The sync report stamps the minute it ran. Pinned to the exact shape
 # report.py writes, so a reformat is caught rather than masked.
-_RUN_AT = re.compile(r"^- Run at: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC(?=\r?$)", re.MULTILINE)
+_RUN_AT = re.compile(r"^- Run at: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC(?=\r?$)", re.MULTILINE | re.ASCII)
 
 Fetch = Callable[[str], bytes]
 
@@ -218,10 +220,13 @@ def pinned_tools(config_text: str) -> dict[str, str]:
 
 
 def current_series(workflow_text: str) -> str:
-    """The single series the workflow pins today."""
+    """Read the only top-level ``PYTHON_VERSION`` declaration in the workflow."""
+    declarations = list(_PINNED_VERSION_KEY.finditer(workflow_text))
+    if len(declarations) != 1:
+        raise SyncError(f"expected exactly one PYTHON_VERSION line in the workflow, found {len(declarations)}")
     matches = list(_PINNED_VERSION.finditer(workflow_text))
-    if len(matches) != 1:
-        raise SyncError(f"expected exactly one PYTHON_VERSION line in the workflow, found {len(matches)}")
+    if len(matches) != 1 or matches[0].start() != declarations[0].start():
+        raise SyncError("the workflow PYTHON_VERSION line must be a quoted ASCII major.minor value")
     return matches[0]["series"]
 
 
@@ -477,13 +482,53 @@ def run_comparison(args: argparse.Namespace) -> int:
     return 1
 
 
+def _reject_path_aliases(args: argparse.Namespace) -> None:
+    """Refuse report/output paths that could overwrite checker inputs."""
+    workflow = Path(args.workflow)
+    pins = Path(args.pins)
+    report = Path(args.report) if args.report else None
+
+    if report is not None:
+        for flag, protected in (("--workflow", workflow), ("--pins", pins)):
+            if sync._same_file(report, protected):
+                raise SyncError(f"--report must not be the same file as {flag}")
+
+    if args.write and sync._same_file(workflow, pins):
+        raise SyncError("--workflow and --pins must be different files when --write is used")
+
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        protected_files = [("--workflow", workflow), ("--pins", pins)]
+        if report is not None:
+            protected_files.append(("--report", report))
+        for flag, path in protected_files:
+            if sync._same_file(Path(github_output), path):
+                raise SyncError(f"GITHUB_OUTPUT must not be the same file as {flag}")
+
+
 def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
     """Perform the check and report; returns the process exit status."""
     if args.compare:
         return run_comparison(args)
+    _reject_path_aliases(args)
+    # Fail before network or file work if Actions cannot accept the result.
+    sync._check_github_output()
     workflow_text = _read(args.workflow)
     decision = gather(workflow_text, _read(args.pins), fetch)
     report = render_report(decision, time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()))
+
+    # Publish the decision to the step-output file before changing repository
+    # files; downstream steps are success-gated and cannot publish after an
+    # error here.
+    _write_outputs(decision)
+
+    if args.report:
+        try:
+            # Atomic, like the sync's report: a half-written summary must not
+            # become the body of the pull request this workflow opens.
+            sync._atomic_write_bytes(args.report, report.encode("utf-8"))
+        except (OSError, ValueError) as exc:
+            raise SyncError(write_error_message(display_path(args.report), error_reason(exc))) from exc
 
     if args.write and decision.target is not None:
         updated = rewrite_version(workflow_text, decision.target)
@@ -496,18 +541,10 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
             raise SyncError(write_error_message(display_path(args.workflow), error_reason(exc))) from exc
         LOGGER.info("Pinned %s in %s.", decision.target, display_path(args.workflow))
 
-    if args.report:
-        try:
-            # Atomic, like the sync's report: a half-written summary must not
-            # become the body of the pull request this workflow opens.
-            sync._atomic_write_bytes(args.report, report.encode("utf-8"))
-        except (OSError, ValueError) as exc:
-            raise SyncError(write_error_message(display_path(args.report), error_reason(exc))) from exc
     # Treat stdout as best-effort; a closed pipe must not replace the check's result.
     # In the workflow, --report separately stores the summary used for publication.
     with contextlib.suppress(OSError, ValueError):
         print(report, end="")
-    _write_outputs(decision)
     return 0
 
 

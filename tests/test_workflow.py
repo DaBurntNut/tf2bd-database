@@ -765,6 +765,27 @@ class WorkflowContractTests(unittest.TestCase):
     def test_the_pull_request_targets_the_default_branch_explicitly(self):
         self.assertIn("base: ${{ env.BASE_BRANCH }}", self.workflow)
 
+    def test_the_python_version_writer_only_runs_from_the_default_branch(self):
+        """A dispatch from a non-default ref must not run branch-controlled writer code.
+
+        The monthly workflow has contents and pull-request write permissions.
+        Checking out the default branch does not pin the workflow YAML GitHub
+        loaded for a manual dispatch, so the writer job itself must be gated.
+        """
+        path = self.root / ".github/workflows/python-version-check.yml"
+        workflow = path.read_text(encoding="utf-8")
+        check_job = workflow.split("\n  check:\n", 1)[1].split("\n    steps:\n", 1)[0]
+        self.assertIn(
+            "if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)",
+            check_job,
+        )
+        steps = workflow.split("\n      - ")
+        checkout = next((step for step in steps if step.startswith("name: Check out the repository")), None)
+        self.assertIsNotNone(checkout)
+        self.assertIn("ref: ${{ github.event.repository.default_branch }}", checkout)
+        self.assertIn("contents: write", check_job)
+        self.assertIn("pull-requests: write", check_job)
+
     def test_a_new_job_cannot_inherit_a_write_token(self):
         """Workflow-level permissions default to empty; jobs opt in individually.
 
@@ -931,7 +952,9 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" "$PUSH_AFTER"', step)
         self.assertIn('git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"', step)
         self.assertIn("The saved snapshot changed in this push; the sync stopped for maintainer review.", step)
-        self.assertIn("Could not verify the snapshot change", step)
+        self.assertIn('git diff --quiet "$PUSH_AFTER" HEAD -- "$SNAPSHOT"', step)
+        self.assertIn("The snapshot changed after this push; the sync stopped for maintainer review.", step)
+        self.assertIn("Could not verify the checked-out snapshot", step)
         self.assertIn('>> "$GITHUB_STEP_SUMMARY"', step)
         self.assertIn("exit 1", step, "an altered or unverifiable baseline must halt this sync")
         self.assertLess(
@@ -1471,18 +1494,23 @@ class RepositoryDataTests(unittest.TestCase):
 
     @unittest.skipUnless(_HAS_CHECKER, _NEEDS_CHECKER)
     def test_the_shell_and_the_checker_are_equally_strict_about_PYTHON_VERSION(self):
-        """Both readers must reject a missing or duplicate version line.
+        """Both readers reject missing, malformed, or duplicate pin declarations.
 
-        ``current_series`` refuses a workflow with anything but exactly one
-        PYTHON_VERSION line. The shell step runs first; its ``grep -cP`` guard
-        counts matches and exits before extraction or output unless the count
-        is one. Without that guard, the later ``grep -oP`` could produce
-        multiple lines and corrupt ``GITHUB_OUTPUT`` before the checker runs.
-        Pin both readers to the same exactly-one rule.
+        ``current_series`` refuses anything but one top-level PYTHON_VERSION
+        declaration in the supported quoted form. The shell step runs first;
+        it counts declarations and extracts only a complete major.minor value.
+        Without both checks, a malformed duplicate could hide beside one valid
+        line or extraction could corrupt ``GITHUB_OUTPUT``. Pin both readers to
+        the same exactly-one rule.
         """
         two = 'on:\n  schedule: []\n\nenv:\n  PYTHON_VERSION: "3.14"\n  PYTHON_VERSION: "3.15"\n\njobs: {}\n'
-        with self.assertRaises(sync_module.SyncError):
-            checker.current_series(two)
+        malformed_duplicate = two.replace('  PYTHON_VERSION: "3.15"', '  PYTHON_VERSION: "3.15" # ignored suffix')
+        malformed_single = two.replace('  PYTHON_VERSION: "3.15"\n', "").replace(
+            'PYTHON_VERSION: "3.14"', 'PYTHON_VERSION: "3.14" # ignored suffix'
+        )
+        for invalid in (two, malformed_duplicate, malformed_single):
+            with self.subTest(workflow=invalid), self.assertRaises(sync_module.SyncError):
+                checker.current_series(invalid)
         with self.assertRaises(sync_module.SyncError):
             checker.current_series("on:\n  schedule: []\n\njobs: {}\n")
 
@@ -1497,6 +1525,8 @@ class RepositoryDataTests(unittest.TestCase):
         emit = body.index('echo "current=')
         self.assertLess(guard, emit, "the count must be checked before the output is written")
         self.assertIn('!= "1" ', body, "the step must accept exactly one PYTHON_VERSION line")
+        self.assertIn("grep -cP '^  PYTHON_VERSION[[:blank:]]*:'", body)
+        self.assertIn("grep -oP '^  PYTHON_VERSION: \"\\K[0-9]+\\.[0-9]+(?=\"$)'", body)
 
     def test_the_sync_inputs_cannot_silently_invert(self):
         """Keep the input types and event fallback that govern sync flags.

@@ -94,7 +94,7 @@ __all__ = [
 
 
 class SyncError(Exception):
-    """An expected input or source failure that can be reported to an operator.
+    """An expected sync failure that can be reported to an operator.
 
     ``details`` holds itemized context behind a summary such as "the file has
     3 problems." Callers attach those lines; the sync CLI includes them in its
@@ -125,10 +125,10 @@ def http_scheme(value: str) -> str:
 
     This classifies schemes; an empty result does not mean the value is not a
     URL (``ftp://`` also returns ``""``). Schemes are case-insensitive (RFC 3986)
-    and ``urllib`` lowercases them before fetching, so ``HTTPS://host/x`` is a
-    usable HTTP(S) input. Comparing a lower-cased scheme keeps our own checks
-    in step with the library's. A local path has no scheme, so it also answers
-    ``""``.
+    and ``urllib`` lowercases them before fetching, so ``HTTPS://host/x`` is
+    classified as HTTP(S). Comparing a lower-cased scheme keeps our own checks
+    in step with the library's. A local path is not classified as HTTP(S), so
+    it also answers ``""``.
     """
     if len(value) > _MAX_URL_PARSE_CHARS:
         # Classify oversized URLs from the prefix without scanning untrusted input.
@@ -241,7 +241,7 @@ def _unusable_preview(value: Any) -> str:
     return _shown(value)
 
 
-_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}")
+_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
 
 
 def _document_stamp(document: dict[str, Any]) -> str:

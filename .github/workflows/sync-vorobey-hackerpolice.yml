@@ -39,7 +39,7 @@ on:
         # The skipped-demotion note tells a maintainer to tick "Allow mass
         # demotion". Start the input description with the same phrase so the
         # report text and configured workflow metadata stay aligned.
-        description: "Allow mass demotion: demote even if a large share of the snapshot disappeared upstream"
+        description: "Allow mass demotion: bypass safeguards for large upstream removals or local demotion impact"
         type: boolean
         default: false
 
@@ -229,6 +229,23 @@ jobs:
             review_required "The saved snapshot changed in this push; the sync stopped for maintainer review."
           else
             review_required "Could not verify the snapshot change; stopping for maintainer review."
+          fi
+
+          # A queued push can start after a later commit changes the default
+          # branch. The checkout above uses that newer tree, so confirm its
+          # snapshot bytes still match this event's after-commit before using
+          # the snapshot as a demotion baseline.
+          set +e
+          git diff --quiet "$PUSH_AFTER" HEAD -- "$SNAPSHOT"
+          checkout_diff_status=$?
+          set -e
+
+          if [[ "$checkout_diff_status" -eq 0 ]]; then
+            echo "Checked-out snapshot matches this push."
+          elif [[ "$checkout_diff_status" -eq 1 ]]; then
+            review_required "The snapshot changed after this push; the sync stopped for maintainer review."
+          else
+            review_required "Could not verify the checked-out snapshot; stopping for maintainer review."
           fi
 
       - name: Set up Python

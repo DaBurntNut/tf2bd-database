@@ -1651,16 +1651,13 @@ class CliTests(TempDirTestCase):
         self.assertEqual(players["[U:1:200]"], ["cheater", "racist"])
 
     def test_the_closing_line_names_every_entry_the_run_really_changed(self):
-        """ "nothing else is modified" is a promise, and only the written file can check it.
+        """Compare the closing claim with the database the CLI actually wrote.
 
-        Twenty-five tests pin that sentence and every one of them hands the
-        renderer a summary built for the occasion, so they agree with each
-        other by construction. None opens the database the run wrote. A
-        change applied without reaching that summary keeps all of them
-        passing while the sentence quietly under-reports -- and the sentence
-        is exactly what a reviewer leans on to believe the diff holds no
-        surprises. Compare the two ends instead: what is on disk afterward,
-        against what the closing line admits to.
+        Report tests build synthetic ``Change`` records and verify the wording
+        against those records; they do not compare the sentence with the CLI's
+        output file. A change omitted from the report could therefore escape
+        those tests. This test compares the changed database entries with the
+        SteamIDs named in the closing sentence.
         """
         changing = [player(f"[U:1:{n}]", ["suspicious"]) for n in range(300, 312)]
         settled = [
@@ -1883,8 +1880,11 @@ class CliTests(TempDirTestCase):
         )
 
     def test_snapshot_is_frozen_when_demotion_is_disabled(self):
-        """A run without --demote must not advance the baseline past removals
-        it could not apply -- that would forget them forever."""
+        """Keep the baseline for removals a run without --demote cannot apply.
+
+        Advancing it would remove those IDs from the snapshot difference, so a
+        later run could no longer prove them as removal candidates.
+        """
         self.database.write_text(
             dumps({"$schema": "x", "file_info": {}, "players": [player("[U:1:400]", ["cheater"])]}),
             encoding="utf-8",
@@ -2366,14 +2366,14 @@ class CliTests(TempDirTestCase):
         self.assertIn("duplicate steamid", stderr)
         self.assertEqual(self.database.read_text(encoding="utf-8"), before)
 
-    def test_a_broken_database_is_blamed_on_the_file_it_came_from(self):
-        """Two separate checks refuse a database that has problems: one on the
-        way in, one on the way out. Only the first names the file the problems
-        are in and says how many there are. Delete it and the run still stops
-        with exit code 2, but the message becomes "the synced playerlist is
-        invalid" -- which reads as though the bot corrupted the list rather
-        than found it already broken. Nothing pinned which message appears,
-        and nothing pinned the singular/plural count either.
+    def test_input_error_precedes_post_sync_validation(self):
+        """Pin the input-specific error and its singular/plural problem count.
+
+        A separate validation check runs after sync. Removing the input check
+        would still stop the run with exit code 2, but the later message would
+        say "the synced playerlist is invalid," implying that the bot created
+        the problem instead of finding it in the input. Pin the input-specific
+        message and its singular/plural count.
         """
         for bad_ids, expected in (
             (["NOT-A-STEAMID"], "has 1 problem, nothing was written"),
@@ -2823,7 +2823,7 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(sources.RETRY_BACKOFF_SECONDS, 2)
 
     def test_the_documented_guard_and_account_bounds(self):
-        # Published behavior: the guard requires more than 50 IDs and more than 20% removal.
+        # Snapshot-relative threshold: more than 50 removals and more than 20% of the baseline.
         self.assertEqual(sync_module.MASS_DEMOTION_MIN_IDS, 50)
         self.assertEqual(sync_module.MASS_DEMOTION_MAX_FRACTION, 0.2)
         # The second, database-relative guard: the snapshot dwarfs the database,

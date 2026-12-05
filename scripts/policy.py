@@ -25,8 +25,10 @@ from dataclasses import dataclass
 from typing import Any
 
 from playerlist import (
+    _UNSAFE_TRUNCATION_PREVIEW,
     Player,
     PlayerList,
+    _can_truncate_without_exposing_credentials,
     normalize_steamid,
     order_attributes,
     player_name,
@@ -160,12 +162,17 @@ def _evidence_links(entry: dict[str, Any]) -> tuple[tuple[str, ...], int]:
         link = item.strip()
         if not link:
             continue
-        link = link[:_EVIDENCE_LINK_KEEP_CHARS]
-        if link in shown:
+        key = link[:_EVIDENCE_LINK_KEEP_CHARS]
+        if key in shown:
             continue
         if len(links) < MAX_EVIDENCE_LINKS:
-            shown.add(link)
-            links.append(link)
+            shown.add(key)
+            if len(link) > MAX_EVIDENCE_LINK_CHARS and not _can_truncate_without_exposing_credentials(
+                link, MAX_EVIDENCE_LINK_CHARS
+            ):
+                links.append(_UNSAFE_TRUNCATION_PREVIEW)
+            else:
+                links.append(key)
         else:
             # Count omitted proof values without retaining them.
             omitted += 1

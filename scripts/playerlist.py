@@ -109,7 +109,7 @@ MIN_OPAQUE_CREDENTIAL_CHARS = 12
 # runtime parser. It accepts legacy and SteamID64 forms for matching, but a
 # stored value in one of those forms can fail schema validation in the editor.
 # Report this mismatch as a warning; the sync can still normalize the ID.
-SCHEMA_STEAMID = re.compile(r"\[[A-Za-z]:\d:\d+(?::\d+)?\]")
+SCHEMA_STEAMID = re.compile(r"\[[A-Za-z]:\d:\d+(?::\d+)?\]", re.ASCII)
 SCHEMA_LAST_SEEN_KEYS = frozenset({"player_name", "time"})
 SCHEMA_ENTRY_KEYS = frozenset({"attributes", "last_seen", "proof", "steamid"})
 # The schema sets additionalProperties:false at every level, not just inside an
@@ -137,6 +137,7 @@ ENCODED_HTTP_SCHEME_PATTERN = r"https?(?:%(?:25)*3a|:(?:%(?:25)*2f))"
 
 # Shared message used when nested URL decoding exceeds the inspection limit.
 NESTED_URL_TOO_DEEP = "[nested URL omitted: too deep to inspect safely]"
+_UNSAFE_TRUNCATION_PREVIEW = "[value omitted: unsafe to truncate]"
 
 # Message used when a path fails the regular-file check.
 NOT_A_REGULAR_FILE = "not a regular file"
@@ -161,6 +162,11 @@ _URL_USERINFO_IN_TEXT = re.compile(
     r"(?P<prefix>(?:https?:/{0,4}|//))[^/\s?#<>\"'`@]*(?:@|%(?:25)*40)",
     re.IGNORECASE | re.ASCII,
 )
+# HTML-encoded ampersands can wrap a credential delimiter or percent escape
+# in additional layers. Match those chains without decoding a huge value.
+_HTML_ENTITY_PREFIX = r"(?:amp;?|#0*38;?|#x0*26;?)*"
+_HTML_AT_REFERENCE = re.compile(rf"&{_HTML_ENTITY_PREFIX}(?:commat;?|#0*64;?|#x0*40;?)", re.IGNORECASE | re.ASCII)
+_HTML_PERCENT_REFERENCE = re.compile(rf"&{_HTML_ENTITY_PREFIX}(?:percnt;?|#0*37;?|#x0*25;?)", re.IGNORECASE | re.ASCII)
 # The pattern above reads a URL as one token, so a blank inside the userinfo
 # ends the run before the ``@`` and the credential survives -- the same hole
 # ``sources._SPLIT_USERINFO_IN_TEXT`` closes for prose, reached here through
@@ -435,17 +441,45 @@ def redact_diagnostic_text(value: str) -> str:
 def _redact_diagnostic_preview(value: str, limit: int) -> str:
     """Sanitize a bounded preview without clipping credentials before inspection."""
     preview = value[: limit + 1]
-    if len(value) > len(preview):
-        url_prefix = _URL_USERINFO_PREFIX.search(preview)
-        if url_prefix is not None and value.find("@", url_prefix.start()) >= len(preview):
-            return "[credential-bearing URL omitted: too long to inspect safely]"
-
     encoded_scheme = ENCODED_HTTP_SCHEME_RE.search(preview)
-    encoded_component = PERCENT_ESCAPE_RE.search(preview)
-    has_url_prefix = _URL_USERINFO_PREFIX.search(preview) is not None
+    encoded_component = PERCENT_ESCAPE_RE.search(value)
+    url_prefix = _URL_USERINFO_PREFIX.search(preview)
+    has_url_prefix = url_prefix is not None
+    if len(value) > limit:
+        if url_prefix is None:
+            # A URL scheme or separator may itself be encoded. If bounded
+            # decoding reveals a URL prefix in the visible portion, its
+            # original authority cannot be safely mapped to the preview, so
+            # omit the value rather than guess where userinfo ends.
+            decoded = preview
+            for _ in range(_MAX_DIAGNOSTIC_DECODE_DEPTH):
+                step = html.unescape(urllib.parse.unquote(decoded))
+                if step == decoded:
+                    break
+                decoded = step
+                if _URL_USERINFO_PREFIX.search(decoded) is not None:
+                    return "[nested URL omitted: too long to inspect safely]"
+        else:
+            # Check every visible URL prefix, not just the first one: an '@'
+            # in an earlier URL's path must not hide a later userinfo delimiter
+            # beyond the preview boundary.
+            for prefix in _URL_USERINFO_PREFIX.finditer(preview):
+                if value.find("@", prefix.start()) >= len(preview):
+                    return "[credential-bearing URL omitted: too long to inspect safely]"
+                if _HTML_AT_REFERENCE.search(value, prefix.start()) is not None:
+                    # An HTML character reference can hide the ``@`` delimiter
+                    # in this or a nested URL after the preview boundary.
+                    return "[credential-bearing URL omitted: too long to inspect safely]"
+                if _HTML_PERCENT_REFERENCE.search(value, prefix.start()) is not None:
+                    # HTML can create a percent escape that hides another URL
+                    # delimiter after the displayed boundary.
+                    return "[nested URL omitted: too long to inspect safely]"
+            if encoded_component is not None:
+                return "[nested URL omitted: too long to inspect safely]"
+
     inspect_encoded_url = encoded_scheme is not None or (encoded_component is not None and has_url_prefix)
     if inspect_encoded_url:
-        if len(value) > len(preview):
+        if len(value) > limit:
             return "[nested URL omitted: too long to inspect safely]"
         # Redact at every level before decoding the next one. A key can hide its
         # separator behind an escape (``?to%0Aken=SECRET``), and the decoded form
@@ -468,6 +502,17 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
             return shown
 
     return redact_diagnostic_text(preview)
+
+
+def _can_truncate_without_exposing_credentials(value: str, limit: int) -> bool:
+    """True when showing the first ``limit`` characters cannot split a recognized credential.
+
+    Compare the redaction-aware preview with the original prefix. A mismatch
+    means a credential was redacted, an encoded value could not be inspected,
+    or the display boundary cut through a credential-bearing URL; callers
+    should omit the value rather than publish a partial secret.
+    """
+    return _redact_diagnostic_preview(value, limit) == value[: limit + 1]
 
 
 def _shown(value: Any) -> str:
@@ -564,13 +609,13 @@ def display_path(path: Any) -> str:
 
 
 def error_reason(exc: BaseException) -> str:
-    """Return an OS error's description without repeating its path.
+    """Return an error description, preferring one that omits the path.
 
     ``str(OSError)`` includes the path, so a 100,000-character path could
     appear twice in a message: clipped once by ``display_path`` and in full
-    here. ``strerror`` supplies the reason without the path. Exceptions
-    without ``strerror`` (such as ``ValueError`` for an unencodable path) fall
-    back to ``str``.
+    here. A nonempty ``strerror`` supplies the reason without the path.
+    Exceptions without a usable ``strerror`` (such as ``ValueError`` for an
+    unencodable path) fall back to ``str``.
     """
     return getattr(exc, "strerror", None) or str(exc)
 
@@ -771,12 +816,13 @@ def steam_history_url(steamid: Any) -> str | None:
 
 
 def player_name(player: Player) -> str:
-    """Last known player name, or an empty string when the entry has none.
+    """Last known player name, or an empty string when none can be used.
 
-    Only a string or an integer counts as a name. TF2BD writes a string, so a
-    JSON object or array in that position is malformed -- and ``str()`` of one
-    would put Python syntax (``{'a': 1}``) in the review table, where the
-    UNKNOWN placeholder is the honest answer.
+    Only strings and non-boolean integers are treated as names. TF2BD writes
+    player names as strings, so a JSON object or array in that position is
+    malformed. Converting one with ``str()`` would put Python syntax
+    (``{'a': 1}``) in the review table, where the UNKNOWN placeholder is the
+    honest answer.
     """
     last_seen = player.get("last_seen")
     if not isinstance(last_seen, dict):
@@ -834,7 +880,7 @@ def dumps(database: PlayerList) -> str:
 
 
 class _StrictJSONError(ValueError):
-    """Input the standard library accepts but standard JSON does not."""
+    """Raised when JSON input violates this parser's validation rules."""
 
 
 def _reject_constant(name: str) -> Any:

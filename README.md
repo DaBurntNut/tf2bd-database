@@ -21,11 +21,12 @@ Send a permanent Steam profile link or ID **with video evidence** to
 
 The daily schedule compares this database with Vorobey's list. Pushes to the
 default branch (`master`) that change the database or snapshot also trigger the
-workflow; unrelated pushes do not. If a push changes the snapshot, or the
-workflow cannot verify the push's snapshot diff, the write-capable sync job
-stops before the sync script runs and writes a maintainer-review notice to the
-run summary. It does not use that snapshot as the demotion baseline. When an
-automatic sync has changes to publish, it tries to open or update a pull
+workflow; unrelated pushes do not. If a push changes the snapshot, the
+checked-out snapshot no longer matches that push's after-commit, or the workflow
+cannot verify the push's snapshot diff, the write-capable sync job stops before
+the sync script runs and writes a maintainer-review notice to the run summary.
+This also prevents a queued run from silently switching to a different baseline.
+When an automatic sync has changes to publish, it tries to open or update a pull
 request. If the automatic pull-request step fails, the fallback tries to
 push the bot branch; on success, it adds a compare link to the job summary for
 opening the PR manually. The schedule asks for **05:23 UTC**, but GitHub may
@@ -99,13 +100,14 @@ list, never from this database's own `proof` fields. In a successful sync
 report, the **proof removed** table is the only place the database's proof
 text is shown: for a demoted `cheater` +
 `racist` entry, it lists removed values in separate rows with their SteamID,
-clipped to at most the first 200 characters plus an ellipsis when needed. It
-shows up to 100 rows; the renderer can lower that row limit and adds an overflow
-note for values omitted by the table cap. If the smallest tables still exceed
-the byte budget, a final line-boundary cut can omit later content; a
-report-level truncation note marks that cut. The sync does not infer a removed
-value's author or meaning. Values that match the retention rule survive and
-are not reproduced in the report.
+normally clipped to at most the first 200 characters plus an ellipsis when
+needed. If a cut could expose a recognized credential, the row uses a fixed
+omission marker instead. It shows up to 100 rows; the renderer can lower that
+row limit and adds an overflow note for values omitted by the table cap. If the
+smallest tables still exceed the byte budget, a final line-boundary cut can omit
+later content; a report-level truncation note marks that cut. The sync does not
+infer a removed value's author or meaning. Values matching the retention rule
+survive and are not reproduced in the report.
 
 The report counts every ID in the difference between the previous snapshot and
 the current set of usable SteamIDs. The removed-ID table lists up to 300 with
@@ -126,9 +128,10 @@ For the promoted entry, the policy changes `attributes` and never writes
 local `proof`. The policy orders attributes on entries it changes, and the sync
 sorts the player list by SteamID. Each promotion row displays up to 10 distinct,
 nonempty string values from the upstream `proof` list, after trimming and
-bounding each value to 501 characters for the change record. Blank and
-non-string values are skipped, as are duplicates already shown. After the
-10-value cap, each further value not among the shown values increments the
+bounding each value to 501 characters for the change record; if a cut could
+expose a recognized credential, it stores a fixed omission marker instead.
+Blank and non-string values are skipped, as are duplicates already shown.
+After the 10-value cap, each further value not already shown increments the
 omitted count. The change record retains the shown values and that count, not
 the remaining values. Clickable URLs use the label `proof` when there is one
 shown value, or `proof N` for their position when several values are shown,
@@ -214,7 +217,8 @@ than from the raw totals, so the line can never contradict itself.
   If a URL cannot be inspected safely, it or its unsafe component is omitted;
   URLs over the 4,096-character inspection limit are omitted before parsing.
   The URL text shown in the report is escaped so `@handle` cannot trigger a
-  mention. A malformed `Content-Length`
+  mention. Truncation never publishes a partial recognized credential; an
+  unsafe preview is replaced with an omission marker. A malformed `Content-Length`
   header cannot crash a fetch, and a recognized non-HTTP(S) URL scheme such as
   `ftp://` is reported as unsupported instead of as a missing local file.
 - **Safe messages** — the sync's diagnostic and report renderers sanitize and
@@ -324,8 +328,9 @@ if the newest available series is blocked, an earlier newer series can still be
 selected. There is no fixed "newest minus one" rule or requirement to upgrade
 one series at a time. Once every pinned tool declares support for a newer
 target, the workflow tries to open a pull request (unless manually dispatched
-in dry-run mode) with the full-suite and real-sync comparison results. If the
-automatic pull-request step fails, the fallback tries to push the upgrade
+in dry-run mode) with the full-suite and real-sync comparison results. Manual
+dispatches are accepted only from the default branch. If the automatic
+pull-request step fails, the fallback tries to push the upgrade
 branch and provides a compare link if that push succeeds. The PR step is not
 gated on the evidence checks: a pull request can still be opened when the full
 suite, proposed-version sync, or comparison fails; its body flags the failure,

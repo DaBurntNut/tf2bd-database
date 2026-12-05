@@ -2152,6 +2152,48 @@ class ReportBoundaryTests(unittest.TestCase):
         one_more = (*changes, Change(steamid="[U:1:999999]", name="x", before=("suspicious",), after=("cheater",)))
         self.assertIn("1 more entry not shown", render_report(self._info(changes=one_more)))
 
+    def test_display_caps_omit_credentials_if_truncation_would_split_them(self):
+        secret = "REPORT_TRUNCATION_SECRET_" * 20
+        value = f"https://user:{secret}@example.invalid/proof"
+        changes = (
+            Change("[U:1:1]", value, ("suspicious", value), ("cheater", value)),
+            Change(
+                "[U:1:2]",
+                value,
+                ("cheater", "racist"),
+                ("racist",),
+                kind="demote",
+                removed_proofs=(value,),
+            ),
+        )
+
+        rendered = render_report(self._info(changes=changes))
+
+        self.assertNotIn("REPORT_TRUNCATION_SECRET", rendered)
+        self.assertIn("[value omitted: unsafe to truncate]", rendered)
+
+    def test_encoded_userinfo_delimiter_beyond_a_name_cap_is_omitted(self):
+        secret = "ENCODED_REPORT_TRUNCATION_SECRET_" * 10
+        value = f"https&#x3a;&#x2f;&#x2f;user:{secret}&commat;example.invalid/proof"
+        self.assertGreater(value.index("&commat;"), report_module.MAX_NAME_CHARS)
+
+        rendered = render_report(self._info(changes=(Change("[U:1:1]", value, ("suspicious",), ("cheater",)),)))
+
+        self.assertNotIn("ENCODED_REPORT_TRUNCATION_SECRET", rendered)
+        self.assertIn("value omitted: unsafe to truncate", rendered)
+
+    def test_nested_html_credentials_are_omitted_from_a_clipped_name(self):
+        for delimiter in ("&amp;commat;", "&amp;percnt;40"):
+            with self.subTest(delimiter=delimiter):
+                secret = "NESTED_HTML_REPORT_SECRET_" * 10
+                value = f"https://user:{secret}{delimiter}example.invalid/profile"
+                self.assertGreater(value.index(delimiter), report_module.MAX_NAME_CHARS)
+
+                rendered = render_report(self._info(changes=(Change("[U:1:1]", value, ("suspicious",), ("cheater",)),)))
+
+                self.assertNotIn("NESTED_HTML_REPORT_SECRET", rendered)
+                self.assertIn("value omitted: unsafe to truncate", rendered)
+
     def test_body_exactly_at_the_byte_limit_is_untouched(self):
         text = "a" * MAX_REPORT_BYTES
         self.assertEqual(report_module._fit_body(text), text)
@@ -2510,7 +2552,7 @@ class CapBoundaryTests(unittest.TestCase):
                 self.assertEqual(report_module._youtube_short_url(link), expected)
 
     def test_a_timestamp_survives_with_or_without_a_share_tag(self):
-        # The two examples this rule was written for.
+        # The share tag can appear before or after the timestamp.
         for link, expected in (
             ("https://youtu.be/DXQ5gEDIhzE?si=oqg7fzNwpk9ivsOm&t=326", "https://youtu.be/DXQ5gEDIhzE?t=326"),
             ("https://youtu.be/DXQ5gEDIhzE?t=326&si=oqg7fzNwpk9ivsOm", "https://youtu.be/DXQ5gEDIhzE?t=326"),
