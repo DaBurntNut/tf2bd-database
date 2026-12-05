@@ -478,7 +478,7 @@ _SPLIT_USERINFO_IN_TEXT = re.compile(
 
 
 def _one_line(value: str) -> str:
-    """Percent-encode controls, separators, and every Unicode format character.
+    """Percent-encode controls, line/paragraph separators, and format characters.
 
     Format characters include zero-width joiners/non-joiners. They are kept in
     player names where they can be meaningful, but must be visible when they

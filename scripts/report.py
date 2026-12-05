@@ -7,9 +7,10 @@ limits, and the report has a UTF-8 byte budget. If reducing row counts is not
 enough, the renderer adds a truncation note and may omit later content. A
 non-empty database label, when supplied, prefixes the closing sentence once.
 
-Before any last-resort cut, the report orders content as follows: header,
+When those sections have content, the report orders them as follows: header,
 promotions, demotions, removed proof values, upstream removals, closing
-sentence, and proof-link attribution.
+sentence, and proof-link attribution. Empty sections are omitted; a no-change
+status line replaces the change tables and closing sentence.
 """
 
 from __future__ import annotations
@@ -953,8 +954,8 @@ def _removed_proof_lines(
     an overflow note counts values omitted by the table cap. Demoting
     cheater+racist retains only single-line values matching the exact prefix
     rule. Removed values may be links, notes or other records; their authorship
-    and meaning are not inferred. Naming the SteamID alone would still leave a
-    reviewer unable to inspect what the sync removes.
+    and meaning are not inferred. Each preview is paired with its SteamID to
+    give reviewers context about the data being removed.
     """
     pairs = [(change.steamid, line) for change in demotions for line in change.removed_proofs]
     if not pairs:
@@ -1061,8 +1062,8 @@ def _render_body(
         lines += _promotion_lines(promotions, change_limit, database=info.database_label)
     if demotions:
         lines += _demotion_lines(demotions, change_limit, database=info.database_label)
-        # Apply the same shrink limit as other tables; a fixed proof-row cap
-        # could otherwise force the final byte-budget cut to drop later sections.
+        # Reduce the proof-row limit with the change tables; a fixed cap could
+        # otherwise force the final byte-budget cut to drop later sections.
         lines += _removed_proof_lines(
             demotions, min(change_limit, MAX_REMOVED_PROOF_ROWS), database=info.database_label
         )

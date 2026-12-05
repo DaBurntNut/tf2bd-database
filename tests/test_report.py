@@ -236,19 +236,19 @@ class ReportTests(unittest.TestCase):
                 self.assertIn(link, cell)
                 self.assertNotIn("youtu.be", cell)
 
-    def test_ansi_escapes_cannot_repaint_the_job_summary(self):
-        """A raw ESC byte must not reach the job summary or pull-request body.
+    def test_ansi_control_bytes_are_removed_from_the_markdown_report(self):
+        """Keep raw ESC control bytes out of the summary and pull-request body.
 
-        The sync workflow appends this report to ``GITHUB_STEP_SUMMARY`` and
-        also uses it as a pull-request body. Neither destination should carry
-        a terminal escape sequence.
+        The sync workflow appends this Markdown to ``GITHUB_STEP_SUMMARY`` and
+        uses it as a pull-request body. The report should preserve the name's
+        readable text without including the terminal-control byte.
         """
         change = Change("[U:1:100]", "\x1b[31mRED\x1b[0m", ("suspicious",), ("cheater",))
         report = render_report(self.info([change]))
         self.assertNotIn("\x1b", report)
         self.assertIn("RED", report)  # The name remains readable.
 
-    def test_a_directory_name_cannot_forge_a_link_in_the_demotion_note(self):
+    def test_a_snapshot_path_cannot_forge_a_link_in_the_demotion_note(self):
         """Treat the snapshot path in the demotion note as untrusted data.
 
         A path containing ``a[x](https://evil.example)`` must not create a live

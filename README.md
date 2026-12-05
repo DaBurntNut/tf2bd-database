@@ -120,9 +120,9 @@ advance the baseline, the sync refreshes the snapshot with the current upstream
 bytes. If upstream removals are present while demotion is disabled, or the
 guard vetoes those candidates, the baseline stays put so the IDs remain
 candidates. When refreshed, the snapshot is published with any database
-changes from that run (in the same pull request or direct commit). Upstream
-proof values stay in the report as review evidence and are never written into
-the database.
+changes from that run (in the same pull request or direct commit). Selected
+upstream proof values may appear in the report as review evidence, but none are
+written into the database.
 
 For the promoted entry, the policy changes `attributes` and never writes
 local `proof`. The policy orders attributes on entries it changes, and the sync
@@ -305,14 +305,14 @@ python3 -X warn_default_encoding -W error::EncodingWarning -m unittest discover 
 ```
 
 The current workflow pin is CPython 3.14 with SSL support. The sync script
-requires Python 3.14 or newer. The
-`test_malformed_url_errors_do_not_echo_raw_credentials` test in
-`tests/test_sources.py` relies on urllib's HTTPS handler rejecting a
-newline in a URL before any network request. A Python build without SSL has no
-HTTPS handler and reports a generic network error instead, so this test fails
+requires Python 3.14 or newer. The test
+`test_malformed_url_errors_do_not_echo_raw_credentials` in
+`tests/test_sources.py` relies on urllib rejecting a newline in the URL before
+opening a network connection. A Python build without SSL cannot use the HTTPS
+connection and reports a generic network error instead, so this test fails
 without SSL; the same test is on the unmodified default branch. With SSL
-support, the handler rejects the URL as malformed and the test passes. Lint
-and formatting use the pinned `ruff` in the `ci` group; the commands are
+support, urllib rejects the URL as malformed and the test passes. Lint and
+formatting use the pinned `ruff` in the `ci` group; the commands are
 `ruff check scripts tests` and `ruff format --check scripts tests`.
 
 The sync workflow currently pins Python 3.14 as `PYTHON_VERSION` for both the
