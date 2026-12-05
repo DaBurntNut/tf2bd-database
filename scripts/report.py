@@ -936,14 +936,21 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
     return lines
 
 
+def _change_base_cells(change: Change) -> tuple[str, str, str, str]:
+    """Render the SteamID, name, and before/after attribute cells shared by both change tables."""
+    return (
+        _steamid_cell(change.steamid),
+        _name_cell(change),
+        _attributes_cell(change.before),
+        _attributes_cell(change.after),
+    )
+
+
 def _promotion_row(change: Change) -> str:
     """Render one promotion row, escaping every untrusted value it carries."""
     return _row(
         (
-            _steamid_cell(change.steamid),
-            _name_cell(change),
-            _attributes_cell(change.before),
-            _attributes_cell(change.after),
+            *_change_base_cells(change),
             _evidence_cell(change.evidence, change.evidence_omitted),
             _steam_history_cell(change.steamid),
         )
@@ -952,15 +959,8 @@ def _promotion_row(change: Change) -> str:
 
 def _demotion_row(change: Change) -> str:
     """Render one demotion row; ``after`` is empty when the entry is removed."""
-    return _row(
-        (
-            _steamid_cell(change.steamid),
-            _name_cell(change),
-            _attributes_cell(change.before),
-            _attributes_cell(change.after) or "entry removed",
-            _steam_history_cell(change.steamid),
-        )
-    )
+    steamid, name, before, after = _change_base_cells(change)
+    return _row((steamid, name, before, after or "entry removed", _steam_history_cell(change.steamid)))
 
 
 def _promotion_lines(promotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE_ROWS, *, database: str) -> list[str]:
