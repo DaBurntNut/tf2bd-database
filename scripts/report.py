@@ -254,10 +254,9 @@ def diagnostic_code(value: str) -> str:
 def _attributes_cell(attributes: Sequence[str]) -> str:
     """Render an attribute list as code spans: ``cheater``, ``racist``.
 
-    Bounded in both directions (see ``MAX_ATTRIBUTE_CELLS`` and
-    ``MAX_ATTRIBUTE_CHARS``): these strings come from the database, and an
-    entry carrying a pathological attribute list must not be able to push the
-    closing sentence out of the report.
+    Show at most ``MAX_ATTRIBUTE_CELLS`` values, clipping each to
+    ``MAX_ATTRIBUTE_CHARS`` and counting any remainder. This bounds the text
+    contributed by one pathological attribute list.
     """
     shown = attributes[:MAX_ATTRIBUTE_CELLS]
     cell = ", ".join(_code(_shorten(attribute, MAX_ATTRIBUTE_CHARS), in_table=True) for attribute in shown)
@@ -562,7 +561,11 @@ def _table(header: Sequence[str], rows: Sequence[str], overflow_note: str | None
 
 
 def _first_sorted_steamids(steamids: Iterable[str], limit: int) -> list[str]:
-    """Return the first ``limit`` report-ordered IDs without sorting every ID."""
+    """Return the first ``limit`` IDs in report order.
+
+    For inputs larger than ``limit``, ``heapq.nsmallest`` retains only that
+    prefix instead of materializing and sorting every ID.
+    """
     if limit <= 0:
         return []
     return heapq.nsmallest(limit, steamids, key=steamid_sort_key)
@@ -642,7 +645,12 @@ def render_removed_table(steamids: Sequence[str], limit: int = MAX_REMOVED_TABLE
 
 
 def _render_removed_table(steamids: Sequence[str], limit: int, sorted_prefix: Sequence[str] | None) -> list[str]:
-    """Render the table, optionally reusing a preselected ordered prefix."""
+    """Render the table, reusing the selected prefix when one is supplied.
+
+    ``sorted_prefix`` must be the report-ordered prefix selected from
+    ``steamids`` by ``_first_sorted_steamids``. ``render_report`` passes it to
+    avoid selecting the same prefix again on each shrink pass.
+    """
     count = len(steamids)
     overflow = _overflow_note(count, limit, "SteamID", "SteamIDs")
     if not steamids:
@@ -789,10 +797,10 @@ class RunInfo:
         """Friendly name of the database, derived from its file name.
 
         ``playerlist.garou3299.json`` becomes ``Garou3299``: the owner part of
-        the usual ``playerlist.<owner>.json`` shape, capitalized. Any other
-        file name is used as it is (``mylist.json`` becomes ``Mylist``), so
-        the headline always names the file the run actually writes and no
-        repository name is hardcoded here.
+        the usual ``playerlist.<owner>.json`` shape. Any other filename uses
+        its stem (``mylist.json`` becomes ``Mylist``). The label is shortened to
+        ``MAX_DATABASE_LABEL_CHARS`` when needed, then its first character is
+        uppercased. It is a display name, not the full path.
         """
         stem = self.database_path.stem
         head, _, owner = stem.partition(".")
@@ -1036,7 +1044,11 @@ def _utf8_len(text: str) -> int:
 
 
 def _truncate_to_bytes(text: str, limit: int) -> str:
-    """Longest prefix of ``text`` whose UTF-8 encoding fits in ``limit`` bytes."""
+    """Decode the first ``limit`` bytes of the surrogatepass-encoded text.
+
+    UTF-8's ``ignore`` handler drops an incomplete trailing sequence and any
+    lone-surrogate encoding; ``render_report`` replaces surrogates before output.
+    """
     if limit <= 0:
         return ""
     return text.encode("utf-8", "surrogatepass")[:limit].decode("utf-8", "ignore")
@@ -1084,8 +1096,9 @@ def _render_body(
 ) -> str:
     """Render the body with at most ``change_limit``/``removed_limit`` rows per table.
 
-    ``render_report`` passes prepared sequences and the closing sentence while
-    shrinking the body; the defaults keep this helper usable on its own.
+    ``render_report`` passes prepared change sequences, the closing sentence,
+    and the sorted removed-ID prefix so repeated shrink passes reuse their order.
+    The defaults keep this helper usable on its own.
     """
     lines = _header_lines(info)
     if promotions is None or demotions is None:

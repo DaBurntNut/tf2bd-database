@@ -879,8 +879,8 @@ def redact_urls_in_text(text: str) -> str:
     """Redact recognized URL credentials and credential-like fields in prose.
 
     Apply this to the original value and treat the result as display text. It
-    rewrites rather than deletes -- a bare ``?token`` becomes
-    ``?token=REDACTED`` -- so a second pass may parse the changed text
+    rewrites rather than deletes -- a standalone bare query such as ``?token``
+    becomes ``?token=REDACTED`` -- so a second pass may parse the changed text
     differently; the result is not necessarily a fixed point. Redaction uses
     recognized patterns and bounded decoding, not a general scan for arbitrary
     unlabelled or deeply encoded secrets.
@@ -1052,9 +1052,10 @@ def _looks_like_url(value: str) -> bool:
 
 
 def _read_bytes(source: str) -> bytes:
-    """Return the raw bytes of an HTTP(S) URL or a local path, raising SyncError.
+    """Return bytes from an HTTPS URL or local file, raising ``SyncError`` on failure.
 
-    The size limit is enforced on the bytes ACTUALLY READ, not on the size the
+    Plain HTTP and recognized non-HTTP(S) URL schemes are rejected. The size
+    limit is enforced on the bytes ACTUALLY READ, not on the size the
     filesystem reports: a file can grow between calls. Only regular files are
     accepted, opened non-blocking, so a FIFO cannot hang the sync and a device
     cannot yield an endless stream. Reading at most ``MAX_SOURCE_BYTES + 1``

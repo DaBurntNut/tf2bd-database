@@ -718,10 +718,10 @@ class ValidationLoggingTests(unittest.TestCase):
 
 
 class WriteOrderTests(unittest.TestCase):
-    """Append step outputs first, then write report, database, and snapshot.
+    """A failing snapshot write can leave earlier report and database writes in place.
 
-    A snapshot failure can leave the database rewritten; reversing those two
-    data writes could instead advance the baseline and lose removals.
+    The database is written before the baseline; reversing those two data
+    writes could advance the snapshot and lose removals.
     """
 
     def test_a_failing_snapshot_write_happens_after_the_database_is_written(self):
@@ -757,7 +757,7 @@ class WriteOrderTests(unittest.TestCase):
                 )
             self.assertEqual(code, 2)
             self.assertIn("Some outputs may already have been written.", summary.read_text(encoding="utf-8"))
-            self.assertTrue((root / "r.md").is_file())  # Report precedes both data files.
+            self.assertTrue((root / "r.md").is_file())  # The report was written before the snapshot failure.
             self.assertEqual(
                 (root / "db.json").read_bytes(),
                 dumps({"players": [player("[U:1:1]", ["cheater"])]}).encode("utf-8"),
@@ -767,16 +767,16 @@ class WriteOrderTests(unittest.TestCase):
 
 
 class UnusableStdoutTests(TempDirTestCase):
-    """A stdout that cannot accept the summary must not cost the run its writes.
+    """A stdout failure must not block the report and database writes tested here.
 
-    The workflow appends ``--report`` to the job summary and uses it as the
-    pull-request body on successful PR-mode runs. A stream error must not leave
-    a report describing database or snapshot writes that never happened.
+    The workflow publishes ``--report`` separately on successful PR-mode runs.
+    The closed-stream case pins that the report file and database are still
+    written despite a failed stdout write.
     """
 
     def setUp(self):
         super().setUp()
-        # Two entries: one promotable, so the run genuinely has something to write.
+        # One local entry is promotable, so the run genuinely has something to write.
         (self.root / "up.json").write_text(dumps({"players": [player("[U:1:1]", ["cheater"])]}), encoding="utf-8")
         (self.root / "db.json").write_text(dumps({"players": [player("[U:1:1]", ["suspicious"])]}), encoding="utf-8")
 
@@ -801,7 +801,7 @@ class UnusableStdoutTests(TempDirTestCase):
 
     def test_a_closed_stdout_still_lets_the_database_and_report_be_written(self):
         stdout = io.StringIO()
-        stdout.close()  # Every write raises ValueError, as a closed fd 1 does on flush.
+        stdout.close()  # Writes to this closed StringIO raise ValueError.
         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
             code = main(
                 [
@@ -845,7 +845,7 @@ class IdempotencyTests(unittest.TestCase):
                 }
             )
             (root / "up.json").write_text(upstream, encoding="utf-8")
-            # Exercise promotion, full-entry demotion, and an unrelated player in one run.
+            # Exercise promotion, full-entry demotion, and an unaffected entry in one run.
             (root / "db.json").write_text(
                 dumps(
                     {

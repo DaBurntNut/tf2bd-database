@@ -158,11 +158,13 @@ class HackerpoliceIndexTests(unittest.TestCase):
         index = index_of(hackerpolice_entry("[U:1:100]", ["first"]), hackerpolice_entry("[U:1:100]", ["second"]))
         self.assertEqual(index.by_steamid["[U:1:100]"]["proof"], ["first"])
 
-    def test_the_index_cannot_be_rewritten_after_it_is_built(self):
-        """The index is the one record of what upstream said.
+    def test_index_record_rejects_field_reassignment_after_build(self):
+        """A frozen index record rejects field reassignment after construction.
 
-        Promotion, demotion and the snapshot diff all read it; letting any of
-        them reassign a field would make the run's decisions depend on order.
+        The policy and snapshot diff read ``by_steamid``; reporting also uses
+        the counts, previews and title stamp. Reassigning a field after build
+        could make later stages observe inconsistent index state. The frozen
+        dataclass prevents reassignment, but does not freeze ``by_steamid`` or its entries.
         """
         index = index_of(hackerpolice_entry("[U:1:100]"))
 

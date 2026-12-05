@@ -125,7 +125,12 @@ def _discarded_proofs(before: Any, kept: list[str]) -> tuple[tuple[str, ...], in
 
 
 def _shown_proof(value: Any) -> str:
-    """A bounded, credential-safe proof preview for later report rendering."""
+    """Bound a proof preview before the report redacts it for display.
+
+    Keep short values verbatim. If clipping a long value could expose a
+    credential, or inspection cannot establish that the prefix is safe, replace
+    it with an omission marker.
+    """
     text = value if isinstance(value, str) else _shown(value)
     if len(text) <= MAX_REMOVED_PROOF_CHARS:
         return text
@@ -155,9 +160,9 @@ class Change:
 
     ``kind`` is ``"promote"`` when ``cheater`` was added and ``"demote"`` when
     ``cheater`` was removed or the entire entry was dropped.
-    ``removed_proofs`` holds at most ``MAX_REMOVED_PROOF_EXAMPLES`` bounded,
-    credential-safe previews; ``removed_proofs_omitted`` counts the additional
-    removed values.
+    ``removed_proofs`` holds at most ``MAX_REMOVED_PROOF_EXAMPLES`` bounded
+    previews, which the report redacts before display. ``removed_proofs_omitted``
+    counts the additional removed values.
     """
 
     steamid: str

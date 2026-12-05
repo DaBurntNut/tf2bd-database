@@ -146,12 +146,12 @@ class ReportTests(unittest.TestCase):
     def header_paths(report):
         return [line for line in report.splitlines() if line.startswith(("- Database:", "- Snapshot:"))]
 
-    def test_a_pipe_in_upstream_text_cannot_add_a_column_to_a_table(self):
+    def test_a_pipe_in_untrusted_text_cannot_add_a_column_to_a_table(self):
         """GFM splits a row on every unescaped ``|``, including inside a code span.
 
-        The attribute list and the evidence preview are the two cells built
-        from text this repository does not control, so a ``|`` in either would
-        shift every following cell one column to the left and corrupt the row.
+        The attribute list comes from the local database, while the evidence
+        preview comes from upstream. Neither is renderer-controlled, so a ``|``
+        in either would shift following cells and corrupt the row.
         """
         long_piped_proof = "https://ok.invalid/a|b/" + "x" * 600
         change = Change(
@@ -909,7 +909,7 @@ class ReportTests(unittest.TestCase):
             self.assertIn(value, content)
 
     def test_the_database_label_cannot_inject_markup(self):
-        """The headline names the database file, so it is data too.
+        """The headline's database label comes from the file name, so it is data too.
 
         A database called ``<b>x.json`` (or one holding ``[c](https://evil)``)
         must not open an HTML tag or a link in the pull request.
@@ -1272,8 +1272,8 @@ class ReportTests(unittest.TestCase):
         for raw in ("@admin", "#1", "<b>"):
             self.assertNotIn(raw, sentence)
 
-    def test_the_report_drops_the_fewest_rows_that_fit(self):
-        """Shrinking must not throw away more rows than the budget requires."""
+    def test_report_uses_largest_change_row_cap_that_fits(self):
+        """Keep the largest configured change-row cap that fits this fixture."""
         changes = [Change(f"[U:1:{1000 + n}]", "x" * 900, ("suspicious",), ("cheater",)) for n in range(200)]
         info = self.info(changes, removed_upstream=tuple(f"[U:1:{5000 + n}]" for n in range(100)))
         report = render_report(info)
@@ -1779,9 +1779,9 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
         """Keep the removed-table row caps in small, descending steps.
 
         With a coarse 200-to-100 step, 200 removals beside a full change table
-        could fall to a 100-row cap while a smaller, 150-row table fits on the
-        first render. The larger input would then display fewer IDs. Capping
-        each step at 50 rows avoids that large gap down to the floor.
+        could fall to a 100-row cap even when a 150-row cap would fit. The
+        larger input would then display fewer IDs than necessary. Capping each
+        step at 50 rows avoids that large gap down to the floor.
         """
         removed_rungs = [removed for _, removed in report_module._SHRINK_STEPS]
         self.assertEqual(removed_rungs, sorted(removed_rungs, reverse=True), "rungs must descend")
@@ -1792,7 +1792,7 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
             self.assertLessEqual(
                 above - below,
                 50,
-                f"the drop from {above} to {below} rows is coarse enough to lose names",
+                f"the drop from {above} to {below} rows is coarse enough to omit reviewable IDs",
             )
 
     def test_a_quiet_report_names_every_removed_id_up_to_the_cap(self):
@@ -2301,9 +2301,9 @@ class ReportBoundaryTests(unittest.TestCase):
     def test_proof_note_needs_a_link_in_the_rendered_rows(self):
         """A capped table can hide every link: then there is nothing to annotate.
 
-        The note sits directly under the tables, so a note about a link the
-        reader cannot see -- the only proof riding on the row the row cap drops
-        -- reads as a promise the report does not keep.
+        The attribution note follows the tables and closing sentence. It should
+        appear only when a visible row contains a clickable proof link; a link on
+        a row omitted by the cap is not shown to the reader.
         """
         limit = MAX_CHANGE_TABLE_ROWS
 

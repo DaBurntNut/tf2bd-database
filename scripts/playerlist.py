@@ -70,7 +70,7 @@ _U_BARE_RE = re.compile(rf"^U:1:({_ACCOUNT_ID_RE.pattern})$", re.IGNORECASE | re
 _U_INSTANCE_RE = re.compile(
     rf"^\[U:1:({_ACCOUNT_ID_RE.pattern}):({_ACCOUNT_ID_RE.pattern})\]$", re.IGNORECASE | re.ASCII
 )
-# Reject non-public Steam2 universes; dropping the universe could alias another account.
+# Accept only Steam2 universes 0 and 1; dropping another universe could alias a different account.
 _STEAM2_RE = re.compile(rf"^STEAM_[01]:([01]):({_ACCOUNT_ID_RE.pattern})$", re.IGNORECASE | re.ASCII)
 _STEAMID64_RE = re.compile(r"^[0-9]{17}$")
 # Require a complete Steam Community profile URL, not embedded text or a lookalike host.
@@ -585,10 +585,10 @@ def display_raw(value: Any) -> str:
     """Return a printable, one-line preview without redacting credentials.
 
     Control characters are escaped so they cannot add log lines or terminal
-    control sequences. The preview is escaped incrementally and capped at
-    ``MAX_SHOWN_PATH_CHARS`` to avoid allocating a second string proportional
-    to an unbounded input. Use ``display_path`` for untrusted paths that may
-    contain credentials.
+    control sequences. The preview is escaped incrementally and bounded to
+    ``MAX_SHOWN_PATH_CHARS`` characters plus a clipping ellipsis, avoiding a
+    second string proportional to an unbounded input. Use ``display_path`` for
+    untrusted paths that may contain credentials.
     """
     raw = str(value)
     preview = raw[: MAX_SHOWN_PATH_CHARS + 1]

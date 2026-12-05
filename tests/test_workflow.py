@@ -183,8 +183,8 @@ class WorkflowContractTests(unittest.TestCase):
                 f"{name} carries {flag} but the sync command never spends it, so the input does nothing",
             )
 
-    def test_it_always_demotes(self):
-        """Without --demote the bot never applies a single demotion."""
+    def test_sync_invocation_enables_demotion(self):
+        """Ensure the workflow opts in to snapshot-confirmed demotion."""
         self.assertIn("--demote", set(re.findall(r"--[a-z][a-z-]*", self.sync_invocation())))
 
     def test_it_passes_the_files_from_the_environment(self):

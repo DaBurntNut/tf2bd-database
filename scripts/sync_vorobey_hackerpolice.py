@@ -765,7 +765,7 @@ def run(args: argparse.Namespace) -> int:
     if result.error_count:
         raise SyncError("the synced playerlist is invalid, nothing was written", details=result.errors)
 
-    # Render first; output or report failures must not advance the database or snapshot.
+    # Serialize and render the proposed result before writing any report or data file.
     rendered = dumps(database)
     modified = rendered != original
     snapshot_changed = update_snapshot and source_bytes != previous_bytes
@@ -800,7 +800,8 @@ def run(args: argparse.Namespace) -> int:
     # Ensure the report has a trailing newline before writing it to either destination.
     body = report if report.endswith("\n") else report + "\n"
 
-    # Append required step outputs before publishing data files; if the append fails, neither data file is written.
+    # Append step outputs before writing any report or data files. If the append
+    # fails, the report, database, and snapshot are still untouched.
     changed = (modified or snapshot_changed) and not args.dry_run
     _write_github_outputs(
         changed=changed,
@@ -820,15 +821,9 @@ def run(args: argparse.Namespace) -> int:
         demotion_blocked=(bool(args.demote) and previous_index is not None and bool(removed_upstream) and not removed),
     )
 
-    # Print before writing the report file. Stdout errors are best-effort here, but
-    # keeping this order means a future fatal-print change cannot leave a report
-    # describing data writes that never ran: the workflow appends --report to the
-    # job summary and uses it as the pull-request body on successful PR-mode runs.
-    # Flush before the outcome logging: stdout is block-buffered when it is a pipe
-    # or a workflow log file, while stderr (where log records go) is not, so without this
-    # the summary and the "Updated ..." lines could reach the reader out of order.
-    # If stdout is unusable, suppress it; when --report is supplied (as in CI), the
-    # file remains available to the workflow summary and pull-request action.
+    # Print the report before writing the report file, database, or snapshot.
+    # Flush it so piped stdout precedes later stderr outcome logs; stdout failures
+    # are best-effort because CI publishes the same body from --report.
     with contextlib.suppress(OSError, ValueError):
         print(body, end="", flush=True)
     if args.report:

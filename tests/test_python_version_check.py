@@ -579,8 +579,10 @@ class ComparisonTests(unittest.TestCase):
 
         The boundary tests use ``MAX_TOOLS`` and ``MAX_DIFF_LINES`` to build
         their inputs or expectations, so they check the comparisons but do not
-        independently verify the selected values. The eight-tool ceiling keeps
-        the sequential worst-case fetches under the version-check job timeout.
+        independently verify the selected values. With eight tools plus the
+        manifest, the nominal timeout/backoff budget is 14m24s if every 30-second
+        attempt times out; urllib's timeout applies per blocking operation,
+        while the workflow's 20-minute timeout is the hard job cap.
         """
         # Bound work and log output: at most eight tool pins are checked,
         # and at most 200 report-diff lines are printed.
