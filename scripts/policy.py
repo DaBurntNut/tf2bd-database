@@ -5,8 +5,9 @@ local entry not already tagged ``cheater`` gains that tag when it has
 ``suspicious`` or ``racist``; ``suspicious`` is removed, and no upstream proof
 is copied into the database.
 
-Demotion is opt-in and limited to IDs present in the previous snapshot but
-absent from the current usable-ID index. A matching ``cheater`` entry without
+Demotion is opt-in and applies only caller-supplied canonical removal IDs.
+The sync CLI supplies IDs in the previous snapshot but absent from the
+current usable-ID index. A matching ``cheater`` entry without
 ``racist`` is removed entirely. A ``cheater`` + ``racist`` entry loses
 ``cheater`` and retains only single-line proof values with the exact prefix
 checked by :func:`is_racist_proof`. That check verifies format, not authorship

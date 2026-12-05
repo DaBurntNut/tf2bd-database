@@ -429,8 +429,8 @@ class DocumentHandlingTests(unittest.TestCase):
     def test_an_entry_with_no_usable_steamid_quotes_something_searchable(self):
         """Use a searchable name or value when an entry has no usable SteamID.
 
-        The validator includes the last-known name and unreadable SteamID when
-        available. It falls back to the entry position when no name is present,
+        The validator includes the last-known name and unusable SteamID value
+        when available. It falls back to the entry position when no name is present,
         as in the non-object case below.
         """
         entry = {"steamid": "nonsense", "last_seen": {"player_name": "Bob"}}
@@ -442,7 +442,7 @@ class DocumentHandlingTests(unittest.TestCase):
         self.assertIn("entry 2 is not an object: 'not a dict'", result.errors)
 
     def test_an_unnamed_entry_falls_back_to_its_position(self):
-        """With no name and no readable SteamID, the position is all there is."""
+        """With no name and no usable SteamID, the position is all there is."""
         result = validate({"players": [player("[U:1:1]", ["cheater"]), {"steamid": "nonsense"}]})
         self.assertIn("entry 2 has an unusable steamid: 'nonsense'", result.errors)
 

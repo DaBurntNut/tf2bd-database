@@ -37,8 +37,8 @@ from sources import (
 )
 
 # The monthly Python-version checker is separate from the daily sync runtime
-# and is used by one test in this module. Keep the import optional so the
-# unrelated sync workflow contract tests can still load without the helper.
+# and is exercised by workflow contract tests here. Keep the import optional
+# so unrelated sync workflow checks can still load without the helper.
 try:
     import python_version_check as checker
 except ImportError:
@@ -1180,8 +1180,8 @@ class RepositoryDataTests(unittest.TestCase):
     def test_shipped_database_is_valid_and_canonically_formatted(self):
         database, original = load(self.ROOT / "playerlist.garou3299.json")
         self.assertEqual(validate(database).errors, [])
-        # Canonical formatting prevents the bot from rewriting the full data file
-        # after a manual formatting-only change.
+        # Keep the checked-in database canonical so a routine serialization does
+        # not create a formatting-only diff across the full file.
         self.assertEqual(dumps(database), original)
 
     # rules.garou3299.json is deliberately outside these repository-data checks.
@@ -1795,9 +1795,9 @@ class RepositoryDataTests(unittest.TestCase):
     def test_python_pr_fallback_keeps_the_evidence_in_the_run_summary(self):
         """Preserve a copy-ready review body when the automatic PR action fails.
 
-        The fallback only pushes a branch and compare link; there is no PR body
-        to carry the CI and sync-comparison results. Put the prepared evidence
-        in the job summary before the push so it survives even a push failure.
+        The fallback does not create or update a PR body. It tries to push a
+        branch and adds a compare link if that succeeds. Put the prepared evidence
+        in the job summary before the push so it survives a publishing failure.
         """
         check = (self.ROOT / ".github/workflows/python-version-check.yml").read_text(encoding="utf-8")
         steps = [step for step in check.split("\n      - ") if step.startswith("name: ")]

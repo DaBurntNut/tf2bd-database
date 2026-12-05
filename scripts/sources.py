@@ -277,10 +277,9 @@ class HackerpoliceIndex:
     by_steamid: dict[str, dict[str, Any]]
     total: int
     skipped: int
-    # Previews of the values that could not be read. They let a maintainer
-    # inspect why an upstream row was skipped and decide whether it looks like
-    # malformed data; the sync cannot infer whether the source intended a
-    # removal from an unusable value.
+    # Previews of skipped non-object rows or unusable SteamID values. They let
+    # a maintainer inspect why a row was skipped; without a usable ID, the sync
+    # cannot tell which account the source may have meant to remove.
     skipped_examples: tuple[str, ...] = ()
     # The first YYYY-MM-DD-shaped substring in file_info.title, or "" if
     # there is none. It need not match a fixed title format and is not checked

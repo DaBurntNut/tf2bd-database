@@ -57,8 +57,8 @@ CANONICAL_SUFFIX = "]"
 ATTRIBUTE_ORDER: tuple[str, ...] = ("cheater", "suspicious", "exploiter", "racist")
 KNOWN_ATTRIBUTES = frozenset(ATTRIBUTE_ORDER)
 
-# The validator warns when one SteamID has both confirmed and suspected
-# cheater tags. Either may coexist with other attributes, such as ``racist``.
+# The validator warns when an entry is marked both ``cheater`` and
+# ``suspicious``. Either tag may coexist with attributes such as ``racist``.
 CONTRADICTORY_ATTRIBUTES = frozenset({"cheater", "suspicious"})
 
 # SteamID digits are ASCII-only; Unicode digit checks accept extra characters.
@@ -866,9 +866,9 @@ def steamid_sort_key(steamid: Any) -> tuple[bool, int]:
 
 
 def _player_sort_key(player: Player) -> tuple[bool, int]:
-    """Order players by account id, with unreadable entries kept last.
+    """Order entries by account ID, with no usable SteamID kept last.
 
-    Invalid entries sort last; stable sorting preserves their input order.
+    Stable sorting preserves input order among entries with no usable ID.
     """
     return steamid_sort_key(player.get("steamid") if isinstance(player, dict) else None)
 

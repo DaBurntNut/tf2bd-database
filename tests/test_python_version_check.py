@@ -721,7 +721,7 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual(self.invoke(self.args(compare=[root / "a.md", root / "b.md"])), 1)
 
     def test_file_comparison_does_not_normalize_line_endings(self):
-        """Only the timestamp may differ; universal-newline reads hide CRLF changes."""
+        """Only the timestamp may differ; universal-newline reads would hide CRLF changes."""
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             current = root / "current.md"

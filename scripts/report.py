@@ -757,9 +757,9 @@ class RunInfo:
     source_skipped: int  # Rows without usable SteamIDs.
     dry_run: bool
     changes: tuple[Change, ...] = ()
-    # Bounded previews of the unreadable upstream values. They let a reader
-    # inspect what could not be normalized, but do not identify which prior
-    # SteamID a malformed row might have represented.
+    # Bounded previews of upstream rows skipped for an unusable SteamID or
+    # non-object shape. They help a reader inspect the input, but do not show
+    # which prior SteamID a skipped row might have represented.
     source_skipped_examples: tuple[str, ...] = ()
     # Snapshot provenance and reasons a requested demotion was skipped.
     previous_source_total: int | None = None  # Raw entries in the previous snapshot.

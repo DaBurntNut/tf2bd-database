@@ -320,7 +320,7 @@ def gather(workflow_text: str, config_text: str, fetch: Fetch) -> Decision:
     above = [series for series in releases if _series_key(series) > _series_key(current)]
     candidate = max(above, key=_series_key) if above else None
     target = choose_target(current, releases, support)
-    # Report every tool against the series actually under consideration.
+    # Compare support with the target, or the newest candidate if none qualifies.
     measured = target or candidate
     verdicts = tuple(
         ToolVerdict(name, version, measured is not None and measured in support[name])

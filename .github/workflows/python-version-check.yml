@@ -312,8 +312,8 @@ jobs:
       - name: Push the branch and link a manual pull request
         if: steps.check.outputs.upgrade == 'true' && !inputs.dry_run && steps.pr.outcome == 'failure'
         # Use -B so the branch can be reset if the PR action created it before
-        # failing. Fetch its remote ref explicitly and use that SHA as the lease;
-        # without a fetched ref, a bare --force-with-lease has no expected value.
+        # failing. Fetch the bot ref explicitly before deriving the lease; the
+        # tracking ref from the default-branch checkout may be missing or stale.
         env:
           CURRENT: ${{ steps.pinned.outputs.current }}
           TARGET: ${{ steps.check.outputs.target }}
