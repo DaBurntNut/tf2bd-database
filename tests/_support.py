@@ -20,8 +20,8 @@ from unittest import mock
 
 # Isolate tests from Actions output and the job summary; tests that exercise
 # those paths supply a temporary file of their own. Without the second pop,
-# every refusal-path test appends its CAUTION box to the real job summary on
-# CI, and the checks page fills up with warnings for runs that never happened.
+# refusal-path tests append CAUTION boxes to the real job summary on CI,
+# adding warnings for runs that did not occur.
 os.environ.pop("GITHUB_OUTPUT", None)
 os.environ.pop("GITHUB_STEP_SUMMARY", None)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))

@@ -430,12 +430,10 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("/tmp/", sources._redact_source("/tmp/see https://example.invalid/l.json"))
 
     def test_a_url_of_exactly_the_parse_limit_is_still_inspected(self):
-        """The limit is the longest URL still handled, not the first one refused.
+        """Inspect URLs at the limit and reject them one character beyond it.
 
-        Only the exact boundary separates the two readings, and both the
-        redactor and the download allowlist fail closed one character later,
-        so an off-by-one here quietly throws away a legitimate link and
-        quietly refuses a legitimate source.
+        The redactor must process the boundary value, and the download
+        allowlist must accept it. Both must fail closed for a longer value.
         """
         head = "https://ok.invalid/p?token=BOUNDARY_SECRET&x="
         at_limit = head + "y" * (sources._MAX_URL_PARSE_CHARS - len(head))
@@ -931,8 +929,8 @@ class SourceFetchTests(unittest.TestCase):
     def test_text_still_encoded_after_inspection_is_omitted_whole(self):
         """Fail closed over the whole value, never half-decoded.
 
-        Returning the readable prefix with the marker glued on would leak the
-        shape of the value and invite a reader to decode the rest by hand.
+        Returning a readable prefix next to the marker would still expose part of
+        a value whose remaining text cannot be inspected safely.
         """
         tail = "a b c"
         for _ in range(sources._MAX_NESTED_URL_DEPTH + 2):
@@ -1648,7 +1646,7 @@ class SourceFetchTests(unittest.TestCase):
             load_first_available_raw(["ftp://example.invalid/list.json"])
 
     def test_plain_http_source_is_refused(self):
-        """Plain HTTP is refused even when the operator asks for it by hand.
+        """Refuse plain HTTP even when an operator requests it explicitly.
 
         This file decides who gets promoted, so its transport is part of the
         trust model: a network attacker must not be able to inject entries by
@@ -2499,7 +2497,7 @@ class SnapshotReadTests(unittest.TestCase):
             self.assertRaises(SyncError) as caught,
         ):
             sources.load_snapshot(path)
-        # Whatever the wording, the credential must be gone and the message bounded.
+        # The diagnostic wording may vary; it must omit the credential and stay within the limit.
         self.assertNotIn(secret, str(caught.exception))
         self.assertTrue("omitted" in str(caught.exception))
         self.assertLessEqual(len(str(caught.exception)), 300)
@@ -2628,10 +2626,11 @@ class CredentialVocabularyTests(unittest.TestCase):
                 )
 
     def test_the_two_modules_never_disagree(self):
-        """Drift in either direction is the bug; this pins both.
+        """Keep both redactors' behavior aligned in either direction.
 
-        Over-matching is deliberate, so ordinary words containing a marker
-        (``monkey`` contains ``key``) are expected to be redacted by both.
+        Overmatching is intentional: both modules must redact a word that
+        contains a marker as a substring (for example, ``monkey`` contains
+        ``key``).
         """
         for name in self.CREDENTIAL_NAMES + self.HARMLESS_NAMES + ("monkey", "passage", "encode"):
             with self.subTest(name=name):

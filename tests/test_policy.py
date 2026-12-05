@@ -109,7 +109,7 @@ class MassDemotionGuardTests(unittest.TestCase):
 
     def test_the_database_guard_needs_something_to_guard(self):
         # With no demotable entries there is nothing to protect, so the
-        # database-relative rule stays quiet and only the snapshot rule applies.
+        # database-relative rule does not trigger; only the snapshot rule applies.
         self.assertFalse(sync_module._looks_like_mass_removal(40, 5574, 0, 0))
         self.assertTrue(sync_module._looks_like_mass_removal(2000, 5574, 0, 0))
 
@@ -170,7 +170,7 @@ class MassDemotionGuardTests(unittest.TestCase):
         """
         good = [player(f"[U:1:{n}]", ["cheater"]) for n in range(1, 7)]
         junk = ["not an entry", {"attributes": ["cheater"]}, {"steamid": "[U:1:8]", "attributes": "cheater"}]
-        # Junk in the middle: everything after it still has to be counted.
+        # Malformed entries in the middle must not stop the count.
         database = {"players": [*good[:3], *junk, *good[3:]]}
         previous = index_of(*[hackerpolice_entry(f"[U:1:{n}]") for n in range(1, 7)])
         removed = {f"[U:1:{n}]" for n in range(1, 7)}
@@ -814,11 +814,11 @@ class MalformedProofTests(unittest.TestCase):
 
 
 class PolicyPropertyTests(unittest.TestCase):
-    """Seeded property test over arbitrary databases and upstream states.
+    """Exercise sync over seeded combinations of database entries and upstream IDs.
 
-    The rules are re-derived here from the spec (not from the implementation),
-    and a second run must always be a no-op: that is what keeps the daily bot
-    from churning the file.
+    The assertions derive expected promotion, demotion, and proof changes from
+    each generated input. A second sync must return no changes and preserve
+    the serialized database bytes.
     """
 
     RACIST_LINE = '[auto] automatically marked: Racist | reason: "whatever"'
@@ -944,11 +944,11 @@ class EvidenceTests(unittest.TestCase):
                 self.assertNotIn("TRUNCATION_SECRET", repr(change.evidence))
 
     def test_a_link_sitting_exactly_at_the_cap_is_kept_whole(self):
-        """The clip must not nibble a link that is already short enough.
+        """A link exactly at the display limit must remain unchanged.
 
-        ``report`` treats anything longer than the cap as truncated and refuses
-        to make it clickable, so trimming a link that exactly fits would
-        silently downgrade a perfectly good proof URL to plain text.
+        The report treats values longer than the limit as truncated and refuses
+        to make a truncated URL clickable. Shortening a value that exactly fits
+        would unnecessarily turn a valid proof URL into plain text.
         """
         link = "https://example.invalid/" + "x" * (policy.MAX_EVIDENCE_LINK_CHARS - 24)
         self.assertEqual(len(link), policy.MAX_EVIDENCE_LINK_CHARS)

@@ -36,11 +36,9 @@ from sources import (
     load_snapshot,
 )
 
-# The monthly Python-version check is a separate tool: the daily sync never
-# imports it, and a maintainer may reasonably keep the sync without it. A plain
-# import made this whole module fail to load in that case, taking all of its
-# tests -- the ones that guard the sync itself -- down with a feature the sync
-# does not use. One test below needs it; everything else here does not.
+# The monthly Python-version checker is separate from the daily sync runtime
+# and is used by one test in this module. Keep the import optional so the
+# unrelated sync workflow contract tests can still load without the helper.
 try:
     import python_version_check as checker
 except ImportError:
@@ -158,19 +156,18 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn(hidden, options)
 
     def test_every_optional_flag_it_declares_is_actually_passed(self):
-        """A checkbox wired to nothing is worse than no checkbox at all.
+        """Verify that every optional sync flag reaches the command.
 
-        Each optional flag travels in two halves: an ``env:`` entry that turns
+        Each optional flag travels in two parts: an ``env:`` entry that turns
         the input into a flag or an empty string, and a ``$VAR`` on the sync
-        command line that spends it. The other workflow checks guard the first
-        half -- the input stays boolean, the expression stays conditional, the
-        flag names a real option -- but do not check the second.
+        command line. Other checks guard the input type, expression, and option
+        name, but do not verify that the shell passes the variable.
 
-        Without this test, deleting either ``$VAR`` line would leave the suite
-        green while the control stopped working. For ``allow_mass_demotion``
-        that removes the escape hatch a paused-demotion message tells a
-        maintainer to use. For ``dry_run``, a run with changes could write even
-        after someone ticks "report the changes without updating the database".
+        Deleting either ``$VAR`` line would leave the suite green while the
+        control stopped working. Omitting ``allow_mass_demotion`` would remove
+        the override named in the paused-demotion message. Omitting ``dry_run``
+        could allow a run to write files after a maintainer selected the
+        no-write option.
         """
         invocation = self.sync_invocation()
         declared = re.findall(
@@ -206,13 +203,11 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(read - set(written), set(), "the workflow reads an output nothing writes")
 
     def test_the_publish_steps_require_a_successful_sync(self):
-        """Renaming a publishing step must not quietly exempt it from the gate.
+        """Require every publishing action to remain gated on successful sync.
 
-        The scan finds steps by name, so a rename would match nothing and the
-        gate loop would assert nothing. Find the publishing steps a second
-        way -- by what they do rather than by their name: the
-        create-pull-request action, or a git push of a branch -- and require
-        the two sets to name the same steps before trusting the result.
+        Identify publishing steps both by configured name and by effect (pull
+        request creation or a Git push) so renaming a step cannot remove it
+        from the gate check.
         """
         steps = [step for step in self.workflow.split("\n      - ") if step.startswith("name: ")]
 
@@ -419,10 +414,10 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertGreaterEqual(total, 3)
 
     def test_the_same_action_is_pinned_to_the_same_commit_everywhere(self):
-        """Two bot-owned workflows on different SHAs is a half-finished update.
+        """Keep shared third-party actions pinned to the same commit in both workflows.
 
-        Whichever is older keeps running, and an audit of one owned workflow
-        says the bot is current while the other is not.
+        If the pins differ, one workflow may continue running an older revision
+        after the other has been updated.
         """
         pins: dict[str, set[str]] = {}
         for path in self.workflow_files():
@@ -507,19 +502,12 @@ class WorkflowContractTests(unittest.TestCase):
                     )
 
     def test_a_fallback_keyed_on_a_failure_needs_that_failure_to_be_survivable(self):
-        """The test above reads the pairing one way. This reads it the other.
+        """Require a failing step to continue when a later step handles its failure.
 
-        A step guarded by ``steps.X.outcome == 'failure'`` can only ever run
-        because X is marked ``continue-on-error``. Without it the job stops at
-        X, so the fallback is skipped, and a recovery path written precisely
-        for that failure never executes.
-
-        Without this assertion, deleting that line from the pull request step
-        would leave the suite green while the manual-branch fallback became
-        unreachable: an automatic pull request that fails on permissions would
-        no longer push the branch for a human to open by hand, and the comment
-        above it promising the failure is "handled by the fallback step below"
-        would be false.
+        A fallback guarded by ``steps.X.outcome == 'failure'`` cannot run if
+        the job stops at step X. The pull-request step must therefore use
+        ``continue-on-error`` so its failure can reach the branch-push fallback.
+        This assertion keeps the documented recovery path reachable.
         """
         for path in self.workflow_files():
             text = path.read_text(encoding="utf-8")
@@ -837,8 +825,8 @@ class WorkflowContractTests(unittest.TestCase):
         allowing patch releases within the selected series.
         """
         version = self.python_version()
-        # Two numbers only: a third would freeze the bot on one patch release
-        # and silently skip every later security fix.
+        # Use major.minor only so setup-python selects later patch releases,
+        # including security fixes, automatically.
         self.assertRegex(version, r"^3\.\d+$", "pin the series, never the patch")
         self.assertGreaterEqual(
             tuple(map(int, version.split("."))),
@@ -964,18 +952,15 @@ class WorkflowContractTests(unittest.TestCase):
         )
 
 
-# Two tests below ask git itself what it would do with the shipped files:
-# whether a leftover temp file stays unstaged, and whether the JSON data keeps
-# its exact bytes. Both are real checks in CI, which always checks the
-# repository out, so this is True there and they always run. Unpacked from a
-# source archive instead, or on a machine without git, they used to fail with a
-# bare exit 128 -- which reads like the repository is broken rather than like
-# the question cannot be asked. Skipping says that plainly and costs CI nothing.
+# These tests use Git to verify that temporary files remain unstaged and
+# shipped JSON retains its exact bytes. CI always runs in a Git checkout. When
+# tests run from a source archive or without Git, the Git commands previously
+# failed with exit 128, obscuring that these checks require a checkout. Skip
+# only when the Git executable or checkout metadata is unavailable.
 #
-# This only asks whether a git checkout is available; checking for the binary
-# and ``.git`` avoids starting a subprocess just to make the skip decision.
-# This skip covers source archives or machines without git, not older Python:
-# the project targets Python 3.14 and the source uses PEP 758 exception syntax.
+# Check for Git and ``.git`` before starting a subprocess. This skip does not
+# cover older Python versions; the project targets Python 3.14 and uses PEP 758
+# exception syntax.
 _GIT_CHECKOUT = bool(shutil.which("git")) and (Path(__file__).resolve().parents[1] / ".git").exists()
 _NEEDS_GIT = "needs a git checkout: this asks git what it would do with the shipped files"
 
@@ -1002,9 +987,8 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertGreater(len(marker_values), 100, "the fixture this guards has disappeared")
         self.assertEqual([value for value in marker_values if not is_racist_proof(value)], [])
 
-    #: British spellings this project writes the US way, mapped to the US form.
-    #: Checked against every file this bot owns (see OWN_SOURCES), so a stray
-    #: one in a docstring cannot drift back in unnoticed.
+    #: British spellings mapped to their US English forms.
+    #: Checked in each Python file and bot-owned workflow listed in OWN_SOURCES.
     BRITISH_SPELLINGS: ClassVar[dict[str, str]] = {
         "afterwards": "afterward",
         "backwards": "backward",
@@ -1109,25 +1093,23 @@ class RepositoryDataTests(unittest.TestCase):
         ("_MALFORMED_URL", "[malformed URL omitted]"),
         ("_URL_TOO_DEEPLY_ENCODED", "[URL omitted: too deeply encoded to inspect safely]"),
         ("NOT_A_REGULAR_FILE", "not a regular file"),
-        # Counted in its quoted form: the bare name is an identifier every
-        # substitution site reads, and only a re-typed literal is the bug.
+        # Count quotation marks so a duplicated value is detected without matching
+        # the identifier used at each substitution site.
         ("REDACTED", '"REDACTED"'),
     )
 
     def test_a_shared_literal_is_written_down_only_once(self):
-        """A hand-copied regex or sentence is the bug, and runtime cannot see it.
+        """Verify that shared patterns and published sentences have one source definition.
 
-        ``playerlist`` and ``sources`` redact the same hostile text from
-        opposite ends, so these have to stay in lockstep. The patterns cannot
-        be pinned by comparing the compiled objects: ``re.compile`` caches on
-        (pattern, flags), so a second module spelling out the identical literal
-        gets handed back the FIRST module's compiled object and every identity
-        check passes while two copies sit in the source. Planted copies proved
-        exactly that. Counting the literal in the text is what actually bites.
+        ``playerlist`` and ``sources`` redact the same input and must use
+        identical patterns. Comparing compiled objects is insufficient because
+        ``re.compile`` caches compiled patterns: duplicate source literals can
+        return the same object and pass an identity check. Counting
+        the literals in the source detects that duplication.
 
-        The sentences are here for a plainer reason: they are published to a
-        public Actions log and into the pull request body, and two copies can
-        be reworded apart until the bot describes one refusal two ways.
+        The refusal messages also appear in public Actions logs and pull-request
+        bodies. Keeping one definition prevents the descriptions from drifting
+        between modules.
         """
         sources_text = "\n".join(
             path.read_text(encoding="utf-8") for path in sorted((self.ROOT / "scripts").glob("*.py"))
@@ -1141,19 +1123,17 @@ class RepositoryDataTests(unittest.TestCase):
                 )
 
     def test_a_read_or_write_failure_is_phrased_in_exactly_one_place(self):
-        """The sentence, not the literal: a re-typed f-string is the bug here.
+        """Verify that each error sentence has one builder, not only one shared literal.
 
-        ``cannot read X: Y`` was spelled out at seven call sites across three
-        modules and ``cannot write X: Y`` at seven more in two modules, each
-        free to drift into "Cannot read" or "could not write" on its own.
-        They are published to a public Actions log and into the pull request
-        body, so the drift is visible to anyone reading a failed run.
+        ``cannot read X: Y`` and ``cannot write X: Y`` previously appeared at
+        multiple call sites, where their wording could drift. These messages
+        appear in public Actions logs and pull-request bodies, so keep one
+        builder for each.
 
-        The shared-literal table above cannot catch this: ``cannot read`` also
-        appears in prose and in one genuinely different sentence about pin
-        syntax, so a raw substring count would never equal one. This walks the
-        syntax tree instead and counts only real string literals, skipping
-        docstrings, which is what makes "exactly one builder each" checkable.
+        The shared-literal check cannot enforce this rule: ``cannot read`` also
+        appears in prose and in a different pin-syntax error. This test walks
+        the syntax tree and counts string literals outside docstrings, making
+        the number of message builders verifiable.
         """
         builders = {"cannot read ": 0, "cannot write ": 0}
         for path in sorted((self.ROOT / "scripts").glob("*.py")):
@@ -1257,9 +1237,8 @@ class RepositoryDataTests(unittest.TestCase):
     def test_git_does_not_apply_line_ending_conversion_to_json_data(self):
         """The snapshot must remain the exact upstream byte sequence.
 
-        `git check-attr` answers for any path, existing or not, so a name that
-        leaves the repository would keep passing here forever. Each name is
-        therefore required to be a file that is actually shipped.
+        `git check-attr` returns an answer for nonexistent paths as well. Require
+        each name to identify a file present in the checkout.
         """
         for name in (
             "playerlist.garou3299.json",
@@ -1618,7 +1597,7 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertLess(check.index(decision), check.index("name: Run the real sync on the CURRENT version"))
 
     def test_python_upgrade_pr_carries_failed_evidence_before_the_run_fails(self):
-        """Evidence can fail without suppressing the proposal; the run then goes red.
+        """Evidence can fail without suppressing the proposal; the workflow run must still fail.
 
         The pull request body reports the suite and output-comparison outcomes.
         Opening the PR before the final failure step preserves that evidence for
@@ -1670,11 +1649,11 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertIsNotNone(snapshot)
         index = snapshot[0] if snapshot is not None else None
         self.assertGreater(len(index.by_steamid), 1000)  # type: ignore[union-attr]
-        # The snapshot is a byte-exact copy of the upstream file, so it inherits
-        # whatever upstream published -- including the occasional malformed row
-        # (a negative account id, say). Those are skipped and reported, and one
-        # of them must not fail the build. Still catch a wholesale format change
-        # by requiring unusable rows to stay under 1% of the file.
+        # The snapshot is a byte-exact copy of the upstream file and may include
+        # malformed rows, such as a negative account ID. These rows are skipped
+        # and reported, but an isolated malformed row must not fail the build.
+        # Require skipped rows to remain below 1% of the total row count so a
+        # larger upstream format change is detected.
         self.assertLess(index.skipped * 100, index.total)  # type: ignore[union-attr]
 
 

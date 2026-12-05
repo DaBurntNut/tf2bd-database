@@ -876,7 +876,7 @@ class DisplayPathTests(unittest.TestCase):
 
     def test_an_unquoted_secret_ends_at_the_delimiter_and_keeps_the_rest(self):
         """The counterpart to the quoted cases: a bare value stops at the first
-        delimiter, and whatever follows it is ordinary text that must survive.
+        delimiter, and all following text must remain unchanged.
         """
         for value, expected in (
             ("api_key=a)b more", "api_key=REDACTED more"),
@@ -1158,7 +1158,7 @@ class ValidateTests(unittest.TestCase):
         self.assertGreaterEqual(seen, 18)
 
     def test_a_usable_steamid_is_still_reported_in_canonical_form(self):
-        """Escaping the junk must not make the normal message noisier."""
+        """Use canonical form in diagnostics for a usable legacy SteamID."""
         result = validate({"players": [{"steamid": "STEAM_0:0:1", "attributes": []}]})
         self.assertEqual(result.errors, ["[U:1:2] has no attributes"])
 
@@ -1401,13 +1401,12 @@ class DeclaredSchemaTests(unittest.TestCase):
                 self.assertEqual(self._only_warnings({"steamid": spelling, "attributes": ["cheater"]}), [])
 
     def test_a_non_player_account_type_stays_a_hard_error(self):
-        """Here the tool is deliberately stricter than the schema it declares.
+        """Reject account types that the broad schema pattern accepts.
 
         The schema's SteamID pattern accepts any letter, so ``[G:1:4]`` (a
-        group) and ``[A:1:4]`` (an anonymous account) satisfy it. Neither is a
-        player, so neither belongs in a playerlist, and the tool cannot reason
-        about an entry it cannot resolve to a person: that is an error that
-        stops the run, not a cosmetic warning.
+        group) and ``[A:1:4]`` (an anonymous account) satisfy it. These are not
+        individual player SteamIDs and cannot be resolved as player records.
+        Reject them as errors rather than warnings.
         """
         for spelling in ("[A:1:123]", "[G:1:123]", "[C:1:123]", "[P:1:123]"):
             with self.subTest(steamid=spelling):
@@ -1493,10 +1492,10 @@ class DeclaredSchemaTests(unittest.TestCase):
         self.assertIn("'file_info' has unexpected key: 'contact'", result.warnings)
 
     def test_unexpected_keys_beyond_the_third_are_counted_not_dropped(self):
-        """Listing three and staying quiet about the rest fails the file twice.
+        """Report how many unexpected keys remain beyond the displayed sample.
 
-        The maintainer deletes the three keys named, re-runs, and is told
-        about three more. Every other cap in here reports what it left out.
+        The validator displays at most three key names. Include the omitted
+        count so one warning reports the size of the full set.
         """
         base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
         extra = dict.fromkeys(("alpha", "beta", "delta", "gamma", "omega", "zeta"), 1)
@@ -1528,7 +1527,7 @@ class DeclaredSchemaTests(unittest.TestCase):
         )
 
     def test_every_unexpected_key_warning_counts_what_it_left_out(self):
-        """All four levels share one renderer, so none of them can drift."""
+        """Verify consistent overflow reporting at all four document levels."""
         extra = dict.fromkeys(("alpha", "beta", "delta", "gamma"), 1)
         player = {"steamid": "[U:1:1]", "attributes": ["cheater"], "last_seen": {"time": 1, **extra}, **extra}
         result = validate({"$schema": "x", "players": [player], "file_info": {"authors": ["a"], **extra}, **extra})

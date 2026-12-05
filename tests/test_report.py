@@ -1816,12 +1816,11 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
 
 
 class ClosingSentenceShapeTests(unittest.TestCase):
-    """Fixed clause order, and what each clause is allowed to say.
+    """Verify the fixed clause order and the information each clause reports.
 
-    Attributes first, then proof removal, then entry removal. A surviving
-    demotion is named in both of the first two clauses on purpose: its
-    attributes changed and one or more proof values were removed. The proof
-    clause is the only place that second change is stated.
+    Attributes come first, followed by proof removals and entry removals. A
+    surviving demotion appears in both the attribute and proof clauses because
+    both changes can occur; the proof clause identifies the removed values.
     """
 
     def test_the_three_clauses_come_in_a_fixed_order(self):
@@ -2516,18 +2515,18 @@ class CapBoundaryTests(unittest.TestCase):
                 self.assertEqual(report_module._youtube_short_url(link), "https://youtu.be/DXQ5gEDIhzE")
 
     def test_only_the_first_timestamp_survives(self):
-        """Two positions cannot both be the moment a proof means.
+        """Preserve only the first valid timestamp when a URL contains several.
 
-        Passing every match through produced links like ``?t=42s&t=1m30s``,
-        leaving multiple positions in the short URL despite this function's
-        contract to preserve only one timestamp.
+        Passing every match through can produce links such as
+        ``?t=42s&t=1m30s``, leaving multiple positions in the short URL despite
+        the normalizer's contract to retain only one timestamp.
         """
         for link, expected in (
             ("https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=42s&t=1m30s", "https://youtu.be/DXQ5gEDIhzE?t=42s"),
             ("https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=42s&start=90", "https://youtu.be/DXQ5gEDIhzE?t=42s"),
             ("https://www.youtube.com/watch?v=DXQ5gEDIhzE&start=90&t=42s", "https://youtu.be/DXQ5gEDIhzE?t=90"),
             ("https://youtu.be/DXQ5gEDIhzE?t=5s&t=6s&t=7s", "https://youtu.be/DXQ5gEDIhzE?t=5s"),
-            # A junk value is skipped, not counted as the one timestamp.
+            # An invalid value is skipped and does not count as the first valid timestamp.
             ("https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=abc&t=42s", "https://youtu.be/DXQ5gEDIhzE?t=42s"),
         ):
             with self.subTest(link=link):
@@ -2565,8 +2564,8 @@ class CapBoundaryTests(unittest.TestCase):
                 self.assertEqual(report_module._youtube_short_url(link), "https://youtu.be/DXQ5gEDIhzE")
 
     def test_only_a_real_timestamp_survives_the_rewrite(self):
-        # Junk in t=/start= must not be pasted into the rewritten link, and no
-        # other query key may ride along with a real timestamp.
+        # Invalid t=/start= values must not be copied into the rewritten link, and
+        # unrelated query keys must not be retained with a valid timestamp.
         for link in (
             "https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=abc",
             "https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=",
@@ -2855,7 +2854,7 @@ class UnreadableRowTests(unittest.TestCase):
         self.assertIn("- Unusable ID in Vorobey hackerpolice: `[U:1:-836357311]`", body)
 
     def test_several_values_read_as_a_sentence(self):
-        """A reader scans this line; "a, b & c" is how a person writes one."""
+        """Format multiple examples as a comma-separated list with an ampersand before the final item."""
         body = render_report(
             self.info(
                 source_skipped=3,
@@ -2939,7 +2938,7 @@ class DatabaseWarningTests(unittest.TestCase):
         self.assertIn("**1 problem found in the Garou3299 database.**", body)
 
     def test_the_named_database_cannot_inject_markup(self):
-        """The name comes from a file name, which is data like any other."""
+        """The database label is derived from an untrusted file name."""
         info = RunInfo(
             database_path=Path("playerlist.<b>x.json"),
             source="https://example.invalid/list.json",
@@ -2978,16 +2977,16 @@ class DatabaseWarningTests(unittest.TestCase):
         self.assertIn("...and 5 more", body)
 
     def test_warnings_validate_dropped_are_still_counted(self):
-        """validate() stops collecting at its own cap; the total must not lie."""
+        """Include problems omitted by validate() when reporting the total."""
         body = render_report(self.info(database_warnings=("only one kept",), database_warnings_omitted=99))
         self.assertIn("100 problems found in", body)
         self.assertIn("...and 99 more", body)
 
     def test_one_problem_reads_as_one_problem(self):
-        """Both halves of the sentence agree with the count, not just the noun.
+        """Use singular wording for the count and follow-up text.
 
-        The count had a plural() and the sentence after it did not, so a
-        single problem announced itself as "1 problem ... these need a human".
+        The follow-up pronoun and requested action must agree with the
+        one-problem count.
         """
         body = render_report(self.info(database_warnings=("just the one",)))
         self.assertIn("**1 problem found in", body)

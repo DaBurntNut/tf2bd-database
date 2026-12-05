@@ -328,10 +328,11 @@ if the newest available series is blocked, an earlier newer series can still be
 selected. There is no fixed "newest minus one" rule or requirement to upgrade
 one series at a time. Once every pinned tool declares support for a newer
 target, the workflow tries to open a pull request (unless manually dispatched
-in dry-run mode) with the full-suite and real-sync comparison results. Manual
-dispatches are accepted only from the default branch. If the automatic
-pull-request step fails, the fallback tries to push the upgrade
-branch and provides a compare link if that push succeeds. The PR step is not
+in dry-run mode) with the full-suite and real-sync comparison results. The
+write-capable check job runs only when the workflow ref is the default branch;
+a manual dispatch targeting another ref is skipped. If the automatic
+pull-request step fails, the fallback tries to push the upgrade branch and
+provides a compare link if that push succeeds. The PR step is not
 gated on the evidence checks: a pull request can still be opened when the full
 suite, proposed-version sync, or comparison fails; its body flags the failure,
 and the workflow run ends red. Review and resolve that evidence before treating

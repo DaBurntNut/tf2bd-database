@@ -606,8 +606,8 @@ class ValidationLoggingTests(unittest.TestCase):
     def test_the_context_a_validation_error_is_logged_under_is_redacted_too(self):
         """The context is a file path, and a path can carry a credential.
 
-        Every other test here passes a clean context, so nothing noticed when
-        a planted change logged it raw.
+        The preceding logging test uses a fixed context, so it would not detect
+        accidental logging of an input-derived context without redaction.
         """
         secret = "LOG_CONTEXT_SECRET"
         result = playerlist_module.ValidationResult(errors=["entry 1 is unusable"])
@@ -1206,8 +1206,8 @@ class FailureSummaryTests(unittest.TestCase):
             unwritable.mkdir()
             with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(unwritable)}):
                 sync_module._write_failure_summary("the original problem", ("detail",))
-            # Returning quietly is the whole contract, so say so: the directory
-            # is untouched and no stray file was written beside it.
+            # The failure-summary writer must leave the directory unchanged and
+            # must not create a file beside it.
             self.assertTrue(unwritable.is_dir())
             self.assertEqual(list(unwritable.iterdir()), [])
             self.assertEqual(list(Path(tmp).iterdir()), [unwritable])
@@ -1548,10 +1548,10 @@ class CliTests(TempDirTestCase):
         # Use a temporary snapshot path so tests never touch the repository file.
         argv = ["--database", str(self.database), "--snapshot", str(self.root / "snapshot.json"), *extra]
         stdout, stderr = io.StringIO(), io.StringIO()
-        # A runner sets GITHUB_STEP_SUMMARY and GITHUB_OUTPUT on every step.
-        # Inheriting them would make these tests take a different path on CI
-        # than on a laptop -- and write into the real job summary -- so the
-        # whole GITHUB_ namespace is dropped and each test opts in via ``env``.
+        # A runner exports GITHUB_STEP_SUMMARY and GITHUB_OUTPUT to every step.
+        # Inheriting them would make these tests take a different path in CI
+        # and write to the real job summary. Remove all GITHUB_ variables;
+        # tests provide any required values through ``env``.
         environment = {key: value for key, value in os.environ.items() if not key.startswith("GITHUB_")}
         environment.update(env or {})
         with (
@@ -1587,8 +1587,8 @@ class CliTests(TempDirTestCase):
         branches never strip the environment; they rely on ``_support``
         removing the runner's GITHUB_STEP_SUMMARY and GITHUB_OUTPUT at import.
         Without that pop, CI -- which sets both on every step -- appends a
-        CAUTION box to the real job summary per failure-path test, and the
-        checks page fills up with warnings for runs that never happened.
+        CAUTION box to the real job summary for every failure-path test, including
+        tests that do not represent workflow runs.
         """
         self.assertNotIn("GITHUB_STEP_SUMMARY", os.environ)
         self.assertNotIn("GITHUB_OUTPUT", os.environ)
@@ -1617,7 +1617,7 @@ class CliTests(TempDirTestCase):
                 "$schema": "x",
                 "file_info": {},
                 "players": [
-                    player("[U:1:900]", ["cheater"]),  # Appended by hand, out of order.
+                    player("[U:1:900]", ["cheater"]),  # Appended manually and out of order.
                     player("[U:1:100]", ["cheater"]),
                 ],
             }
@@ -2164,7 +2164,7 @@ class CliTests(TempDirTestCase):
                     "$schema": "x",
                     "file_info": {},
                     "players": [
-                        player("[U:1:900]", ["cheater"]),  # This entry was appended by hand and is out of order.
+                        player("[U:1:900]", ["cheater"]),  # This entry was appended manually and is out of order.
                         player("[U:1:100]", ["cheater"]),
                     ],
                 }
@@ -2343,7 +2343,7 @@ class CliTests(TempDirTestCase):
         self.assertIn("no usable SteamIDs", str(caught.exception))
 
     def test_a_canceled_write_leaves_no_temp_file(self):
-        """Ctrl-C mid-write must not leave junk in the repository."""
+        """Interrupting a write must preserve the target and remove its temporary file."""
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "playerlist.json"
             target.write_text("original\n", encoding="utf-8")
@@ -2473,14 +2473,13 @@ class CliTests(TempDirTestCase):
         self.assertEqual(snapshot.read_bytes(), before)
 
     def test_a_url_listed_first_does_not_excuse_a_later_source_from_the_check(self):
-        """Every source is checked, not just sources up to the first URL.
+        """Check every fallback source, including local paths after a URL.
 
-        ``--source`` repeats to declare fallbacks, and the loop skips URLs
-        because only a local path can alias a local file. Skipping the ONE url
-        and skipping the REST OF THE LIST differ by a single word, and the
-        difference is silent: the fallback would quietly become the baseline
-        it is supposed to be compared against. Ordering the arguments this way
-        is what makes the loop prove it keeps going.
+        Repeated ``--source`` options declare fallbacks. URLs cannot alias
+        local files, but the guard must still inspect later sources. If it
+        stopped after the first URL, a later local source that aliases the
+        snapshot could be used after earlier sources fail, comparing the
+        snapshot with itself.
         """
         snapshot = self.write_snapshot_fixture(hackerpolice_entry("[U:1:300]"))
         before = snapshot.read_bytes()
@@ -2512,16 +2511,15 @@ class CliTests(TempDirTestCase):
         self.assertNotIn("the Vorobey hackerpolice list has no", stderr)
 
     def test_a_snapshot_in_a_missing_directory_is_refused_by_name(self):
-        """A writer must not invent a directory.
+        """A missing snapshot directory must be reported, not created.
 
-        It used to ``mkdir -p`` for any output, so a typo'd ``--snapshot``
-        silently produced a FRESH baseline in a brand-new tree. That baseline
-        has no earlier IDs to prove removals from, so existing local entries
-        for IDs already absent upstream would stay; future removals from the
-        new baseline could still be detected. This loses pending removals
-        the old snapshot would have identified; the --source==--snapshot guard
-        prevents the separate case where comparing a source to itself produces
-        no removals.
+        The writer previously created any missing output directory. A
+        misspelled ``--snapshot`` path could therefore produce a new baseline
+        that no longer contained IDs pending removal from the old snapshot.
+        Those entries would remain locally, although later removals from the
+        new baseline could still be detected. The ``--source``/``--snapshot``
+        alias check prevents the separate case where comparing a source with
+        itself produces no removals.
         """
         missing = self.root / "typo" / "snapshot.json"
         code, _, stderr = self.run_cli("--snapshot", str(missing))
@@ -2620,11 +2618,12 @@ class CliTests(TempDirTestCase):
 
 
 class UnpublishableJsonTests(TempDirTestCase):
-    """Files this tool must refuse rather than rewrite into something broken.
+    """Reject JSON that cannot be safely rewritten by the sync tool.
 
-    Python's json accepts NaN/Infinity (not JSON) and silently keeps the last
-    of two duplicate keys; writing either back would publish a database that
-    strict parsers reject, or quietly discard half of a hand-edited entry.
+    Python's JSON parser accepts NaN/Infinity, which are not valid JSON, and
+    silently retains the last value for a duplicate key. Rewriting such input
+    would fail during serialization or discard earlier field values. Refuse it
+    before any file is written.
     """
 
     UPSTREAM = '{"players":[{"steamid":"[U:1:100]","attributes":["cheater"]}]}'
@@ -2714,7 +2713,7 @@ class UnpublishableJsonTests(TempDirTestCase):
 
 
 class LifecycleTests(TempDirTestCase):
-    """Run -> merge -> upstream moves -> run -> idle, plus closed-PR re-proposal."""
+    """Exercise promotion, later demotions, closed-PR re-proposal, and convergence."""
 
     def setUp(self):
         super().setUp()

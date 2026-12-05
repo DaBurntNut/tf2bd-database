@@ -906,7 +906,7 @@ def _reject_constant(name: str) -> Any:
 def _reject_out_of_range_float(text: str) -> float:
     """Refuse a number that overflows a double into infinity.
 
-    ``1e999`` is valid JSON *syntax* and ``json`` quietly turns it into ``inf``
+    ``1e999`` is valid JSON *syntax*, but ``json`` converts it to ``inf``
     -- which this tool's ``dumps(..., allow_nan=False)`` refuses to write. Such
     a file could not be round-tripped through this tool, and the failure used
     to surface as an uncaught ``ValueError`` deep inside the writer, i.e. as a
@@ -931,9 +931,9 @@ def _parse_json_int(text: str) -> int:
 def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     """Refuse an object that defines the same key twice.
 
-    ``json`` silently keeps the last one: a file with two ``attributes`` keys
-    would half-disappear on the next write, and two ``players`` keys would
-    turn a full database into whatever the second one says.
+    ``json`` retains only the last value: duplicate ``attributes`` keys can
+    discard earlier tags, while duplicate ``players`` keys can replace the
+    full player list with the later array.
     """
     seen: dict[str, Any] = {}
     for key, value in pairs:

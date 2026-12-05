@@ -86,7 +86,7 @@ class DecisionTests(unittest.TestCase):
         self.assertTrue(decision.upgrade)
 
     def test_it_skips_a_version_rather_than_stepping_through_every_one(self):
-        """3.12 -> 3.14 directly. Nothing is owed to 3.13 for having existed."""
+        """The selector may skip an intermediate series when every tool supports a newer one."""
         decision = self.gather(["3.12.16", "3.13.9", "3.14.10"], ["3.12", "3.14"], ["3.12", "3.14"])
         self.assertEqual(decision.target, "3.14")
 
@@ -100,11 +100,11 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(decision.target, "3.13")
 
     def test_each_verdict_says_what_that_tool_claimed_about_the_measured_series(self):
-        """The decision is only half the answer; the table is the other half.
+        """Verify per-tool verdicts separately from the selected target.
 
-        Every test above reads ``target``, so the per-tool verdicts behind the
-        table were free to be wrong -- inverted, or copied from one tool to all
-        of them -- while the proposal itself stayed correct. Pin both.
+        The tests above check ``target``, but do not verify the individual tool
+        results used to render the report. The table could show inverted or
+        duplicated verdicts while the selected target remained correct.
         """
         decision = self.gather(["3.12.16", "3.14.10"], ["3.12", "3.14"], ["3.12"])
         self.assertIsNone(decision.target)
@@ -115,11 +115,11 @@ class DecisionTests(unittest.TestCase):
         )
 
     def test_with_nothing_proposed_the_tools_are_measured_against_the_blocked_series(self):
-        """Holding still has to say which version was tried, and against what.
+        """Identify the series whose support is being evaluated when no upgrade qualifies.
 
-        When there is no target the verdicts fall back to the candidate. If
-        that fallback broke, the table would quietly describe no version at
-        all while still printing a row per tool.
+        In that case, verdicts are measured against the newest candidate. If
+        the fallback were missing, the report could list tools without
+        identifying the series.
         """
         decision = self.gather(["3.12.16", "3.14.10"], ["3.12"], ["3.12"])
         self.assertIsNone(decision.target)
@@ -140,13 +140,13 @@ class DecisionTests(unittest.TestCase):
         self.assertIsNone(decision.candidate)
 
     def test_it_never_proposes_a_downgrade(self):
-        """A yanked release or a shrunken manifest must not walk the bot back."""
+        """A manifest with no series newer than the pin must not cause a downgrade."""
         workflow = WORKFLOW.replace("3.12", "3.14")
         decision = self.gather(["3.12.16", "3.13.9"], ["3.12", "3.13"], ["3.12", "3.13"], workflow=workflow)
         self.assertIsNone(decision.target)
 
     def test_a_tool_that_publishes_no_classifiers_blocks_the_upgrade(self):
-        """Silence is not consent. No claim of support reads as "not yet"."""
+        """A missing support classifier does not establish compatibility."""
         fetch = fetcher(manifest("3.12.16", "3.14.10"), ruff=pypi("3.12", "3.14"), mypy=b'{"info": {}}')
         self.assertIsNone(checker.gather(WORKFLOW, PINS, fetch).target)
 
@@ -175,7 +175,7 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(decision.releases["3.14"], "3.14.10")
 
     def test_series_are_compared_as_numbers_not_strings(self):
-        """String order puts 3.9 above 3.10; that would freeze the bot forever."""
+        """Compare series numerically so 3.10 ranks above 3.9."""
         decision = self.gather(["3.9.22", "3.10.18"], ["3.9", "3.10"], ["3.9", "3.10"])
         self.assertEqual(decision.newest, "3.10")
 
@@ -193,7 +193,7 @@ class DecisionTests(unittest.TestCase):
 
 
 class BadInputTests(unittest.TestCase):
-    """Every remote document is hostile until parsed. Fail loudly, never silently."""
+    """Reject malformed local pins and remote metadata explicitly."""
 
     def test_a_manifest_that_is_not_a_list_is_an_error(self):
         with self.assertRaises(SyncError):
@@ -367,11 +367,11 @@ class BadInputTests(unittest.TestCase):
             checker.pinned_tools("[dependency-groups]\nci = [\n]\n")
 
     def test_a_requirement_it_cannot_read_stops_the_check(self):
-        """Regression. These were silently skipped, which is the unsafe answer.
+        """Malformed or unsupported requirement syntax must stop the check.
 
-        A tool missing from the table is a tool whose opinion was never asked,
-        and the upgrade would then be proposed on the word of the pins that
-        happened to be legible. Stopping is the only safe response.
+        Silently omitting an entry would leave that tool's support unchecked,
+        yet could allow an upgrade proposal based on the remaining pins. Report
+        the invalid entry and stop instead.
         """
         for label, entry in {
             "an extra": '"coverage[toml]==7.17.5"',
@@ -419,7 +419,7 @@ class BadInputTests(unittest.TestCase):
             checker.pinned_tools(f'[dependency-groups]\nci = ["{pin}"]\n')
 
     def test_one_tool_pinned_twice_is_refused(self):
-        """Last-one-wins would silently drop the first pin's verdict."""
+        """A duplicate tool pin must not let the later entry hide the earlier one."""
         with self.assertRaises(SyncError):
             checker.pinned_tools('[dependency-groups]\nci = [\n    "ruff==0.17.6",\n    "ruff==0.18.0",\n]\n')
 
@@ -438,11 +438,10 @@ class BadInputTests(unittest.TestCase):
             checker.pinned_tools(f"[dependency-groups]\nci = [\n{pins}]\n")
 
     def test_exactly_the_maximum_number_of_pins_is_still_allowed(self):
-        """One over is refused; the limit itself has to be accepted.
+        """Reject values above the limit while accepting the exact limit.
 
-        Testing only the rejecting side leaves the comparison free to be
-        off by one, which could make the monthly check reject a pin list at
-        the documented limit.
+        Testing only the rejecting boundary could miss an off-by-one error
+        that rejects a valid pin list at the documented maximum.
         """
         pins = "".join(f'    "tool{index}==1.0",\n' for index in range(checker.MAX_TOOLS))
         tools = checker.pinned_tools(f"[dependency-groups]\nci = [\n{pins}]\n")
@@ -454,8 +453,7 @@ class BadInputTests(unittest.TestCase):
         self.assertIn("cannot read", str(caught.exception))
 
     def test_a_github_error_object_is_reported_with_its_message(self):
-        """A 404 body is an object too; saying "envelope" would send the reader
-        looking for a decoding problem that is not there."""
+        """Distinguish an API error object from an invalid file envelope."""
         with self.assertRaises(SyncError) as caught:
             checker.fetch_manifest(lambda _url: b'{"message": "Not Found"}')
         self.assertIn("Not Found", str(caught.exception))
@@ -485,7 +483,7 @@ class BadInputTests(unittest.TestCase):
 
 
 class WorkflowEditTests(unittest.TestCase):
-    """The check edits a file that controls the bot's runtime. It edits one line."""
+    """The checker must change only the workflow's Python-version declaration."""
 
     def test_it_reads_the_pinned_version(self):
         self.assertEqual(checker.current_series(WORKFLOW), "3.12")
@@ -523,11 +521,11 @@ class WorkflowEditTests(unittest.TestCase):
                 checker.rewrite_version(WORKFLOW, target)
 
     def test_a_decision_cannot_be_edited_after_it_is_made(self):
-        """These records are passed to the renderer and to the comparison.
+        """Prevent decision and verdict fields from being reassigned after construction.
 
-        Both are frozen so a later step cannot quietly restate the verdict it
-        was handed. Nothing tried to, which is exactly why the guarantee was
-        free to disappear in a refactor without a single test noticing.
+        Rendering and comparison reuse these records. Frozen dataclasses
+        prevent later code from replacing the selected target or a tool's
+        support result. This test protects that contract during refactoring.
         """
         verdict = checker.ToolVerdict("ruff", "0.17.6", True)
         decision = checker.Decision("3.12", "3.14", "3.14", "3.14", (verdict,), {"3.14": "3.14.10"})
@@ -615,12 +613,12 @@ class ComparisonTests(unittest.TestCase):
                 self.assertNotEqual(checker.compare_reports(self.REPORT, other), [])
 
     def test_the_invisible_difference_points_at_the_character_that_differs(self):
-        """ "They differ, somewhere" is not enough to act on.
+        """The diagnostic must report an actionable character offset.
 
-        This message is all a reader gets when the diff itself is empty, so
-        the offset has to be the real one. Nothing checked the number, which
-        left it free to report the first matching character instead of the
-        first differing one, or to be measured from the wrong end.
+        When the line diff is empty, the offset is the only location
+        information available. Assert that it identifies the first differing
+        character in the masked reports and that the reported lengths use
+        those same masked strings.
         """
         old = self.REPORT
         new = self.REPORT.replace("- Entries: 6,418\n", "- Entries: 6,418\u2028")
@@ -692,7 +690,7 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual(checker.main([]), 130)
 
     def test_a_failed_check_is_never_silent(self):
-        """Rule: if the checker cannot run, the run goes red."""
+        """If the checker cannot run, the workflow must fail."""
         with (
             mock.patch.object(checker, "run", side_effect=SyncError("PyPI unreachable")),
             self.assertLogs(checker.LOGGER, level="ERROR") as logs,
@@ -841,10 +839,10 @@ class CommandLineTests(unittest.TestCase):
         self.assertIn("current=3.12\n", written)
 
     def test_no_outputs_are_written_outside_actions(self):
-        """Off Actions there is no $GITHUB_OUTPUT, and nothing may be opened.
+        """Without ``GITHUB_OUTPUT``, the checker must not open a fallback file.
 
-        Asserting only that the call does not raise would also pass if it wrote
-        to some fallback path, so fail if it opens anything at all.
+        A no-exception assertion could still pass if the checker wrote to an
+        unintended path, so this test verifies that it opens no file.
         """
         opened = []
         with (
@@ -856,10 +854,10 @@ class CommandLineTests(unittest.TestCase):
 
 
 class FailureToWriteTests(_support.TempDirTestCase):
-    """Writing is where an unattended job meets a full disk or a read-only mount.
+    """Write failures must return the documented exit status instead of a traceback.
 
-    None of these may raise a bare traceback: the workflow reads exit codes, and
-    2 is the one that means "the check could not run".
+    These cases simulate failures such as a full disk or a read-only mount.
+    Exit code 2 means that the check could not run.
     """
 
     def setUp(self):
@@ -888,9 +886,8 @@ class FailureToWriteTests(_support.TempDirTestCase):
         self.assertIn("absent.toml", str(caught.exception))
 
     def test_an_undecodable_input_names_the_file_instead_of_a_traceback(self):
-        # A file that is not UTF-8 is an input failure, not a bug: it gets the
-        # same one-line message as any other unreadable input, never a
-        # UnicodeDecodeError traceback.
+        # Treat non-UTF-8 input as a file error and return a bounded one-line
+        # message instead of an unhandled UnicodeDecodeError traceback.
         self.workflow.write_bytes(b"\xff\xfe\xfa not utf-8")
         with self.assertRaises(SyncError) as caught:
             checker.run(self.args(), self.fetch)
@@ -1015,13 +1012,11 @@ class FailureToWriteTests(_support.TempDirTestCase):
             self.assertEqual(checker.main([]), 2)
 
     def test_an_output_value_cannot_declare_a_second_output(self):
-        """$GITHUB_OUTPUT is line-based, so a newline in a value is a new output.
+        """Prevent a newline in an output value from creating extra workflow outputs.
 
-        The version regexes keep a newline out of 'target' today, which is
-        why this file wrote values unflattened. That is a property of the
-        inputs, not of the writer: the first output added here that is not a
-        version number would hand later workflow steps whatever it contained.
-        The sync's writer already flattens, so this one defers to it.
+        Version strings currently exclude newlines, but output safety belongs
+        in the writer rather than in assumptions about every future value. The
+        sync writer already flattens values, so this checker delegates to it.
         """
         out = self.root / "github-output"
         decision = checker.Decision("3.12", "3.14", "3.14", "3.14\nupgrade=true\nforged=yes", (), {})
@@ -1090,11 +1085,11 @@ class ReportTests(unittest.TestCase):
         self.assertIn("Will check again next month", body)
 
     def test_the_blocked_count_counts_the_tools_that_are_missing_not_the_ones_present(self):
-        """One unsupported of two is the same number either way round.
+        """Count tools without support, not tools with support.
 
-        The existing hold case cannot tell "count the unsupported" from "count
-        the supported": both answer 1. Three tools, two of them blocking, make
-        the two readings disagree, which is the only way this number is pinned.
+        The counts are equal in a two-tool fixture, so it cannot distinguish
+        the two calculations. Three tools, two of them blocking, make the
+        expected count unambiguous.
         """
         verdicts = (
             checker.ToolVerdict("ruff", "0.17.6", False),
@@ -1199,7 +1194,7 @@ class RealRepositoryTests(unittest.TestCase):
         )
 
     def test_the_masked_line_matches_what_the_report_actually_writes(self):
-        """If report.py restyles its timestamp, this fails here, not in CI at 06:00."""
+        """Keep the timestamp mask synchronized with the format emitted by report.py."""
         source = Path(report.__file__).read_text(encoding="utf-8")
         self.assertIn("f\"- Run at: {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}\"", source)
 
