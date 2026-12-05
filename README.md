@@ -187,12 +187,13 @@ than from the raw totals, so the line can never contradict itself.
   be a small share of the snapshot. The 5-entry floor keeps the guard from
   vetoing fewer than five local demotions under the database-relative test.
   `--allow-mass-demotion` overrides this guard.
-- **Unusable rows are skipped and reported** — rows whose SteamID cannot be read
-  are skipped, counted and previewed in the report (up to five, listed under
-  `- Unusable ID(s) in Vorobey hackerpolice: ...`). The preview does not identify
-  which prior ID an unreadable row might represent. Skipped rows are not a
-  separate demotion veto, though the usual safeguards still apply to the
-  resulting candidate set. A list with no usable SteamIDs at all is refused
+- **Unusable rows are skipped and reported** — rows with no valid SteamID, as
+  well as rows that are not objects, are counted and previewed in the report
+  (up to five, listed under `- Unusable ID(s) in Vorobey hackerpolice: ...`).
+  The preview cannot show which previous SteamID, if any, a skipped row referred
+  to. Skipped rows do not independently veto demotion; the usual safeguards
+  still apply to the resulting candidate set. A list with no usable SteamIDs
+  at all is refused
   before the requested report, database, or snapshot is written.
 - **Strict JSON** — non-standard `NaN`/`Infinity`, floats that overflow to
   infinity, integer tokens over 4,300 digits and duplicate keys are rejected;
