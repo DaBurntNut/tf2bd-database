@@ -92,18 +92,14 @@ def _code_span_ranges(text):
 
 class ReportTests(unittest.TestCase):
     def assertShrankWithoutLosingItsTail(self, report):
-        """The report fits the budget by shrinking tables, not by being cut off.
+        """Assert that pathological reports fit without the final truncation cut.
 
-        Five tests feed render_report() something pathological -- two hundred
-        900-character names; 150 changes carrying ten long links each; an
-        absurd path; a 5,000-character name; two thousand links in one row --
-        and every one of them then checked these same three things. Naming
-        the invariant says what is being tested; repeating it only said how.
-
-        The middle assertion reads the sentence from report.py rather than
-        repeating it. Spelled out by hand it was the weakest kind of check:
-        reword the production sentence and an assertNotIn for the old wording
-        passes whether or not the report was cut.
+        The five callers cover large name lists, long evidence links, oversized
+        paths and names, and many links in one row. This helper checks the byte
+        budget, absence of the production truncation note, and presence of the
+        closing sentence's final clause, ``; nothing else is modified.``
+        Reading the production note constant keeps the check aligned with the
+        marker used by the renderer.
         """
         self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
         self.assertNotIn(report_module._TRUNCATION_NOTE.strip(), report)
@@ -123,12 +119,13 @@ class ReportTests(unittest.TestCase):
     def test_the_header_keeps_a_hostile_path_readable_and_on_one_line(self):
         """``--database`` and ``--snapshot`` arrive from the command line.
 
-        Credentials in them are already handled: the code span redacts what it
-        wraps. What only ``display_path`` does here is BOUND and FLATTEN. Drop
-        it and a 5,000-character path is replaced wholesale by "[text omitted:
+        ``display_path`` redacts URL userinfo and common bare credentials,
+        bounds the value, and flattens it to one line; ``_code`` renders it in
+        a code span. Without ``display_path``, a 5,000-character path is
+        replaced wholesale by "[text omitted:
         too long to inspect safely]" -- the line loses the one fact it exists
         to carry -- while a newline inside the path becomes a blank instead of
-        a visible ``\n``. Planted changes proved nothing else noticed.
+        a visible ``\n``. The assertions below pin both behaviors.
         """
         huge = self.info(
             database_path=Path("l" * 5000 + ".json"),
@@ -202,22 +199,21 @@ class ReportTests(unittest.TestCase):
                 self.assertIn("[U:1:100]", body)
 
     def test_running_text_does_not_get_the_table_escapes(self):
-        """Outside a table there is no cell splitter, so the escape is just a backslash.
+        """Outside tables, code spans retain backslashes without cell escaping.
 
-        The docstring warns that escaping here would print a Windows path as
-        ``C:\\\\x``; nothing checked it, so the default could have flipped and
-        put a stray backslash into every path the header shows.
+        The table-only escape would render a Windows path as ``C:\\\\x``.
+        These assertions distinguish the inline-code behavior used in running
+        text from the additional escaping required inside table cells.
         """
         self.assertEqual(report_module._code("C:\\x.json"), "`C:\\x.json`")
         self.assertEqual(report_module._code("a|b.json"), "`a|b.json`")
         self.assertEqual(report_module._code("C:\\x.json", in_table=True), "`C:\\\\x.json`")
 
     def test_an_angle_bracket_autolink_proof_is_rendered_inert(self):
-        """``<https://...>`` is an autolink: GFM turns it into a live link.
+        """``<https://...>`` is a GFM autolink and must remain inert in the report.
 
-        A proof that needs no redaction still must not become clickable by
-        accident, so the whole thing goes inside one code span rather than
-        being split into escaped text and a span.
+        Wrap the entire value in one code span rather than splitting it into
+        escaped text and a clickable link.
         """
         cell = report_module._evidence_cell(["<https://ok.invalid/p>"])
 
@@ -240,20 +236,24 @@ class ReportTests(unittest.TestCase):
                 self.assertIn(link, cell)
                 self.assertNotIn("youtu.be", cell)
 
-    def test_ansi_escapes_cannot_repaint_the_job_log(self):
-        """The workflow `cat`s this report into the job log: ESC must not survive."""
+    def test_ansi_control_bytes_are_removed_from_the_markdown_report(self):
+        """Keep raw ESC control bytes out of the summary and pull-request body.
+
+        The sync workflow appends this Markdown to ``GITHUB_STEP_SUMMARY`` and
+        uses it as a pull-request body. The report should preserve the name's
+        readable text without including the terminal-control byte.
+        """
         change = Change("[U:1:100]", "\x1b[31mRED\x1b[0m", ("suspicious",), ("cheater",))
         report = render_report(self.info([change]))
         self.assertNotIn("\x1b", report)
         self.assertIn("RED", report)  # The name remains readable.
 
-    def test_a_directory_name_cannot_forge_a_link_in_the_demotion_note(self):
-        """The demotion note embeds the snapshot PATH -- data, not code.
+    def test_a_snapshot_path_cannot_forge_a_link_in_the_demotion_note(self):
+        """Treat the snapshot path in the demotion note as untrusted data.
 
-        A directory called "a[x](https://evil.example)" used to render as a live,
-        clickable link inside the bot's own pull request: the escaping applied to
-        the tables never reached the header notes, which are built in another
-        module and carry a path.
+        A path containing ``a[x](https://evil.example)`` must not create a live
+        link in the pull request. Table escaping does not protect header notes,
+        which are built in another module and include the snapshot path.
         """
         note = "skipped - no snapshot at /tmp/a[x](https://evil.example)/s.json yet"
         report = render_report(self.info(demotion_note=note))
@@ -262,10 +262,10 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("[x](https://evil.example)", line)  # It must not become a link.
 
     def test_the_snapshot_note_keeps_its_own_markdown(self):
-        """Unlike the demotion note, this one is authored in code.
+        """Preserve Markdown formatting in application-authored snapshot notes.
 
-        It says "**not refreshed**" and names `--demote` in a code span; those
-        markers must render, so the note must NOT be escaped as data.
+        The note uses bold text and a code span for ``--demote``. These fixed
+        markers should render as formatting rather than being escaped as data.
         """
         note = "**not refreshed** - demotion is disabled (`--demote`) so removals stay candidates"
         report = render_report(self.info(snapshot_note=note))
@@ -434,7 +434,7 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("ghp_SECRET", report)
 
     def test_every_change_row_links_the_player_to_steamhistory(self):
-        """Reviewers can open the archived profile (past names, bans) in one click."""
+        """Each change row uses the SteamID64-based SteamHistory URL."""
         promote = Change("[U:1:100]", "a", ("suspicious",), ("cheater",))
         demote = Change("[U:1:200]", "b", ("cheater",), ("racist",), kind="demote")
         report = render_report(self.info([promote, demote]))
@@ -524,7 +524,7 @@ class ReportTests(unittest.TestCase):
         )
 
     def test_normalized_file_is_reported_instead_of_no_changes(self):
-        """The sync always writes entries in canonical form.
+        """The sync serializes database writes in its canonical JSON format.
 
         A hand-appended entry is re-sorted without any tag changing: the file
         in the pull request differs, so the body must not claim "No changes".
@@ -617,15 +617,11 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("net +1 distinct SteamIDs", report)
 
     def test_every_count_in_the_header_agrees_with_its_own_noun(self):
-        """Randomized invariant testing found four counts bolted to a fixed noun.
+        """Check singular and plural nouns for row and SteamID counts.
 
-        Each one is a number the upstream file decides, so each one can be 1 on
-        a real day: a list that still holds a single row, a baseline captured
-        when it did, a list that collapsed to one usable SteamID, and a row
-        whose evidence overflowed by exactly one. All four published "1 ...s"
-        in the pull request body. They are checked together because they are
-        one defect in four places, and a test per site would have let the next
-        site be added without one.
+        The current list can contain one raw row, the baseline one entry, and
+        the usable-ID set one SteamID. Use singular nouns for those counts;
+        grouping the header cases here helps keep each count covered.
         """
         singular = render_report(
             self.info(
@@ -660,7 +656,7 @@ class ReportTests(unittest.TestCase):
 
     def test_a_single_omitted_evidence_link_reads_as_one_entry(self):
         links = tuple(f"https://discord.com/channels/1/2/{n}" for n in range(MAX_EVIDENCE_LINKS))
-        for omitted, expected in ((1, "and 1 more evidence entry"), (2, "and 2 more evidence entries")):
+        for omitted, expected in ((1, "and 1 more proof value"), (2, "and 2 more proof values")):
             with self.subTest(omitted=omitted):
                 change = Change("[U:1:5]", "n", ("suspicious",), ("cheater",), links, evidence_omitted=omitted)
                 self.assertIn(expected, render_report(self.info([change])))
@@ -711,13 +707,12 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("@octocat", report)
 
     def test_a_name_cannot_reference_or_close_an_issue(self):
-        """A player picks their own name, and it reaches the bot's PR body.
+        """Prevent a player name from creating or closing an issue reference.
 
-        GitHub reads ``#12`` in a pull request body as a reference and posts a
-        backlink on that issue; ``Fixes #12`` is a closing keyword that shuts
-        the issue when the pull request merges. Either one lets a stranger
-        reach into this repository's issue tracker through the bot, so ``#``
-        becomes an entity: it renders as a plain ``#`` and matches no parser.
+        GitHub renders ``#12`` in a pull request body as an issue reference
+        and treats ``Fixes #12`` as a closing keyword when the pull request
+        merges. Because player names reach the report, encode ``#`` as an
+        entity so it displays literally without creating either reference.
         """
         for name in ("Fixes #1", "see #42", "# Fake heading"):
             with self.subTest(name=name):
@@ -815,14 +810,12 @@ class ReportTests(unittest.TestCase):
         self.assertIn("[proof 1](https://x/1), [proof 2](https://x/2)", report)
         self.assertIn("**2 entries promoted to `cheater` in the Garou3299 database:**", report)
 
-    def test_database_proofs_are_never_published_in_the_report(self):
-        """The report is public; the proofs in the database are not printable.
+    def test_a_retained_database_proof_is_not_echoed_in_the_report(self):
+        """A retained local proof is not copied into the change summary.
 
-        A ``racist`` entry's proof is the chat line TF2BD auto-marked it with --
-        ``[auto] automatically marked: Racist | reason: "..."`` -- i.e. actual
-        slur text. The report shows SteamIDs, names, attributes and the UPSTREAM
-        evidence links only, so it must never echo a database proof: that is
-        what keeps the pull request body publishable.
+        Removed proof values are shown in their own table, but a
+        prefix-matching value that survives demotion must not leak into other
+        report sections. This test does not infer who authored the value.
         """
         marker = "SLUR-MARKER-DO-NOT-PUBLISH"
         line = f'[auto] automatically marked: Racist | reason: "{marker}"'
@@ -840,11 +833,11 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("[auto] automatically marked", report)
 
     def test_line_terminators_cannot_split_a_table_row(self):
-        """U+2028/U+2029/U+0085 break lines in CSS and in str.splitlines().
+        """U+2028, U+2029, and U+0085 split lines in ``str.splitlines()``.
 
-        A player name is attacker-controlled, so one containing a line
-        terminator must not be able to end a table row early and start a new
-        one. Everything that ends a line is neutralized, not just \n and \r.
+        A player name is untrusted text and must not create a new table row.
+        The renderer neutralizes these separators along with ASCII line
+        controls such as ``\\n``, ``\\r``, vertical tab, and form feed.
         """
         name = "evil\u2028name\u2029other\x85nel\nlf\rcr\x0bvt\x0cff"
         change = Change("[U:1:1]", name, ("suspicious",), ("cheater",))
@@ -857,11 +850,11 @@ class ReportTests(unittest.TestCase):
         self.assertIn("evil name other nel lf cr vt ff", row)
 
     def test_a_backslash_cannot_neutralize_the_escape_that_follows_it(self):
-        """``_text`` must escape the backslash before anything else.
+        """Escape backslashes so they cannot suppress Markdown escapes.
 
-        "a\\`b" used to become "a\\\\`b": the doubled backslash is a literal
-        backslash, so the backtick after it opened a code span that ran on
-        into the next line of the report.
+        A backslash immediately before a backtick must not leave the backtick
+        active. If it does, the backtick can open a code span that continues
+        into the next report line.
         """
         report = render_report(self.info(source="https://host/a\\`b"))
         spans = _code_span_ranges(report)
@@ -883,12 +876,12 @@ class ReportTests(unittest.TestCase):
         self.assertIn("https://e/x%60y", report)
 
     def test_a_stray_backtick_cannot_swallow_the_rest_of_a_row(self):
-        """Outside a code span a backtick OPENS one.
+        """Escape a backtick in a player name so it cannot open a code span.
 
-        A player name such as "tick` here" left the report with an odd number
-        of backticks: the span opened inside the name cell ran on to the next
-        backtick, so the profile link stopped being a link and the rest of the
-        row was rendered as code.
+        A name such as ``tick` here`` must not leave an unmatched backtick in
+        the table cell. Otherwise a code span can continue into later cells,
+        preventing the profile link from rendering and formatting the rest of
+        the row as code.
         """
         change = Change("[U:1:1]", "tick` here", ("suspicious",), ("cheater",), ("proof`text",))
         report = render_report(self.info([change]))
@@ -1139,11 +1132,12 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("Proof links come from", report)
 
     def test_a_demotions_proof_never_raises_the_note(self):
-        """Only the promotion table has a proof column, so only it needs the note.
+        """Only promotion rows render upstream evidence links, so only they need the note.
 
         A demoted entry can still carry the ``[auto] ... Racist`` proof it kept,
-        but the demotion table never renders it -- annotating a link that is not
-        on the page would be the same defect as the capped-table case.
+        but the demotion rows do not render ``Change.evidence``. Removed proof
+        values use a separate table and are not upstream evidence links; adding
+        an attribution note when no promotion link is shown would be misleading.
         """
         change = Change(
             "[U:1:1]",
@@ -1177,12 +1171,12 @@ class ReportTests(unittest.TestCase):
         self.assertIn("&lt;b&gt;this&lt;/b&gt;", report)  # Render it literally, not as HTML.
 
     def test_the_table_and_the_running_text_share_one_escape_policy(self):
-        """Two hand-maintained lists is how a hole gets missed.
+        """Use one escape map for table cells and running text.
 
-        The entity spelling of a character got past BOTH the table escaping and
-        the running-text escaping, because each was a separate list; the fix
-        needed two edits, and missing either would have left the hole open.
-        They are now derived from one map, and this pins that they stay so.
+        Separate hand-maintained maps can diverge, leaving one display context
+        vulnerable to an entity reference that the other context escapes.
+        Both policies are now derived from the same map; this test pins that
+        shared source of escaping rules.
         """
         for character, replacement in report_module._ESCAPES.items():
             with self.subTest(character=character):
@@ -1199,13 +1193,11 @@ class ReportTests(unittest.TestCase):
         self.assertNotEqual(report_module._cell("|"), report_module._text("|"))
 
     def test_a_name_cannot_render_emphasis_in_the_pull_request(self):
-        """The report is markdown that a human APPROVES.
+        """Escape player names so they cannot add emphasis to the report.
 
-        A player name is data from the database (and, upstream, from whoever
-        wrote it). Unescaped, "**Approved by admin**" rendered as bold text, and
-        "~~cheater~~ trusted" as struck-through text, inside the bot's own pull
-        request -- formatting the reviewer never asked for, in the one column a
-        reader takes at face value.
+        Player names are untrusted database data. Without Markdown escaping,
+        values such as ``**Approved by admin**`` or ``~~cheater~~ trusted``
+        could appear as bold or struck-through text in a pull request.
         """
         for name, marker in (
             ("**Approved by admin**", "\\*\\*Approved by admin\\*\\*"),
@@ -1219,22 +1211,18 @@ class ReportTests(unittest.TestCase):
                 self.assertEqual(report_module._cell("a_b_c"), "a\\_b\\_c")
 
     def test_a_name_cannot_smuggle_an_html_entity_past_the_guards(self):
-        """The entity SPELLING defeated every character-level defense.
+        """HTML character references can bypass checks if ampersands are unescaped.
 
-        ``&#x202E;`` is not a bidi character, so the bidi scrub let it through,
-        and the renderer turned it into U+202E -- a right-to-left override in
-        the review table. ``&#8203;`` did the same with a zero-width space, and
-        ``&#64;admin`` rendered ``@admin``: a mention ping from the bot's own
-        pull request, which the ``@`` -> ``&#64;`` escape exists to prevent.
+        ``&#x202E;`` is not a bidi control before rendering, but a Markdown
+        renderer resolves it to U+202E, a right-to-left override. Similarly,
+        ``&#8203;`` becomes a zero-width space, and ``&#64;admin`` becomes a
+        mention. The report must escape the reference introducer before these
+        references reach GitHub's renderer.
 
-        Assert on what a reader SEES -- the cell with entity references
-        resolved once, as a renderer resolves them -- not on the exact escape
-        spelling, which changes whenever a character joins ``_ESCAPES``.
-
-        Cover NAMED entities too, not just numeric ones. Escaping ``#`` already
-        defuses every ``&#...;`` spelling on its own, so numeric cases alone
-        stop proving that ``&`` is escaped -- and ``&lt;script&gt;`` needs no
-        ``#`` at all.
+        Assert on the rendered meaning by resolving references once, rather
+        than pinning the exact escaped spelling. Include named references as
+        well as numeric ones: escaping ``#`` can mask numeric references, but
+        does not protect a value such as ``&lt;script&gt;``.
         """
         for name in ("&#x202E;evil", "&#8203;hidden", "&#64;admin", "&lt;script&gt;", "&amp;"):
             with self.subTest(name=name):
@@ -1246,17 +1234,21 @@ class ReportTests(unittest.TestCase):
                 self.assertNotIn("@", shown)  # No mention ping.
 
     def test_change_tables_are_capped(self):
+        """The row cap can apply even when the full short report fits the byte budget."""
         changes = [
             Change(f"[U:1:{1000 + n}]", f"n{n}", ("suspicious",), ("cheater",))
             for n in range(MAX_CHANGE_TABLE_ROWS + 3)
         ]
-        report = render_report(self.info(changes))
+        info = self.info(changes)
+        report = render_report(info)
         rows = [line for line in report.splitlines() if line.startswith("| `[U:1:")]
         self.assertEqual(len(rows), MAX_CHANGE_TABLE_ROWS)
-        self.assertIn("… and 3 more entries not shown here", report)
+        self.assertIn("… and 3 more entries not shown here (the table's row limit was reached).", report)
+        uncapped_report = report_module._render_body(info, len(changes), MAX_REMOVED_TABLE_ROWS)
+        self.assertLessEqual(len(uncapped_report.encode("utf-8")), MAX_REPORT_BYTES)
 
     def test_a_huge_report_shrinks_its_tables_instead_of_losing_its_tail(self):
-        """Pathological input must not cut off the closing sentence or the removed list."""
+        """This input fits after row reduction, preserving its 100-ID table and closing sentence."""
         changes = [Change(f"[U:1:{1000 + n}]", "x" * 900, ("suspicious",), ("cheater",)) for n in range(200)]
         report = render_report(self.info(changes, removed_upstream=tuple(f"[U:1:{5000 + n}]" for n in range(100))))
         self.assertShrankWithoutLosingItsTail(report)
@@ -1310,15 +1302,13 @@ class ReportTests(unittest.TestCase):
         self.assertIn("; nothing else is modified.", report)
         self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
 
-    def test_the_removed_proof_table_shrinks_with_every_other_table(self):
-        """Proof rows must give ground too, or they hold the body over budget.
+    def test_the_removed_proof_table_shrinks_with_the_change_tables(self):
+        """Reduce the proof-row limit with the change tables to protect the report tail.
 
-        The proof table used to keep its own fixed 100-row cap while the
-        change and removed tables shrank around it. A hundred rows of
-        escape-heavy proof text (every ``&`` costs five bytes once escaped)
-        then kept the body over the limit after the other tables had given up
-        everything they had, and the last-resort cut took the closing sentence
-        and the removed-SteamID table off the end with it.
+        At a fixed 100-row cap, escape-heavy proof values can keep the report
+        over budget after the other tables shrink, forcing a final cut that
+        removes the closing sentence and later sections. The proof-row limit
+        must decrease as the change-table limit decreases.
         """
         line = "&" * 300
         changes = [
@@ -1338,7 +1328,7 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("report truncated", report)
         self.assertIn("; nothing else is modified.", report)
         self.assertIn("| SteamID | Profile Link | SteamHistory |", report)
-        self.assertIn("more proof lines not shown here", report)
+        self.assertIn("more proof values not shown here", report)
 
     def test_a_normal_report_still_shows_the_full_hundred_proof_rows(self):
         """Shrinking is for oversized bodies; an ordinary one is unaffected."""
@@ -1358,13 +1348,11 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report.count("a short hand-written note"), MAX_REMOVED_PROOF_ROWS)
 
     def test_a_single_enormous_row_is_shortened_instead_of_truncated(self):
-        """An absurd URL is shortened, so the body never needs the last resort.
+        """Shorten a very long URL so one cell cannot force a body truncation.
 
-        This used to be the ONE unshortenable cell: a URL had to stay whole to
-        remain clickable, so the whole body was hard-truncated -- header, table
-        header and a truncation note, with the closing sentence and the removed
-        SteamIDs gone. A link that long is not usable anyway, so it is now
-        shown as shortened text and everything else survives.
+        An oversized URL is no longer clickable, so render a shortened preview
+        rather than letting one cell force the report-level cut to remove its
+        closing sentence and later tables.
         """
         change = Change("[U:1:1]", "x", ("suspicious",), ("cheater",), ("https://example.invalid/" + "y" * 70_000,))
         report = render_report(self.info([change], removed_upstream=("[U:1:2]",)))
@@ -1375,12 +1363,12 @@ class ReportTests(unittest.TestCase):
         report.encode("utf-8")  # Confirm that UTF-8 encoding succeeds.
 
     def test_a_body_that_would_be_too_long_shrinks_its_tables_instead(self):
-        """150 rows of maximal cells overflow the budget: drop rows, never cut.
+        """This maximal-row fixture fits after row reduction, before the final cut.
 
         Row caps alone are not enough when every cell is at its own limit
-        (10 proof links of 500 characters each), so the report is re-rendered
-        with smaller tables. What must survive is the closing sentence, the
-        removed-SteamID list, and an honest "and N more" note.
+        (10 proof links of 500 characters each), so this report is re-rendered
+        with smaller tables. In this case the closing sentence, removed-ID
+        table, and an honest "and N more" note all survive.
         """
         link = "https://example.invalid/" + "x" * 476
         changes = tuple(
@@ -1395,11 +1383,11 @@ class ReportTests(unittest.TestCase):
         self.assertIn("removed from the Vorobey hackerpolice list", report)
 
     def test_the_last_resort_cut_still_works_when_the_budget_is_tiny(self):
-        """Every cell is bounded, so the nine shrink steps always fit in practice.
+        """The row-shrink ladder normally fits these bounded cells.
 
-        This forces the budget below a single row to prove the tenth step -- a
-        hard cut on a line boundary -- is still in working order for the day a
-        future change adds a cell without a bound.
+        This forces the budget below a single row to exercise the final step: a
+        hard cut on a line boundary that adds a truncation note if a future
+        change lets the smallest report exceed the configured limit.
         """
         changes = tuple(
             Change(f"[U:1:{number}]", "name", ("suspicious",), ("cheater",), ("https://example.invalid/p",))
@@ -1546,10 +1534,10 @@ class ReportTests(unittest.TestCase):
         row = next(line for line in report.splitlines() if line.startswith("| `[U:1:1000]`"))
 
         self.assertEqual(row.count("https://discord.com/channels/1/2/"), MAX_EVIDENCE_LINKS)
-        self.assertIn("and 3 more evidence entries", row)
+        self.assertIn("and 3 more proof values", row)
 
     def test_a_report_that_already_fits_is_never_shrunk(self):
-        """The reduced caps only kick in when the body really is too big."""
+        """Reduced row caps apply only when the report exceeds the byte budget."""
         changes = [Change(f"[U:1:{1000 + n}]", f"n{n}", ("suspicious",), ("cheater",)) for n in range(5)]
         info = self.info(changes, removed_upstream=("[U:1:9]",))
         with frozen_clock():
@@ -1581,10 +1569,12 @@ class ReportTests(unittest.TestCase):
 class RemovedFromVorobeyTableTests(unittest.TestCase):
     """A capped report table makes removed IDs reviewable without bloating the PR.
 
-    The Vorobey list stores no player names, so the table is exactly
-    ``| SteamID | Profile Link | SteamHistory |`` and every displayed link is a
-    SteamID64 permalink, never a vanity URL or a last-seen name. The overflow
-    note accounts for any IDs beyond the row cap.
+    The table starts at 300 rows and may be reduced to fit the body budget.
+    The Vorobey list stores no player names, so each row is
+    ``| SteamID | Profile Link | SteamHistory |`` and displayed links are
+    SteamID64 permalinks, never vanity URLs or last-seen names. An overflow
+    note counts rows omitted by the cap; a final report-level cut can omit
+    later content and is marked separately.
     """
 
     def info(self, **kwargs):
@@ -1614,15 +1604,20 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
         """The no-change branch stops as soon as the removed-ID table is added.
         Delete that stop and the report falls through to the closing summary,
         so it announces that the database is unchanged twice: once above the
-        table and once below it. The table still renders either way, so rule 6
-        stays satisfied and nothing noticed the repetition.
+        table and once below it. The table still renders either way, so a
+        table-presence check alone would pass and miss the repeated verdict.
         """
         report = render_report(self.info(removed_upstream=("[U:1:20]", "[U:1:3]"), snapshot_changed=True))
         self.assertIn("**No database changes** (snapshot refresh only).", report)
         self.assertIn("| SteamID | Profile Link | SteamHistory |", report)
         self.assertNotIn("nothing has changed", report)
-        # The table is the last thing in the report; no summary trails it.
+        # The report ends with the removed-ID table; no closing summary follows.
         self.assertTrue(report.rstrip().endswith("|"), report[-200:])
+
+    def test_a_negative_row_limit_is_rejected_even_when_the_table_is_empty(self):
+        for steamids in ((), ("[U:1:2]",)):
+            with self.subTest(steamids=steamids), self.assertRaisesRegex(ValueError, "row limit must be nonnegative"):
+                report_module.render_removed_table(steamids, limit=-1)
 
     def test_no_names_are_used_because_vorobey_stores_none(self):
         report = render_report(self.info(removed_upstream=("[U:1:2]",)))
@@ -1730,20 +1725,32 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
         self.assertEqual(len(rows), MAX_REMOVED_TABLE_ROWS)
         self.assertIn("… and 25 more SteamIDs not shown here", report)
 
+    def test_the_removed_table_selects_the_first_numeric_ids_without_sorting_all(self):
+        # The input is intentionally reversed so the retained rows prove the
+        # helper returns the first report-ordered IDs, not the first inputs.
+        values = tuple(f"[U:1:{number}]" for number in reversed(range(100_000)))
+        selected = report_module._first_sorted_steamids(values, 3)
+        self.assertEqual(selected, ["[U:1:1]", "[U:1:2]", "[U:1:3]"])
+
+    def test_bounded_sort_keeps_unusable_ids_last_and_stable(self):
+        values = ("unusable first", "[U:1:2]", "unusable second", "[U:1:1]")
+        self.assertEqual(
+            report_module._first_sorted_steamids(values, len(values)),
+            ["[U:1:1]", "[U:1:2]", "unusable first", "unusable second"],
+        )
+
     def test_cap_message_is_singular_for_one_left_over(self):
         steamids = [f"[U:1:{1000 + n}]" for n in range(MAX_REMOVED_TABLE_ROWS + 1)]
         report = render_report(self.info(removed_upstream=tuple(steamids)))
         self.assertIn("… and 1 more SteamID not shown here", report)
 
     def test_an_over_budget_report_shortens_the_removed_list_before_the_change_table(self):
-        """A busy run must not hide this database's own changes to name more upstream IDs.
+        """This fixture first reduces removed-ID rows while retaining all changes.
 
-        With a full change table AND more removed IDs than fit, something has to
-        give. The change table is the record of what happened HERE -- which
-        entries lost ``cheater``, which were deleted outright -- so it is kept
-        whole and the cheaper list of bare SteamIDs is shortened instead. The
-        earlier ladder shrank the change table first, which answered "400 IDs
-        disappeared upstream" in full while hiding the entries deleted for it.
+        The shrink ladder lowers the removed-ID table to 100 rows before it
+        reduces the change tables, so this input can retain its full change
+        table by omitting some of the cheaper bare-ID rows. Later ladder rungs
+        can reduce the change table and then the removed-ID table further.
         """
         changes = tuple(
             Change(f"[U:1:{500000 + n}]", f"player{n}", ("cheater",), (), kind="demote")
@@ -1755,21 +1762,19 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
         change_rows = [line for line in report.splitlines() if line.startswith("| `[U:1:5")]
         removed_rows = [line for line in report.splitlines() if line.startswith("| `[U:1:7")]
         self.assertEqual(len(change_rows), MAX_CHANGE_TABLE_ROWS, "the change table must survive intact")
-        # The removed list gave ground, but is still worth reading.
+        # The removed-ID table was reduced but still contains reviewable entries.
         self.assertLess(len(removed_rows), MAX_REMOVED_TABLE_ROWS)
         self.assertGreaterEqual(len(removed_rows), 100)
         self.assertIn("more SteamIDs not shown here", report)
         self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
 
-    def test_the_shrink_ladder_never_makes_a_bigger_table_print_fewer_names(self):
-        """A rung the report can actually reach, for every table size on the way down.
+    def test_removed_table_shrink_rungs_avoid_coarse_gaps(self):
+        """Keep the removed-table row caps in small, descending steps.
 
-        The ladder is a descending list of row caps, so a coarse rung silently
-        punishes the larger table: with a 200 -> 100 jump, 200 removals beside a
-        full change table overflow at 200 rows and land on 100, while a 150-row
-        table renders first time. The bigger limit then prints FIFTY FEWER names
-        than the smaller one -- the opposite of what a limit means. Each rung
-        must therefore be reachable from the one above it.
+        With a coarse 200-to-100 step, 200 removals beside a full change table
+        could fall to a 100-row cap while a smaller, 150-row table fits on the
+        first render. The larger input would then display fewer IDs. Capping
+        each step at 50 rows avoids that large gap down to the floor.
         """
         removed_rungs = [removed for _, removed in report_module._SHRINK_STEPS]
         self.assertEqual(removed_rungs, sorted(removed_rungs, reverse=True), "rungs must descend")
@@ -1797,11 +1802,12 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
         self.assertIn("| `nonsense` | - |", report)
 
     def test_report_stays_utf8_encodable(self):
-        """A report must always encode: the CLI writes it with UTF-8.
+        """Verify that this rendered report produces UTF-8 bytes for CLI output.
 
-        Lone surrogates are legal in a JSON database and impossible to encode,
-        so this asserts the bytes really are produced -- not merely that no
-        exception escaped.
+        The fixture includes a removed upstream ID and a previous snapshot
+        total. Assert that encoding succeeds, produces nonempty output, and
+        retains the expected removed-ID summary text. Lone-surrogate replacement
+        is tested separately.
         """
         report = render_report(self.info(removed_upstream=("[U:1:1]",), previous_source_total=10))
         encoded = report.encode("utf-8")
@@ -1810,12 +1816,11 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
 
 
 class ClosingSentenceShapeTests(unittest.TestCase):
-    """Fixed clause order, and what each clause is allowed to say.
+    """Verify the fixed clause order and the information each clause reports.
 
-    Attributes first, then proof removal, then entry removal. A surviving
-    demotion is named in both of the first two clauses on purpose: its
-    attributes changed AND hand-written proof went with them, and the proof
-    clause is the only place that second loss is stated.
+    Attributes come first, followed by proof removals and entry removals. A
+    surviving demotion appears in both the attribute and proof clauses because
+    both changes can occur; the proof clause identifies the removed values.
     """
 
     def test_the_three_clauses_come_in_a_fixed_order(self):
@@ -1826,7 +1831,7 @@ class ClosingSentenceShapeTests(unittest.TestCase):
         self.assertEqual(
             render_closing(changes, database="Garou3299"),
             "In the Garou3299 database: attribute is changed for this SteamID: [U:1:100]; "
-            "non-racist proof is removed for this SteamID: [U:1:100]; "
+            "proof value is removed for this SteamID: [U:1:100]; "
             "entry is removed for this SteamID: [U:1:200]; nothing else is modified.",
         )
 
@@ -1835,7 +1840,7 @@ class ClosingSentenceShapeTests(unittest.TestCase):
         self.assertNotIn("proof", render_closing([change], database="Garou3299"))
 
     def test_a_deleted_entry_is_never_also_listed_as_losing_proof(self):
-        """Rule 3 takes the whole entry, so its proof is not reported twice."""
+        """Removing a cheater-only entry already removes its proof values."""
         change = Change("[U:1:500]", "a", ("cheater",), (), kind="demote")
         sentence = render_closing([change], database="Garou3299")
         self.assertNotIn("proof", sentence)
@@ -1851,13 +1856,13 @@ class ClosingSentenceShapeTests(unittest.TestCase):
 
 
 class RemovedProofTableTests(unittest.TestCase):
-    """The table naming each proof line a demotion deletes.
+    """The table naming each proof value a demotion removes.
 
-    Naming only the SteamID left a reviewer unable to tell which of their own
-    sentences they were about to lose, so the report lists the lines.
+    Naming only the SteamID would not show what the sync removes, so the report
+    lists the values themselves, subject to its row and byte limits.
     """
 
-    AUTO = "[auto] automatically marked: Racist | reason: slur"
+    PREFIX_MATCHING_VALUE = "[auto] automatically marked: Racist | reason: slur"
 
     def info(self, changes):
         return RunInfo(
@@ -1869,44 +1874,61 @@ class RemovedProofTableTests(unittest.TestCase):
             database_path=Path("playerlist.garou3299.json"),
         )
 
-    def demotion(self, steamid="[U:1:300]", removed=("mine",)):
-        return Change(steamid, "n", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=tuple(removed))
+    def demotion(self, steamid="[U:1:300]", removed=("mine",), omitted=0):
+        return Change(
+            steamid,
+            "n",
+            ("cheater", "racist"),
+            ("racist",),
+            kind="demote",
+            removed_proofs=tuple(removed),
+            removed_proofs_omitted=omitted,
+        )
 
-    def test_each_deleted_line_is_named_with_its_steamid(self):
+    def test_each_deleted_value_is_named_with_its_steamid(self):
         report = render_report(self.info([self.demotion(removed=("ESP & a ban", "https://youtu.be/x"))]))
+        self.assertIn("Only single-line values matching the exact racist-prefix rule are kept", report)
         self.assertIn("| `[U:1:300]` | ESP &amp; a ban |", report)
         self.assertIn("https://youtu.be/x", report)
 
-    def test_the_headline_counts_lines_and_entries(self):
+    def test_the_headline_counts_values_and_entries(self):
         changes = [self.demotion("[U:1:300]", ("a", "b")), self.demotion("[U:1:400]", ("c",))]
-        self.assertIn("**3 proof lines removed from 2 demoted entries", render_report(self.info(changes)))
+        self.assertIn("**3 proof values removed from 2 demoted entries", render_report(self.info(changes)))
 
-    def test_a_single_line_from_a_single_entry_reads_as_singular(self):
-        self.assertIn("**1 proof line removed from 1 demoted entry", render_report(self.info([self.demotion()])))
+    def test_a_single_value_from_a_single_entry_reads_as_singular(self):
+        self.assertIn("**1 proof value removed from 1 demoted entry", render_report(self.info([self.demotion()])))
 
-    def test_a_kept_automatic_racist_line_is_never_listed_as_removed(self):
-        """The surviving line is the one justifying the racist tag. Printing it
-        here would both be wrong and republish the slur it quotes."""
+    def test_a_kept_prefix_matching_value_is_not_listed_as_removed(self):
+        """A retained value is not part of the removed-values table."""
         report = render_report(self.info([self.demotion(removed=("mine",))]))
-        self.assertNotIn(self.AUTO, report)
+        self.assertNotIn(self.PREFIX_MATCHING_VALUE, report)
 
     def test_the_table_is_absent_when_no_proof_was_deleted(self):
         report = render_report(self.info([self.demotion(removed=())]))
-        self.assertNotIn("Proof line removed", report)
+        self.assertNotIn("Proof value removed", report)
 
-    def test_a_very_long_proof_line_is_clipped(self):
+    def test_a_very_long_proof_value_is_clipped(self):
         report = render_report(self.info([self.demotion(removed=("z" * (MAX_PROOF_CHARS + 50),))]))
         self.assertIn("z" * MAX_PROOF_CHARS + "…", report)
         self.assertNotIn("z" * (MAX_PROOF_CHARS + 1), report)
 
-    def test_too_many_deleted_lines_are_capped_with_a_note(self):
-        lines = tuple(f"line {n}" for n in range(MAX_REMOVED_PROOF_ROWS + 5))
+    def test_too_many_deleted_values_are_capped_with_a_note(self):
+        total = MAX_REMOVED_PROOF_ROWS + 5
+        lines = tuple(f"line {n}" for n in range(total))
         report = render_report(self.info([self.demotion(removed=lines)]))
+        self.assertIn(f"**{total} proof values removed from 1 demoted entry", report)
         self.assertIn(f"line {MAX_REMOVED_PROOF_ROWS - 1}", report)
         self.assertNotIn(f"line {MAX_REMOVED_PROOF_ROWS}", report)
         self.assertIn("5 more", report)
 
-    def test_a_proof_line_cannot_smuggle_markdown_into_the_pull_request(self):
+    def test_policy_count_for_unretained_proofs_still_reaches_report(self):
+        retained = tuple(f"line {number}" for number in range(MAX_REMOVED_PROOF_ROWS))
+        report = render_report(self.info([self.demotion(removed=retained, omitted=5)]))
+        self.assertIn(f"**{MAX_REMOVED_PROOF_ROWS + 5} proof values removed from 1 demoted entry", report)
+        self.assertIn("5 more proof values not shown here", report)
+        self.assertIn("proof values are removed for this SteamID", report)
+
+    def test_a_proof_value_cannot_smuggle_markdown_into_the_pull_request(self):
         report = render_report(self.info([self.demotion(removed=("[click](https://evil.example) @someone|x",))]))
         self.assertNotIn("[click](https://evil.example)", report)
         self.assertNotIn("@someone", report)
@@ -1955,28 +1977,27 @@ class ClosingMessageTests(unittest.TestCase):
         )
 
     def test_closing_sentence_admits_the_proof_it_deleted(self):
-        """Demoting cheater+racist also deletes every hand-written proof line.
-        Claiming "nothing else is modified" while quietly dropping a person's
-        evidence is the one sentence a reviewer trusts most."""
+        """Demoting cheater+racist also removes proof values. Their authorship
+        is not established by the filter, so the closing wording stays neutral
+        while still identifying the additional change."""
         change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a", "b"))
         self.assertEqual(
             render_closing([change], database="Garou3299"),
             "In the Garou3299 database: attribute is changed for this SteamID: [U:1:300]; "
-            "non-racist proofs are removed for this SteamID: [U:1:300]; "
+            "proof values are removed for this SteamID: [U:1:300]; "
             "nothing else is modified.",
         )
 
-    def test_one_deleted_proof_line_reads_as_singular(self):
-        """The noun follows the number of LINES, the label the number of
-        SteamIDs, and the two can legitimately disagree."""
+    def test_one_deleted_proof_value_reads_as_singular(self):
+        """The noun follows the value count; the label follows the SteamID count."""
         change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a",))
-        self.assertIn("Non-racist proof is removed for this SteamID: [U:1:300]", render_closing([change]))
+        self.assertIn("Proof value is removed for this SteamID: [U:1:300]", render_closing([change]))
 
-    def test_several_lines_off_one_player_stay_singular_on_the_steamid(self):
+    def test_several_values_off_one_player_stay_singular_on_the_steamid(self):
         change = Change(
             "[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a", "b", "c")
         )
-        self.assertIn("Non-racist proofs are removed for this SteamID: [U:1:300]", render_closing([change]))
+        self.assertIn("Proof values are removed for this SteamID: [U:1:300]", render_closing([change]))
 
     def test_closing_sentence_is_silent_when_no_proof_was_deleted(self):
         change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote")
@@ -1988,7 +2009,7 @@ class ClosingMessageTests(unittest.TestCase):
             Change("[U:1:400]", "c", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=tuple("bcdef")),
         ]
         self.assertIn(
-            "non-racist proofs are removed for these SteamIDs: [U:1:300], [U:1:400]",
+            "proof values are removed for these SteamIDs: [U:1:300], [U:1:400]",
             render_closing(changes, database="Garou3299"),
         )
 
@@ -2131,6 +2152,24 @@ class ClosingMessageTests(unittest.TestCase):
         closing = render_closing(changes, database="db.json")
         self.assertIn("and 1,050 more", closing)
 
+    def test_zero_limit_omits_every_id_but_still_counts_the_input(self):
+        values = ("[U:1:3]", "[U:1:1]", "[U:1:2]")
+
+        self.assertEqual(report_module._first_sorted_steamids(values, 0), [])
+        self.assertEqual(report_module._count_and_first_sorted_steamids(iter(values), 0), (3, []))
+
+    def test_closing_sentence_keeps_only_the_lowest_ids_and_counts_the_rest(self):
+        changes = [
+            Change(f"[U:1:{number}]", "n", ("suspicious",), ("cheater",)) for number in reversed(range(1, 1_201))
+        ]
+        closing = render_closing(changes)
+
+        self.assertIn("Attributes are changed for these SteamIDs:", closing)
+        self.assertIn("[U:1:1]", closing)
+        self.assertIn(f"[U:1:{report_module.MAX_CLOSING_STEAMIDS}]", closing)
+        self.assertNotIn(f"[U:1:{report_module.MAX_CLOSING_STEAMIDS + 1}]", closing)
+        self.assertIn("and 1,050 more", closing)
+
 
 class ReportBoundaryTests(unittest.TestCase):
     def _info(self, **kwargs):
@@ -2153,15 +2192,57 @@ class ReportBoundaryTests(unittest.TestCase):
         one_more = (*changes, Change(steamid="[U:1:999999]", name="x", before=("suspicious",), after=("cheater",)))
         self.assertIn("1 more entry not shown", render_report(self._info(changes=one_more)))
 
+    def test_display_caps_omit_credentials_if_truncation_would_split_them(self):
+        secret = "REPORT_TRUNCATION_SECRET_" * 20
+        value = f"https://user:{secret}@example.invalid/proof"
+        changes = (
+            Change("[U:1:1]", value, ("suspicious", value), ("cheater", value)),
+            Change(
+                "[U:1:2]",
+                value,
+                ("cheater", "racist"),
+                ("racist",),
+                kind="demote",
+                removed_proofs=(value,),
+            ),
+        )
+
+        rendered = render_report(self._info(changes=changes))
+
+        self.assertNotIn("REPORT_TRUNCATION_SECRET", rendered)
+        self.assertIn("[value omitted: unsafe to truncate]", rendered)
+
+    def test_encoded_userinfo_delimiter_beyond_a_name_cap_is_omitted(self):
+        secret = "ENCODED_REPORT_TRUNCATION_SECRET_" * 10
+        value = f"https&#x3a;&#x2f;&#x2f;user:{secret}&commat;example.invalid/proof"
+        self.assertGreater(value.index("&commat;"), report_module.MAX_NAME_CHARS)
+
+        rendered = render_report(self._info(changes=(Change("[U:1:1]", value, ("suspicious",), ("cheater",)),)))
+
+        self.assertNotIn("ENCODED_REPORT_TRUNCATION_SECRET", rendered)
+        self.assertIn("value omitted: unsafe to truncate", rendered)
+
+    def test_nested_html_credentials_are_omitted_from_a_clipped_name(self):
+        for delimiter in ("&amp;commat;", "&amp;percnt;40"):
+            with self.subTest(delimiter=delimiter):
+                secret = "NESTED_HTML_REPORT_SECRET_" * 10
+                value = f"https://user:{secret}{delimiter}example.invalid/profile"
+                self.assertGreater(value.index(delimiter), report_module.MAX_NAME_CHARS)
+
+                rendered = render_report(self._info(changes=(Change("[U:1:1]", value, ("suspicious",), ("cheater",)),)))
+
+                self.assertNotIn("NESTED_HTML_REPORT_SECRET", rendered)
+                self.assertIn("value omitted: unsafe to truncate", rendered)
+
     def test_body_exactly_at_the_byte_limit_is_untouched(self):
         text = "a" * MAX_REPORT_BYTES
         self.assertEqual(report_module._fit_body(text), text)
 
     def test_multi_byte_names_cannot_overflow_the_byte_budget(self):
-        """GitHub's limit is bytes: 30,000 Cyrillic characters are 60,000 bytes.
+        """Thirty thousand copies of U+044B use 60,000 UTF-8 bytes.
 
-        Measuring characters (the old behavior) would have shipped a body
-        twice the allowed size for any database full of non-Latin names.
+        Measuring characters instead would let non-Latin text exceed the
+        configured byte budget.
         """
         text = "\u044b" * (MAX_REPORT_BYTES + 1)
         fitted = report_module._fit_body(text)
@@ -2273,10 +2354,10 @@ class ClosingOrderTests(unittest.TestCase):
 
 
 class CapBoundaryTests(unittest.TestCase):
-    """Every cap is an exact boundary: at the limit unchanged, one over clipped.
+    """Check display limits and proof-link URL normalization boundaries.
 
-    Mutation testing found all of these untested: flipping ``<=`` to ``<`` in
-    each of them left the suite green, which is how an off-by-one would ship.
+    The tests cover exact-size behavior for rendered values and files, along
+    with accepted YouTube URL and timestamp forms used in evidence links.
     """
 
     def test_shown_values_are_exact_at_the_limit(self):
@@ -2330,16 +2411,15 @@ class CapBoundaryTests(unittest.TestCase):
         self.assertTrue(display_path(at_limit + "d").endswith("…"))
 
     def test_a_printable_non_ascii_path_stays_readable(self):
-        """Only control characters are escaped; ü is a character, not junk."""
+        """Printable Unicode stays readable; control and line separators are escaped."""
         self.assertEqual(display_path("/tmp/über.json"), "/tmp/über.json")
         self.assertEqual(display_path("a\u2028b"), "a\\u2028b")
 
     def test_a_youtube_link_targets_its_short_form(self):
-        """YouTube's own short domain is a faithful alias of the same video.
+        """The normalizer uses the short URL form for recognized YouTube links.
 
-        The LABEL stays uniform (see below); the TARGET uses the short form, so
-        the raw markdown is no longer than it was before and nothing raw sits in
-        the visible text.
+        The label stays uniform (see the evidence-label tests below), and the
+        target retains the video ID in the short form.
         """
         for link, expected in (
             ("https://www.youtube.com/watch?v=DXQ5gEDIhzE", "https://youtu.be/DXQ5gEDIhzE"),
@@ -2357,10 +2437,10 @@ class CapBoundaryTests(unittest.TestCase):
                 self.assertEqual(report_module._youtube_short_url(link), expected)
 
     def test_a_timestamp_in_the_long_form_is_carried_over(self):
-        """A proof is often a specific MOMENT in a long video.
+        """Preserve a supplied timestamp while normalizing recognized video URLs.
 
-        Dropping the timestamp makes the reviewer hunt for the evidence, so it
-        survives the rewrite in every long form (watch, shorts, embed, live, v).
+        Watch, shorts, and embed URLs in these cases all retain the timestamp
+        value in the normalized short URL.
         """
         for link, expected in (
             ("https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=42s", "https://youtu.be/DXQ5gEDIhzE?t=42s"),
@@ -2376,12 +2456,11 @@ class CapBoundaryTests(unittest.TestCase):
                 self.assertEqual(report_module._youtube_short_url(link), expected)
 
     def test_a_timestamp_without_a_seconds_part_is_still_a_timestamp(self):
-        """YouTube reads t=5m as 5:00 and t=1h30m as 1:30:00.
+        """The parser preserves minute-only and hour/minute timestamps.
 
-        These used to be dropped because the pattern demanded a trailing
-        seconds count, so a proof citing a moment in a long video silently
-        lost the moment and opened at 0:00 -- the one thing the rewrite
-        promises not to do.
+        The earlier pattern required a seconds component and dropped these
+        forms, so the normalized URL lost the supplied position. Keep the
+        timestamp value when rewriting each accepted form.
         """
         for value, expected in (
             ("2h", "https://youtu.be/DXQ5gEDIhzE?t=2h"),
@@ -2397,9 +2476,9 @@ class CapBoundaryTests(unittest.TestCase):
     def test_a_value_that_is_not_a_time_is_never_pasted_into_the_link(self):
         """Widening the accepted forms must not let arbitrary text through.
 
-        Each of these is rejected for its own reason: no digit at all, a unit
-        with no count, units out of order or repeated, the colon form YouTube
-        does not read, a sign or a decimal point, and an uppercase unit.
+        Each is rejected for a specific reason: no digits, a unit without a
+        count, units out of order or repeated, the colon form this parser does
+        not accept, a sign or decimal point, or an uppercase unit.
         """
         for value in (
             "",
@@ -2416,8 +2495,7 @@ class CapBoundaryTests(unittest.TestCase):
             "1.5",
             "1H30M",
             "5S",
-            # A single unit in the wrong case: the pattern is case-sensitive
-            # because YouTube's is, and "1H" is not a time YouTube reads.
+            # This parser is case-sensitive; uppercase units do not match.
             "1H",
             "2M",
             "3S",
@@ -2437,18 +2515,18 @@ class CapBoundaryTests(unittest.TestCase):
                 self.assertEqual(report_module._youtube_short_url(link), "https://youtu.be/DXQ5gEDIhzE")
 
     def test_only_the_first_timestamp_survives(self):
-        """Two positions cannot both be the moment a proof means.
+        """Preserve only the first valid timestamp when a URL contains several.
 
-        Passing every match through produced links like ``?t=42s&t=1m30s``,
-        which leaves the reader guessing which one YouTube honors and
-        contradicts the single timestamp this function promises.
+        Passing every match through can produce links such as
+        ``?t=42s&t=1m30s``, leaving multiple positions in the short URL despite
+        the normalizer's contract to retain only one timestamp.
         """
         for link, expected in (
             ("https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=42s&t=1m30s", "https://youtu.be/DXQ5gEDIhzE?t=42s"),
             ("https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=42s&start=90", "https://youtu.be/DXQ5gEDIhzE?t=42s"),
             ("https://www.youtube.com/watch?v=DXQ5gEDIhzE&start=90&t=42s", "https://youtu.be/DXQ5gEDIhzE?t=90"),
             ("https://youtu.be/DXQ5gEDIhzE?t=5s&t=6s&t=7s", "https://youtu.be/DXQ5gEDIhzE?t=5s"),
-            # A junk value is skipped, not counted as the one timestamp.
+            # An invalid value is skipped and does not count as the first valid timestamp.
             ("https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=abc&t=42s", "https://youtu.be/DXQ5gEDIhzE?t=42s"),
         ):
             with self.subTest(link=link):
@@ -2458,12 +2536,10 @@ class CapBoundaryTests(unittest.TestCase):
         self.assertEqual(report_module._youtube_short_url(flood), "https://youtu.be/DXQ5gEDIhzE?t=1s")
 
     def test_the_moment_is_always_written_back_as_t(self):
-        """``start`` is the embed player's spelling; the output is a short link.
+        """The normalizer accepts ``start`` and writes the output key as ``t``.
 
-        An embed or live URL carries the moment as ``start``. Copying that
-        spelling onto youtu.be hands the reviewer a link that quietly opens at
-        0:00, because the short domain reads ``t``. Only the key changes; the
-        value is carried across untouched.
+        These cases cover embed, live, and watch URLs. The normalized URL
+        preserves the timestamp value while changing its key to ``t``.
         """
         for link, expected in (
             ("https://www.youtube.com/embed/DXQ5gEDIhzE?start=90", "https://youtu.be/DXQ5gEDIhzE?t=90"),
@@ -2488,8 +2564,8 @@ class CapBoundaryTests(unittest.TestCase):
                 self.assertEqual(report_module._youtube_short_url(link), "https://youtu.be/DXQ5gEDIhzE")
 
     def test_only_a_real_timestamp_survives_the_rewrite(self):
-        # Junk in t=/start= must not be pasted into the rewritten link, and no
-        # other query key may ride along with a real timestamp.
+        # Invalid t=/start= values must not be copied into the rewritten link, and
+        # unrelated query keys must not be retained with a valid timestamp.
         for link in (
             "https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=abc",
             "https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=",
@@ -2516,7 +2592,7 @@ class CapBoundaryTests(unittest.TestCase):
                 self.assertEqual(report_module._youtube_short_url(link), expected)
 
     def test_a_timestamp_survives_with_or_without_a_share_tag(self):
-        # The two examples this rule was written for.
+        # The share tag can appear before or after the timestamp.
         for link, expected in (
             ("https://youtu.be/DXQ5gEDIhzE?si=oqg7fzNwpk9ivsOm&t=326", "https://youtu.be/DXQ5gEDIhzE?t=326"),
             ("https://youtu.be/DXQ5gEDIhzE?t=326&si=oqg7fzNwpk9ivsOm", "https://youtu.be/DXQ5gEDIhzE?t=326"),
@@ -2665,8 +2741,8 @@ class CapBoundaryTests(unittest.TestCase):
             dry_run=False,
             changes=changes,
         )
-        # Two renders are compared, and the header carries the wall-clock
-        # minute, so the clock has to hold still or this is a coin flip.
+        # Two renders are compared; freeze the clock so the header's
+        # minute-resolution timestamp cannot differ across them.
         with frozen_clock():
             full = render_report(info)
             self.assertEqual(full.count("| `[U:1:"), 150)  # No entries were dropped.
@@ -2679,12 +2755,11 @@ class RenderMemoTests(unittest.TestCase):
     """The per-run proof-link memo must never change what the report says."""
 
     def test_a_link_is_redacted_once_across_repeated_renders(self):
-        """Redacting a proof link twice for the same report is wasted work.
+        """Repeated links in one report should reuse the cached redaction result.
 
-        Redaction is the most expensive step in the renderer (it parses and
-        re-encodes URLs, decodes entities and walks nested layers) and it is a
-        pure function of the link text, so a second sighting must reuse the first
-        answer rather than recompute it.
+        Redaction may parse and re-encode URLs, decode entities, and inspect
+        nested layers. The result depends only on the link text, so repeated
+        references can use the first result instead of repeating that work.
         """
         change = Change(
             "[U:1:1]",
@@ -2703,10 +2778,11 @@ class RenderMemoTests(unittest.TestCase):
         self.assertEqual(redaction.call_count, 1)
 
     def test_the_memo_stops_growing_at_its_bound(self):
-        """A list full of distinct links cannot grow the memo without limit.
+        """The memo stays bounded without changing lookup results.
 
-        Past the bound, lookups still answer correctly -- they are simply not
-        retained -- so a report larger than the bound loses speed, never accuracy.
+        Entries beyond the cache limit are evaluated but not stored. A report
+        with more distinct links may take longer to render, but its output is
+        unchanged.
         """
         link_a, link_b = "https://a.invalid/1", "https://b.invalid/2"
         with mock.patch.object(report_module, "_MAX_EVIDENCE_STATUS_CACHE", 1):
@@ -2733,13 +2809,10 @@ class RenderMemoTests(unittest.TestCase):
         self.assertEqual(report_module._EVIDENCE_STATUS_CACHE, {})
 
     def test_a_render_that_does_not_finish_leaves_no_proof_text_either(self):
-        """The memo must be emptied on the way out, however the render ends.
+        """Clear the per-report memo even when rendering is interrupted.
 
-        Clearing it on the last line only honors the promise when nothing goes
-        wrong, and "nothing went wrong" is the case that does not need the
-        promise. Ctrl-C between the two renders -- the sync handles an interrupt
-        and exits 130 -- used to leave every proof link of a half-built report
-        sitting in a module global.
+        The patched length check raises after the memo is populated. The test
+        verifies cleanup runs before ``KeyboardInterrupt`` propagates.
         """
         info = RunInfo(
             database_path=Path("playerlist.garou3299.json"),
@@ -2760,11 +2833,11 @@ class RenderMemoTests(unittest.TestCase):
 
 
 class UnreadableRowTests(unittest.TestCase):
-    """Unusable rows upstream are named in the pull request, not just counted.
+    """Unusable upstream values are previewed in the report, not just counted.
 
-    It used to say how many there were and never what they said, so the one
-    question a reader has -- "was that player withdrawn, or is this my own
-    [U:1:1001] with a typo in it?" -- could not be answered from the PR.
+    The preview lets a reader inspect what could not be normalized. It does
+    not establish which SteamID the source intended to name or whether that
+    ID was meant to be removed.
     """
 
     def info(self, **kwargs):
@@ -2781,7 +2854,7 @@ class UnreadableRowTests(unittest.TestCase):
         self.assertIn("- Unusable ID in Vorobey hackerpolice: `[U:1:-836357311]`", body)
 
     def test_several_values_read_as_a_sentence(self):
-        """A reader scans this line; "a, b & c" is how a person writes one."""
+        """Format multiple examples as a comma-separated list with an ampersand before the final item."""
         body = render_report(
             self.info(
                 source_skipped=3,
@@ -2833,11 +2906,12 @@ class UnreadableRowTests(unittest.TestCase):
 
 
 class DatabaseWarningTests(unittest.TestCase):
-    """validate() warnings have to reach the reader.
+    """validate() warnings are part of the report shown to the reader.
 
-    They appeared only in the Actions log, and on a day upstream did not
-    change there is no pull request and nobody opens the log, so a bad entry
-    could sit in the file unnoticed indefinitely.
+    The workflow includes this report in the job summary and uses it as the
+    pull-request body when one is opened, so warnings remain visible on runs
+    with no changes to publish. CLI tests separately pin the warning wiring;
+    this class covers rendering.
     """
 
     def info(self, **kwargs):
@@ -2864,7 +2938,7 @@ class DatabaseWarningTests(unittest.TestCase):
         self.assertIn("**1 problem found in the Garou3299 database.**", body)
 
     def test_the_named_database_cannot_inject_markup(self):
-        """The name comes from a file name, which is data like any other."""
+        """The database label is derived from an untrusted file name."""
         info = RunInfo(
             database_path=Path("playerlist.<b>x.json"),
             source="https://example.invalid/list.json",
@@ -2903,16 +2977,16 @@ class DatabaseWarningTests(unittest.TestCase):
         self.assertIn("...and 5 more", body)
 
     def test_warnings_validate_dropped_are_still_counted(self):
-        """validate() stops collecting at its own cap; the total must not lie."""
+        """Include problems omitted by validate() when reporting the total."""
         body = render_report(self.info(database_warnings=("only one kept",), database_warnings_omitted=99))
         self.assertIn("100 problems found in", body)
         self.assertIn("...and 99 more", body)
 
     def test_one_problem_reads_as_one_problem(self):
-        """Both halves of the sentence agree with the count, not just the noun.
+        """Use singular wording for the count and follow-up text.
 
-        The count had a plural() and the sentence after it did not, so a
-        single problem announced itself as "1 problem ... these need a human".
+        The follow-up pronoun and requested action must agree with the
+        one-problem count.
         """
         body = render_report(self.info(database_warnings=("just the one",)))
         self.assertIn("**1 problem found in", body)
@@ -2933,9 +3007,10 @@ class DatabaseWarningTests(unittest.TestCase):
     def test_the_heading_counts_entries_when_one_warning_names_several(self):
         """One message can speak for several SteamIDs; the count follows them.
 
-        The 'cheater' + 'suspicious' warning lists every offender in one
+        The 'cheater' + 'suspicious' warning groups offenders in one
         sentence rather than repeating itself per entry, so counting lines
-        would announce three broken entries as one problem.
+        would announce three broken entries as one problem. Its display list
+        is bounded separately; this small case fits in full.
         """
         body = render_report(
             self.info(
@@ -2987,10 +3062,9 @@ class DatabaseWarningTests(unittest.TestCase):
     def test_warnings_cannot_push_the_report_over_the_byte_cap(self):
         """The warning block sits in the header, which the shrink steps cannot trim.
 
-        The budget is lowered rather than the fixture enlarged: a realistic
-        warning is ~120 characters, and the only values big enough to breach
-        the real cap land in the band where URL redaction is quadratic, which
-        costs the suite ~20 seconds to assert exactly this.
+        Lower the configured budget instead of building a large warning
+        fixture. The small input still exercises the final byte-budget fallback
+        without making the test depend on a particular redaction runtime.
         """
         warnings = tuple(f"[U:1:{n}] is marked both 'cheater' and 'suspicious'" for n in range(10))
         with mock.patch.object(report_module, "MAX_REPORT_BYTES", 400):

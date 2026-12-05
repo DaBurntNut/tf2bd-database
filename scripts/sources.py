@@ -1,13 +1,12 @@
-"""Vorobey hackerpolice list loading and indexing.
+"""Load, fetch, and index the Vorobey hackerpolice list.
 
-Downloads the cheater list from GitHub (with fallbacks), builds a SteamID
-index, and exposes it to the sync policy.
+The source loader accepts local files and HTTPS sources, with fallbacks, then
+builds a SteamID index for the sync policy.
 
-Everything in this module moves **bytes**, never decoded text, on the read
-and snapshot paths: the snapshot file must end up an exact replica of the
-original upstream file, and only bytes survive the round trip unchanged
-(text mode would translate CRLF, re-encoding could change escaping, a BOM
-could be dropped, ...). JSON parsing accepts bytes directly.
+Source loading and snapshot handling retain the original **bytes**, so the
+snapshot can be an exact replica of the upstream file (including CRLF, escapes,
+and a BOM). Parsing decodes a separate UTF-8 view of those bytes; the parsed
+structure is never serialized back to create the snapshot.
 """
 
 from __future__ import annotations
@@ -54,12 +53,12 @@ SOURCE_REPO_URL = "https://github.com/Nocrex/Tom/blob/main/playerlist.vorobey-ha
 # Enough unreadable values to recognize a pattern, not a second copy of a
 # broken file. The count beside them is always the true total.
 MAX_SKIPPED_EXAMPLES = 5
-# Longer than any real SteamID; past it the escaped preview is the honest form.
+# Longer than any canonical SteamID spelling; overlong unusable values use the escaped preview.
 MAX_SKIPPED_EXAMPLES_CHARS = 60
 
 
-# Fallback order: the first source that answers serves the file's raw bytes,
-# so the snapshot stays a byte-exact copy of the upstream list.
+# Fallback order: keep the file-content bytes from the first source that
+# resolves to a usable list, so the snapshot stays byte-exact.
 DEFAULT_SOURCES: tuple[str, ...] = (
     "https://raw.githubusercontent.com/Nocrex/Tom/refs/heads/main/playerlist.vorobey-hackerpolice.json",
     "https://github.com/Nocrex/Tom/raw/main/playerlist.vorobey-hackerpolice.json",
@@ -95,12 +94,11 @@ __all__ = [
 
 
 class SyncError(Exception):
-    """A user-facing failure (bad input, unreachable source) rather than a bug.
+    """An expected sync failure that can be reported to an operator.
 
-    ``details`` carries the specific lines behind a summarizing message --
-    "the file has 3 problems" is not actionable without knowing which three.
-    The caller that knows them attaches them; the top-level handler prints
-    them where a maintainer will see them.
+    ``details`` holds itemized context behind a summary such as "the file has
+    3 problems." Callers attach those lines; the sync CLI includes them in its
+    log and job summary, while other callers may report only the summary.
     """
 
     def __init__(self, *args: object, details: Sequence[str] = ()) -> None:
@@ -113,24 +111,24 @@ LOGGER = logging.getLogger("vorobey_sources")
 
 
 class _ShortReadError(OSError):
-    """A response body that ended before the length the server declared.
+    """A response body whose length differs from the length the server declared.
 
     Deliberately an OSError: the retry loop treats OSError as a transient
-    network failure, which is exactly what a cut-short transfer is. Returning
-    the partial bytes instead would either fail to parse (a confusing "not
-    valid JSON" for what was really a dropped connection) or -- if the file
-    happens to end in whitespace -- be snapshotted slightly cut short.
+    network failure. Returning mismatched bytes could produce a misleading
+    JSON parse error or, if they happen to form valid JSON, snapshot bytes
+    inconsistent with the server's declared response length.
     """
 
 
 def http_scheme(value: str) -> str:
-    """``"http"``, ``"https"``, or ``""`` when ``value`` is not a URL at all.
+    """Return lowercase ``"http"``/``"https"``, or ``""`` without an HTTP(S) scheme.
 
-    Schemes are case-insensitive (RFC 3986) and ``urllib`` lowercases them
-    before fetching, so ``HTTPS://host/x`` is a perfectly usable URL. Comparing
-    a lower-cased scheme keeps our own checks in step with the library's
-    instead of refusing a URL the fetch itself would have handled. A local path
-    has no scheme, so it answers ``""``.
+    This classifies schemes; an empty result does not mean the value is not a
+    URL (``ftp://`` also returns ``""``). Schemes are case-insensitive (RFC 3986)
+    and ``urllib`` lowercases them before fetching, so ``HTTPS://host/x`` is
+    classified as HTTP(S). Comparing a lower-cased scheme keeps our own checks
+    in step with the library's. A local path is not classified as HTTP(S), so
+    it also answers ``""``.
     """
     if len(value) > _MAX_URL_PARSE_CHARS:
         # Classify oversized URLs from the prefix without scanning untrusted input.
@@ -146,9 +144,9 @@ def http_scheme(value: str) -> str:
     return scheme if scheme in {"http", "https"} else ""
 
 
-# Headers that authenticate the caller and must never follow a redirect to a
-# different host. ``urllib`` copies every header onto the new request, unlike
-# ``requests`` and ``curl``, which drop these as soon as the host changes.
+# Headers that can carry authentication or session secrets. urllib's redirect
+# handler copies ordinary request headers (except Content-Length/Content-Type),
+# so remove these when _same_host considers the redirect a different endpoint.
 _CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "cookie2"})
 
 
@@ -157,7 +155,7 @@ def _same_host(first: str, second: str) -> bool:
     one, two = urllib.parse.urlparse(first), urllib.parse.urlparse(second)
     try:
         # A malformed port raises rather than comparing unequal.
-        ports = (one.port or 443, two.port or 443)
+        ports = (443 if one.port is None else one.port, 443 if two.port is None else two.port)
     except ValueError:
         return False
     # ``hostname`` is already lower-cased by urlparse (unlike ``netloc``), so
@@ -166,21 +164,23 @@ def _same_host(first: str, second: str) -> bool:
 
 
 class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Follow redirects, but never downgrade, and never carry credentials off-host.
+    """Follow HTTPS redirects without downgrading or forwarding credentials
+    to a target that fails the host/port check.
 
-    ``urllib`` happily follows an ``https://`` -> ``http://`` redirect, which
-    would let anything on the network path swap the list we are about to
-    snapshot (and act on: promotions come from this file). Refusing the
-    downgrade keeps every fetched byte HTTPS-protected end to end.
+    ``urllib`` follows ``https://`` to ``http://`` redirects by default.
+    Rejecting those downgrades keeps the redirected fetch on HTTPS; current
+    membership drives promotions and the snapshot difference used for demotion.
 
-    It also copies every request header onto the redirected request, including
-    ``Authorization``. A redirect may legitimately leave the host GitHub blob
+    The base redirect handler copies ordinary request headers onto the next
+    request, including ``Authorization`` (except ``Content-Length`` and
+    ``Content-Type``). A redirect may legitimately leave the host GitHub blob
     downloads land on ``objects.githubusercontent.com`` and other storage
-    hosts, so the target cannot be restricted without breaking the fetch; what
-    can be restricted is what travels with it. The fetch sends no credentials
-    today, so this changes nothing now -- it is here so that adding a token
-    later (for the API rate limit, the obvious next step) cannot silently hand
-    that token to whatever host a redirect names.
+    hosts, so restricting the target to the original host would break valid
+    fetches. Instead, this handler strips the listed auth/cookie headers when
+    ``_same_host`` treats the target's hostname/port as different. The fetch
+    code does not configure application authentication or cookies today; this
+    guard prevents a future credential header from silently reaching a redirect
+    target.
     """
 
     def redirect_request(
@@ -213,45 +213,46 @@ _OPENER = urllib.request.build_opener(_HttpsOnlyRedirectHandler)
 
 
 def _declared_length(response: object) -> int | None:
-    """Usable ``Content-Length`` of a response, or ``None`` when absent/invalid."""
+    """Return the parsed length, an over-limit sentinel, or ``None`` if absent/invalid."""
     response_headers = getattr(response, "headers", None)
     declared = response_headers.get("Content-Length") if response_headers is not None else None
     # Accept only ASCII digits in Content-Length.
     if isinstance(declared, str) and declared.isascii() and declared.isdigit():
-        # Bound the digits before int(): a hostile header with thousands of
-        # digits would otherwise trip Python's int-conversion limit and turn a
-        # malformed header into a ValueError traceback. Ten digits is ~10 GB,
-        # far beyond the byte cap, so a longer value is simply "too large".
+        # Bound significant digits before int(): a hostile header with thousands
+        # of nonzero digits could exceed Python's conversion limit. Ten significant
+        # digits can describe almost 10 GB, already above the byte cap; longer
+        # values are represented by an over-limit sentinel. Leading zeros do not
+        # count toward this bound.
         significant = declared.lstrip("0") or "0"
         return int(significant) if len(significant) <= 10 else MAX_SOURCE_BYTES + 1
     return None
 
 
 def _unusable_preview(value: Any) -> str:
-    """How an unusable steamid is shown to a reader.
+    """Return a readable preview of an unusable SteamID value.
 
-    A plain printable string is shown as written -- ``[U:1:-836357311]`` is
-    what the reader will search the file for, and quoting it as a Python
-    repr only gets in the way. Anything else (a number, an object, a value
-    carrying control or direction-changing characters) goes through the
-    bounded, escaped preview, which is also what keeps this safe.
+    A short printable string is shown as written so a reader can search for
+    it in the source file. Other values go through ``_shown``, which bounds
+    string previews, summarizes JSON containers, and makes control characters
+    visible in string representations.
     """
     if isinstance(value, str) and value.isprintable() and len(value) <= MAX_SKIPPED_EXAMPLES_CHARS:
         return value
     return _shown(value)
 
 
-_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}")
+_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}", re.ASCII)
 
 
 def _document_stamp(document: dict[str, Any]) -> str:
-    """The build date a hackerpolice document claims for itself, or "".
+    """Return the first date-shaped substring in ``file_info.title``, or "".
 
-    Upstream writes its own build time into ``file_info.title``, e.g.
-    ``vorobey-hackerpolice - 2026-11-22 15:10:00``. Every shape that is not
-    exactly that yields "", because this is their text and not ours: a
-    missing key, a renamed field or a reformatted title must leave the
-    sentence that reports it simply saying nothing, never guessing a date.
+    The upstream title usually looks like
+    ``vorobey-hackerpolice - 2026-11-22 15:10:00``. This extractor searches
+    any string-valued title for the first ``YYYY-MM-DD`` substring; it does
+    not require that title format or validate whether the numbers form a real
+    calendar date. Missing/non-string values and titles with no such substring
+    yield "". The result is a reported upstream claim, not a verified date.
     """
     file_info = document.get("file_info")
     title = file_info.get("title") if isinstance(file_info, dict) else None
@@ -261,41 +262,33 @@ def _document_stamp(document: dict[str, Any]) -> str:
 
 @dataclass(frozen=True)
 class HackerpoliceIndex:
-    """Vorobey entries keyed by canonical SteamID.
+    """Index upstream entries by canonical SteamID.
 
-    The upstream list is a cheater list and nothing else: every entry has
-    carried the ``cheater`` attribute for as long as the list has existed,
-    and it is not expected to carry anything else. This index therefore
-    reads ``steamid`` and ignores attributes entirely -- being listed is the
-    whole signal, whether an entry says ``cheater``, says nothing, or says
-    something unexpected. Only ``proof`` is read, and only to show evidence
-    links in the pull request.
+    The sync treats membership by SteamID as its signal and does not inspect
+    upstream ``attributes``. The entry's ``proof`` values are consulted later
+    only for display in the promotion rows' evidence column.
     """
 
     by_steamid: dict[str, dict[str, Any]]
     total: int
     skipped: int
-    # Previews of the values that could not be read. A reader comparing one
-    # of these against the removed list can see at a glance that a row was
-    # mistyped rather than withdrawn -- which is the whole question when
-    # demotion is held back.
+    # Previews of the values that could not be read. They let a maintainer
+    # inspect why an upstream row was skipped and decide whether it looks like
+    # malformed data; the sync cannot infer whether the source intended a
+    # removal from an unusable value.
     skipped_examples: tuple[str, ...] = ()
-    # The day the list says it was built, as ``YYYY-MM-DD``, or "" when the
-    # document does not say. Upstream stamps every version it publishes, and
-    # the snapshot stores those bytes verbatim, so the stamp on a snapshot
-    # names the version the bot is comparing against. It is upstream's claim
-    # rather than a measurement of ours, so it is only ever reported, never
-    # used to decide anything.
+    # The first YYYY-MM-DD-shaped substring in file_info.title, or "" if
+    # there is none. It need not match a fixed title format and is not checked
+    # as a calendar date. The report treats it as an upstream claim, never as
+    # a value used to decide anything.
     stamp: str = ""
 
     @classmethod
     def build(cls, document: dict[str, Any], *, what: str = "the Vorobey hackerpolice list") -> HackerpoliceIndex:
-        """Index a hackerpolice-shaped document.
+        """Index a document's usable player entries by canonical SteamID.
 
-        ``what`` names the document in the error. This class indexes BOTH the
-        live upstream list and the previous snapshot, and a snapshot with no
-        'players' array used to be reported as a broken upstream list -- sending
-        the operator to look at a file that was perfectly fine.
+        ``what`` identifies the document in validation errors. The same
+        builder handles the live upstream list and the previous snapshot.
         """
         entries = document.get("players")
         if not isinstance(entries, list):
@@ -327,11 +320,12 @@ def added_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) -> s
 
 
 def removed_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) -> set[str]:
-    """SteamIDs that were in the previous snapshot but are gone now.
+    """IDs in the previous snapshot but absent from the current usable index.
 
     This set -- and only this set -- may be demoted in the Garou database.
-    IDs absent from both lists (e.g. manually added cheaters) are not in it,
-    and IDs added upstream since the snapshot are not either.
+    IDs absent from both indexes are not in it, regardless of how a matching
+    local entry was created; IDs added upstream since the snapshot are not in
+    it either.
     """
     return previous.by_steamid.keys() - current.by_steamid.keys()
 
@@ -339,11 +333,11 @@ def removed_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) ->
 def _parse_document(raw: bytes, source: str) -> dict[str, Any]:
     """Parse raw bytes as a playerlist document, raising SyncError.
 
-    The bytes are decoded here, once, so the error can name the actual
-    problem: handing raw bytes to ``json`` reports any non-UTF-8 file as
-    "not valid JSON", which sends the operator looking for a syntax error in
-    a file that is actually in the wrong encoding. UTF-8 with or without a
-    BOM is accepted, matching ``playerlist.load``.
+    Decode explicitly here to enforce the tool's UTF-8-only input contract and
+    report an encoding error before JSON parsing. The caller retains the byte
+    buffer separately; GitHub API envelopes are unwrapped to file-content bytes
+    before snapshotting. UTF-8 with or without a BOM is accepted, matching
+    ``playerlist.load``.
     """
     try:
         text = raw.decode("utf-8-sig")
@@ -352,8 +346,9 @@ def _parse_document(raw: bytes, source: str) -> dict[str, Any]:
     try:
         document = strict_json_loads(text)
     except (RecursionError, ValueError) as exc:
-        # Both failure classes, exactly as strict_json_loads can raise; its
-        # docstring explains why those two and not JSONDecodeError too.
+        # Syntax, duplicate-key, and strict-number errors are ValueError;
+        # excessive nesting can raise RecursionError; JSONDecodeError is
+        # already a ValueError.
         # Duplicate-key errors may quote untrusted keys, so redact the detail.
         detail = _one_line(no_surrogates(redact_urls_in_text(str(exc))))
         raise SyncError(f"{_redact_source(source)} is not valid JSON: {detail}") from exc
@@ -365,15 +360,15 @@ def _parse_document(raw: bytes, source: str) -> dict[str, Any]:
 def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
     """Load the previous hackerpolice snapshot, or ``None`` if there is none.
 
-    Returns the index and the file's raw bytes. A missing snapshot is not an
-    error: it just means "no baseline yet", so no removal can be proven and
-    demotion must be skipped for this run. A snapshot that exists but is
-    unreadable IS an error -- guessing here could demote the wrong players,
-    so the run aborts instead. The file is read once, as bytes, and the index
-    is parsed from exactly the bytes handed back.
+    Returns the index and the file's raw bytes. A missing snapshot means no
+    baseline is available, so the run cannot prove removals and skips demotion.
+    An existing but unreadable snapshot raises ``SyncError`` rather than
+    allowing demotion against an uncertain baseline. The file is read once;
+    the returned index is parsed from those same bytes.
     """
     try:
-        # Resolve symlinks without requiring the final target to exist; this also detects loops.
+        # Resolve without requiring a target to exist. Some pathlib versions report
+        # loops here; stat() below also catches them where resolve() defers to the OS.
         path.resolve(strict=False)
         # Unencodable paths cannot name a snapshot; preserve the missing-file behavior.
         # Use stat(), not exists(), so permission and I/O errors are not treated as missing.
@@ -396,31 +391,27 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
     return HackerpoliceIndex.build(document, what=f"the previous snapshot {display_path(path)}"), raw
 
 
-# Match credential-like parameter names broadly; false positives are safer than
-# leaks. The vocabulary is shared with the diagnostic redactor so the two cannot
-# drift apart: no case-folding limit here, because a query name reaches us
-# straight off the wire and ``KEY`` spelled with a Kelvin sign must still match.
+# Match credential-like parameter names broadly to avoid leaving tokens in output.
+# The shared normalizer and marker vocabulary keep URL and diagnostic redaction
+# consistent; substring matches may also classify benign names as sensitive.
 _SECRET_QUERY_PARAM = re.compile(CREDENTIAL_NAME_MARKERS, re.IGNORECASE)
 _SAFE_QUERY_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 
-# Three more published verdicts, each written out once for the same reason as
-# NESTED_URL_TOO_DEEP above.
+# Stable omission messages for malformed URLs, excessive encoding, and
+# queries with more fields than the parser is allowed to inspect.
 _MALFORMED_URL = "[malformed URL omitted]"
 _URL_TOO_DEEPLY_ENCODED = "[URL omitted: too deeply encoded to inspect safely]"
-# ``parse_qsl`` raises ValueError past its field limit. Failing closed here
-# keeps a hostile query from escaping redaction as a traceback; today the
-# 4,096-character URL cap makes that unreachable, so this is a guarantee for
-# the future rather than a branch anyone can hit.
+# Message used if ``parse_qsl`` exceeds its parameter-count limit.
 _QUERY_TOO_MANY_FIELDS = "[query omitted: too many parameters to inspect safely]"
 
 
 def _normalized_query_name(name: str) -> str | None:
     """Remove invisible/control/separator characters before checking a key name.
 
-    URL-decoding can reveal a tab, newline, zero-width character or other
-    Unicode format character embedded in a sensitive name (``to%0Aken``).
-    Some servers normalize these before looking up credentials; redaction must
-    use at least as broad a normalization so encoding cannot bypass it.
+    URL-decoding can reveal a tab, newline, zero-width character, or other
+    Unicode format character inside a sensitive name such as ``to%0Aken``.
+    The shared name normalizer removes these characters before marker matching,
+    so they cannot split a credential marker and bypass this check.
     """
     decoded = name
     # Inspect bounded additional percent/HTML decoding layers for obfuscated keys and delimiters.
@@ -470,36 +461,16 @@ _QUERY_PARAM_IN_TEXT = re.compile(
     # secret, not a prefix of it.
     r"(?P<value>[^&;#]*)"
 )
-# Catch userinfo that the URL patterns above cannot match as a single token:
-# a line break (urlsplit ignores raw newlines) or a quote, angle bracket or
-# backtick. Those quoting characters delimit URLs in prose and markup, which is
-# why the patterns above stop at them -- but ``'`` is a legal sub-delimiter in
-# userinfo (RFC 3986), so a password beside one used to survive the scan
-# (``https://us'er:SECRET@h``), including by prefixing a quote to reach a line
-# break. One pattern covers both: anything between ``//`` and ``@`` is dropped
-# whole rather than parsed.
+# Handle userinfo when whitespace or quoting characters split a URL before
+# ``urlsplit`` can parse its authority. Quotes, angle brackets, and backticks
+# may delimit URLs in prose but can also appear inside userinfo; the closing
+# ``@`` may be percent-encoded. Redact the whole span rather than parsing it.
 #
-# The run before the break character must exclude break characters itself.
-# Spelling it ``[^/@?#]*[<>"'`\s]+[^/@?#]*@`` instead lets a blank match either
-# the class or the repeat, so a run of blanks with no closing ``@`` costs cubic
-# time -- 2,000 characters took 42 seconds, and ``proof`` strings arrive from
-# the upstream list. Anchoring on the first break character keeps the matched
-# span identical while leaving only one way to divide the text.
-#
-# The ``//`` is optional after an explicit ``http:``/``https:``, because the
-# slashes are not what hides the credential: ``https:user name:SECRET@h.test``
-# has no authority for ``urlsplit`` to parse, no ``//`` for the pattern above,
-# and a blank that stops ``_HTTP_URL_WITH_AT_IN_TEXT`` -- so the password rode
-# through into the pull request body. Only ``http``/``https`` may drop the
-# slashes: allowing it for any scheme would turn ordinary prose such as
-# ``note: jane doe@example.com`` into a redacted span.
-#
-# The closing ``@`` may also be percent-encoded, at any number of layers
-# (``%40``, ``%2540``, ...): the blank already stopped every pattern that
-# parses the string as one URL, and ``_netloc_without_encoded_userinfo`` --
-# which does decode ``%40`` -- never sees it, because the blank split the
-# token before parsing. Whoever decodes the string later still reads a
-# password, so the span is dropped here as well.
+# The no-``//`` form is restricted to HTTP(S). For example, ``https:user
+# name:SECRET@host`` has no authority for ``urlsplit`` to inspect, while
+# treating ``note: jane doe@example.com`` as a URL would redact ordinary prose.
+# The first character class excludes split characters to avoid overlapping
+# backtracking on malformed text with no closing ``@``.
 _SPLIT_USERINFO_IN_TEXT = re.compile(
     r"(?P<prefix>(?:[a-z][a-z0-9+.-]*:)?//|https?:)[^/@?#<>\"'`\s]*[<>\"'`\s][^/@?#]*(?:@|%(?:25)*40)",
     re.IGNORECASE | re.ASCII,
@@ -507,7 +478,7 @@ _SPLIT_USERINFO_IN_TEXT = re.compile(
 
 
 def _one_line(value: str) -> str:
-    """Percent-encode controls, separators, and every Unicode format character.
+    """Percent-encode controls, line/paragraph separators, and format characters.
 
     Format characters include zero-width joiners/non-joiners. They are kept in
     player names where they can be meaningful, but must be visible when they
@@ -581,11 +552,11 @@ def _redact_nested_url(value: str, depth: int) -> str:
 def _sanitized_pairs(items: list[tuple[str, str]], depth: int) -> tuple[list[tuple[str, str]], bool]:
     """Replace secret values and redact nested URLs, reporting whether anything changed.
 
-    Shared by the query string and the fragment, which carry the same kind of
-    parameter. Sanitized before ``urlencode``: one lone surrogate in a name or a
-    value would raise instead of redacting. The change flag lets ordinary URLs
-    keep their original spelling and encoding untouched. ``depth`` bounds
-    recursive URL nesting.
+    Query strings and fragments can both contain credential-bearing
+    key-value pairs. Sanitize them before ``urlencode``: a lone surrogate in a
+    name or value would make encoding fail before the pair could be redacted.
+    The change flag lets ordinary URLs keep their original spelling and
+    encoding. ``depth`` bounds recursive URL nesting.
     """
     safe_items: list[tuple[str, str]] = []
     changed = False
@@ -693,25 +664,28 @@ def _redacted_fragment(fragment: str, depth: int) -> str:
 
 
 def _fit_url_for_display(shown: str) -> str:
-    """Make a redacted URL safe to print, on one line and within the display cap."""
-    shown = redact_diagnostic_text(_one_line(no_surrogates(shown)))
+    """Make a redacted URL one-line and no longer than the cap plus a cut marker."""
+    shown = _one_line(redact_diagnostic_text(no_surrogates(shown)))
     return shown if len(shown) <= MAX_URL_DISPLAY_CHARS else shown[:MAX_URL_DISPLAY_CHARS] + "…"
 
 
 def _redact_url(url: str, depth: int) -> str:
-    """Hide credentials in a URL before it is logged or published.
+    """Hide recognized URL credentials before a URL is logged or published.
 
     A ``--source`` or upstream proof URL may carry a token, either in the
-    userinfo (``https://user:token@…``) or in a query parameter
-    (``…?token=…``, ``…?X-Amz-Signature=…``), and this bot's output ends up in
-    logs and in a public pull request body: the scheme/host/path are enough to
-    debug a fetch, the secret is not. Everything else is left exactly as it was,
-    so the line still identifies what was fetched. Oversized URLs are omitted
-    before parsing: even a giant path need not be scanned to display a truncated
-    link, and a giant query could make ``parse_qsl`` allocate millions of pairs.
+    userinfo (``https://user:token@…``) or in a sensitive-named query/fragment
+    parameter (``…?token=…``, ``…?X-Amz-Signature=…``), and this bot's output
+    ends up in logs and in a public pull request body. Ordinary URLs that need
+    no sanitization and fit the display bound keep their original spelling.
+    Otherwise, parsed components may be rebuilt, and unaffected casing,
+    escaping or parameter formatting can be normalized. Oversized URLs are
+    omitted before parsing: even a giant path need not be scanned to display a
+    truncated link, and a giant query could
+    make ``parse_qsl`` allocate millions of pairs.
 
-    Anything that cannot be shown to be credential-free is omitted rather than
-    guessed at, so each step below either narrows the URL or gives up on it.
+    URL forms the parser cannot safely inspect, or values beyond the inspection
+    bounds, fail closed rather than being guessed at. This is pattern-based
+    sanitization; it does not identify arbitrary unlabelled secret values.
     """
     if len(url) > _MAX_URL_PARSE_CHARS:
         return "[URL omitted: too long to inspect safely]"
@@ -891,13 +865,14 @@ def _redact_urls_in_text(
 
 
 def redact_urls_in_text(text: str) -> str:
-    """Redact URL credentials and common bare secrets in untrusted prose.
+    """Redact recognized URL credentials and credential-like fields in prose.
 
-    Apply this once per value. It rewrites rather than deletes -- a bare
-    ``?token`` becomes ``?token=REDACTED`` -- so its output is a different
-    document that a second pass may legitimately parse differently, and the
-    function is not a fixed point. One pass is what every caller does and is
-    what the guarantee covers: no secret value survives it.
+    Apply this to the original value and treat the result as display text. It
+    rewrites rather than deletes -- a bare ``?token`` becomes
+    ``?token=REDACTED`` -- so a second pass may parse the changed text
+    differently; the result is not necessarily a fixed point. Redaction uses
+    recognized patterns and bounded decoding, not a general scan for arbitrary
+    unlabelled or deeply encoded secrets.
     """
     return redact_diagnostic_text(_redact_urls_in_text(text, 0))
 
@@ -946,9 +921,8 @@ def _safe_fetch_error(exc: Exception) -> str:
     return type(exc).__name__
 
 
-# 429 means "ask again later" and 5xx is the server's own failure; both can
-# succeed on the next attempt. Every other 4xx is a statement about the
-# request itself and will answer the same way however often it is repeated.
+# This client retries 429 and 5xx responses. Other 4xx statuses are treated
+# as non-retryable, so the caller proceeds to its next fallback.
 TOO_MANY_REQUESTS = 429
 SERVER_ERRORS = range(500, 600)
 
@@ -961,10 +935,9 @@ def _is_retryable_status(code: int) -> bool:
 def _pause_before_retry(attempt: int, exc: Exception) -> None:
     """Back off before the next attempt, or return at once after the last one.
 
-    Every transient branch of the fetch loop needs the same three steps, and
-    the "is there another attempt?" guard is the one that matters: without it
-    the final failure still sleeps, delaying the fallback to the next source
-    for no reason.
+    Centralize the attempt limit, retry log, and delay so each transient-error
+    path uses the same behavior. Do not sleep after the final failure; no retry
+    will follow, and the fallback would be delayed.
     """
     if attempt >= FETCH_ATTEMPTS:
         return
@@ -982,9 +955,8 @@ def _pause_before_retry(attempt: int, exc: Exception) -> None:
 def _fetch_bytes(url: str) -> bytes:
     """GET an HTTPS URL and return the body bytes VERBATIM, retrying transient failures.
 
-    Permanent client errors (4xx other than 429) are not retried -- they
-    will fail identically on every attempt, and the caller falls back to
-    the next source instead.
+    Client errors other than 429 are treated as non-retryable, so the caller
+    proceeds to its next fallback instead of repeating the request.
 
     Only ``https://`` is fetched (bytes over plain HTTP are not trustworthy,
     and this file decides promotions); a local path is the offline option.
@@ -1019,7 +991,7 @@ def _fetch_bytes(url: str) -> bytes:
             if len(body) > MAX_SOURCE_BYTES:
                 raise _too_large(url)
             if declared is not None and not chunked and len(body) != declared:
-                # Retry if a declared response body ends early.
+                # Retry when the body length disagrees with Content-Length.
                 raise _ShortReadError(f"received {len(body):,} of {declared:,} bytes")
             return body
         except urllib.error.HTTPError as exc:
@@ -1029,7 +1001,7 @@ def _fetch_bytes(url: str) -> bytes:
                     exc.close()
             last_error = exc
             if not _is_retryable_status(exc.code):
-                break  # Permanent: this URL will answer the same way. Next source.
+                break  # Non-retryable status: return to the fallback logic.
             _pause_before_retry(attempt, exc)
         except (OSError, http.client.IncompleteRead) as exc:
             # Transient: network and socket errors, a cut-short transfer
@@ -1045,21 +1017,21 @@ def _fetch_bytes(url: str) -> bytes:
     raise SyncError(f"could not fetch {redact_url(url)}: {reason}")
 
 
-# ``scheme:`` prefixes that name a URL rather than a Windows drive letter.
+# Known URL schemes that should not be mistaken for local paths. HTTP(S) is handled separately.
 _RESERVED_URL_SCHEMES = frozenset(
     {"http", "https", "ftp", "ftps", "file", "data", "ssh", "git", "sftp", "gopher", "ws", "wss"}
 )
 
 
 def _looks_like_url(value: str) -> bool:
-    """True when ``value`` uses a real URL scheme instead of naming a local file.
+    """True for a recognized non-HTTP(S) URL scheme, not a local path.
 
-    Only ``http(s)`` is ever fetched, but anything carrying a scheme must be
-    REPORTED as a URL: ``ftp://host/list.json`` used to fall through to the
-    local-file path and fail with "cannot read ftp://...: No such file or
-    directory", which sent the operator looking for a missing file. A Windows
-    drive path (``C:\\list.json``) is a single character before the colon, and
-    the schemes above are never drive letters, so neither is misclassified.
+    Only HTTPS is fetched. Plain HTTP is rejected by ``_fetch_bytes``; the
+    recognized non-HTTP(S) schemes such as ``ftp://`` are refused here instead
+    of being read as local paths. This finite list does not catch every possible
+    URI scheme: an unlisted scheme-like prefix follows the local-path path. A
+    Windows drive path (``C:\\list.json``) has a single character before the
+    colon and is therefore left for the local-file path.
     """
     scheme = value.partition(":")[0]
     if not scheme or len(scheme) == 1 or http_scheme(value):
@@ -1094,13 +1066,12 @@ def _read_bytes(source: str) -> bytes:
 
 
 def _unwrap_github_contents_envelope(document: dict[str, Any]) -> bytes | None:
-    """Decode a GitHub Contents/Blob API envelope to the file bytes it wraps.
+    """Decode the base64 file content in a GitHub JSON API envelope.
 
-    Blob endpoints return the file itself, but a Contents/Blob response can
-    also be a JSON envelope with the file base64-encoded in ``content``.
-    Unwrapping it
-    keeps the API fallback usable AND keeps the snapshot an exact copy of
-    the file (the envelope itself is never written anywhere).
+    Contents and Git Blob API responses can wrap the file in a JSON envelope
+    with base64-encoded ``content``. A ``download_url`` may instead return raw
+    file bytes. Returning the decoded content keeps the snapshot tied to the
+    file itself rather than to an API envelope.
     """
     content = document.get("content")
     if document.get("encoding") != "base64" or not isinstance(content, str):
@@ -1110,23 +1081,22 @@ def _unwrap_github_contents_envelope(document: dict[str, Any]) -> bytes | None:
         compact = content.translate(str.maketrans("", "", " \t\r\n"))
         decoded = base64.b64decode(compact, validate=True)
     except ValueError:
-        # binascii.Error, which b64decode raises for a non-Base64 character,
-        # subclasses ValueError; catching both would name one thing twice.
+        # Malformed Base64 raises ``binascii.Error``, a subclass of
+        # ``ValueError``, so this handler covers it.
         return None
-    # The Contents API omits large file content; try download_url or the Git Blob endpoint.
+    # ``None`` lets the caller try a download URL or Git Blob endpoint when no usable inline bytes exist.
     return decoded or None
 
 
 def _github_blob_url(source: str, sha: Any) -> str | None:
-    """Git Blob API URL for a GitHub Contents API response, or ``None``.
+    """Return the Git Blob API URL for a Contents response, or ``None``.
 
-    The Contents API stops returning ``content`` for files over ~1 MB (this
-    list is ~2 MB), so the blob endpoint is the only API strategy that
-    still works -- and the only one that does not depend on
-    ``raw.githubusercontent.com`` being reachable, which makes it a genuinely
-    independent fallback rather than a second link to the same host.
+    The Contents API may omit inline content for large files. The Git Blob
+    endpoint is an API fallback that does not depend on
+    ``raw.githubusercontent.com`` being reachable when a ``download_url`` on
+    that host cannot be fetched.
     """
-    if not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{40,64}", sha) is None:
+    if not isinstance(sha, str) or re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha) is None:
         return None
     parsed = urllib.parse.urlparse(source)
     if parsed.hostname != "api.github.com":
@@ -1219,10 +1189,15 @@ def _resolve_indirect_document(document: dict[str, Any], source: str) -> tuple[d
             parsed = _parse_document(body, candidate)
         except SyncError:
             continue
+
+        # The candidate may be the file itself; reuse its parsed document rather
+        # than decoding the same bytes again through _document_from().
+        if isinstance(parsed.get("players"), list) and _has_usable_steamids(parsed):
+            return parsed, body
+
         # A blob response may itself be a base64 envelope.
-        for payload in (body, _unwrap_github_contents_envelope(parsed)):
-            if payload is None:
-                continue
+        payload = _unwrap_github_contents_envelope(parsed)
+        if payload is not None:
             resolved = _document_from(payload, source)
             if resolved is not None:
                 return resolved
@@ -1238,12 +1213,11 @@ def _has_usable_steamids(document: dict[str, Any]) -> bool:
 
 
 def load_first_available_raw(sources: Iterable[str]) -> tuple[dict[str, Any], str, bytes]:
-    """Return the parsed document, source name, and RAW bytes of the first usable source.
+    """Return the parsed document, source name, and file-content bytes.
 
-    The raw bytes are what gets written to the snapshot file, so the
-    snapshot is an exact replica of the original upstream file -- same
-    bytes, guaranteed by construction: nothing is ever decoded, parsed and
-    re-serialized on the way to the snapshot.
+    Parsing decodes a separate UTF-8 view. For a GitHub API envelope, this
+    function unwraps the file bytes before returning; it never serializes the
+    parsed structure to create the snapshot buffer.
     """
     failures: list[str] = []
     for source in sources:
@@ -1269,9 +1243,9 @@ def load_first_available_raw(sources: Iterable[str]) -> tuple[dict[str, Any], st
             failures.append(f"{_redact_source(source)}: no usable SteamIDs in its 'players' array")
             continue
         if failures:
-            # A failover that nobody reports looks exactly like a healthy run: the
-            # only trace is a different URL on the report's "Fetched from" line.
-            # Say it out loud so a broken upstream shows up in the nightly log.
+            # A fallback can otherwise look like a healthy fetch: the report
+            # records only the selected source. Log failed sources and the
+            # chosen fallback explicitly.
             for failure in failures:
                 LOGGER.warning("Skipped an unusable source: %s", failure)
             LOGGER.warning("Fell back to source %s.", _redact_source(source))

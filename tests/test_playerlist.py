@@ -52,10 +52,11 @@ class NormalizeSteamIdTests(unittest.TestCase):
         self.assertIsNone(playerlist_module._bounded_int("²"))  # Defensive guard; normal input cannot reach this case.
 
     def test_account_id_one_is_the_lowest_usable_steamid(self):
-        """The test above pins the id just below the range; this pins the first
-        id inside it, in every notation. Without it, narrowing either range
-        check to ``1 < account`` passes the entire suite while quietly dropping
-        a real player from the list.
+        """Pin the lowest accepted account ID in each supported notation.
+
+        The test above covers the value below the valid range. This test
+        detects an accidental change from ``account >= 1`` to ``account > 1``,
+        which would reject the valid account ID 1.
         """
         for probe in (
             1,
@@ -73,9 +74,12 @@ class NormalizeSteamIdTests(unittest.TestCase):
                 self.assertEqual(normalize_steamid(probe), "[U:1:1]")
 
     def test_non_ascii_digits_are_rejected_not_crashed(self):
-        """Regression: "²".isdigit() is True but int("²") raises, so a single
-        corrupted SteamID used to crash the whole run; "١٢٣" was silently
-        accepted and minted [U:1:123]. Both are now simply unusable."""
+        """Reject Unicode digits before they can crash or alias a SteamID.
+
+        ``"²".isdigit()`` is true even though ``int("²")`` raises. Arabic-Indic
+        digits convert to integers, so accepting them would alias ASCII IDs.
+        Both cases must be rejected by the ASCII-only parser.
+        """
         for probe in (
             "²",
             "1²3",
@@ -209,7 +213,7 @@ class NormalizeSteamIdTests(unittest.TestCase):
         self.assertIsNone(normalize_steamid(int("9" * 400)))
 
     def test_steam_history_url(self):
-        # SteamHistory uses the same SteamID64 on its /id/ page.
+        # The generated /id/ URL uses SteamID64.
         self.assertEqual(steam_history_url("[U:1:269327660]"), "https://steamhistory.net/id/76561198229593388")
         self.assertEqual(steam_history_url("STEAM_0:1:865008"), "https://steamhistory.net/id/76561197961995745")
         self.assertEqual(steam_history_url(76561198229593388), "https://steamhistory.net/id/76561198229593388")
@@ -226,11 +230,11 @@ class AttributeTests(unittest.TestCase):
         self.assertEqual(order_attributes(["zeta", "racist", "cheater"]), ["cheater", "racist", "zeta"])
 
     def test_the_canonical_attribute_order_is_pinned(self):
-        """The order is part of the byte-identical-file guarantee.
+        """Pin the attribute order used when serializing the playerlist.
 
-        A single-element assertion cannot see an order, and nothing compared
-        suspicious with racist: typo-ing either name in ATTRIBUTE_ORDER left
-        the suite green while quietly reordering every future write.
+        The assertions cover the complete declared order, the order of
+        recognized attributes, and alphabetical placement of unknown tags.
+        This order affects the serialized output even when the data is equal.
         """
         self.assertEqual(ATTRIBUTE_ORDER, ("cheater", "suspicious", "exploiter", "racist"))
         self.assertEqual(order_attributes(list(reversed(ATTRIBUTE_ORDER))), list(ATTRIBUTE_ORDER))
@@ -242,10 +246,11 @@ class AttributeTests(unittest.TestCase):
         )
 
     def test_every_known_attribute_is_known_to_the_validator(self):
-        """No known attribute may draw an 'unknown attribute' warning.
+        """Check that each schema tag is recognized by the validator.
 
-        Split over two entries because 'cheater' and 'suspicious' on one
-        SteamID is itself a warning; all four names are still exercised.
+        ``cheater`` and ``suspicious`` together are a separate contradiction
+        warning, so the fixture uses two entries to exercise all four tags
+        without introducing that warning.
         """
         self.assertEqual(KNOWN_ATTRIBUTES, frozenset({"cheater", "suspicious", "exploiter", "racist"}))
         result = validate(
@@ -298,10 +303,11 @@ class SerializationTests(unittest.TestCase):
         self.assertEqual(dumps(json.loads(rendered)), rendered)
 
     def test_keys_are_written_in_sorted_order(self):
-        """The committed file is key-sorted; an unsorted dump would rewrite it.
+        """Assert that ``dumps`` sorts keys at the top level and in nested objects.
 
-        Nothing else pins this down: dict equality ignores order, so a dump that
-        kept insertion order would still round-trip and still parse.
+        JSON object equality ignores key order, so a round-trip assertion would
+        not detect a change to insertion-order serialization. These assertions
+        use deliberately unsorted input and compare the rendered key positions.
         """
         rendered = dumps({"z": 1, "players": [], "a": {"y": 2, "b": 3}})
         self.assertLess(rendered.index('"a"'), rendered.index('"players"'))
@@ -331,7 +337,7 @@ class SerializationTests(unittest.TestCase):
 
 
 class StrictJsonTests(unittest.TestCase):
-    """What the standard library accepts but standard JSON does not."""
+    """Test strict JSON parsing and numeric-safety limits."""
 
     def test_nan_and_infinity_are_refused(self):
         for body in ('{"t": NaN}', '{"t": Infinity}', '{"t": -Infinity}', '{"t": [1, NaN]}'):
@@ -345,11 +351,10 @@ class StrictJsonTests(unittest.TestCase):
                 strict_json_loads('{"value": ' + digits + "}")
 
     def test_the_json_integer_digit_limit_is_exact(self):
-        """The cap is the longest integer still parsed, not the first refused.
+        """Accept the configured maximum digit count and reject one more digit.
 
-        It exists to keep the answer the same on every supported Python
-        rather than to depend on the interpreter's own conversion limit, so
-        the edge has to be the stated number and not one either side of it.
+        This fixed limit avoids depending on the interpreter's integer-string
+        conversion setting, which may differ across supported Python versions.
         """
         cap = playerlist_module.MAX_JSON_INT_DIGITS
         at_limit = "9" * cap
@@ -359,12 +364,11 @@ class StrictJsonTests(unittest.TestCase):
             strict_json_loads('{"value": ' + "9" * (cap + 1) + "}")
 
     def test_a_number_that_overflows_into_infinity_is_refused(self):
-        """``1e999`` is valid JSON syntax but becomes ``inf``.
+        """Reject JSON numbers that convert to non-finite floats.
 
-        ``inf`` cannot be written back out (``dumps`` refuses it, as TF2BD's
-        parser would), so a file holding one could never be round-tripped:
-        it was refused only after validation passed, when the writer raised an
-        uncaught ValueError -- a traceback instead of a named refusal.
+        Python's JSON decoder converts ``1e999`` to infinity, which ``dumps``
+        refuses to serialize. Reject the value during parsing so the CLI can
+        report an input error before validation or writing.
         """
         for body in ('{"t": 1e999}', '{"t": -1e999}', '{"players": [], "file_info": {"y": 1e400}}'):
             with self.assertRaises(ValueError) as caught:
@@ -394,7 +398,7 @@ class StrictJsonTests(unittest.TestCase):
         self.assertEqual(strict_json_loads(b'{"players": []}'), {"players": []})
 
     def test_serializing_a_non_finite_number_is_refused(self):
-        """Defense in depth: even a future code path cannot write NaN to disk."""
+        """Keep ``dumps`` from serializing NaN when a caller bypasses the parser."""
         with self.assertRaises(ValueError):
             dumps({"players": [{"time": float("nan")}]})
 
@@ -413,7 +417,7 @@ class DocumentHandlingTests(unittest.TestCase):
         self.assertEqual(player_name({}), "")
 
     def test_a_malformed_name_never_prints_python_syntax(self):
-        """A dict/list/float name is malformed: UNKNOWN, not "{'a': 1}"."""
+        """Treat unsupported name values as missing instead of formatting their Python representation."""
         for value in ({"a": 1}, ["x"], 1.5, True, None):
             self.assertEqual(player_name({"last_seen": {"player_name": value}}), "", value)
         self.assertEqual(player_name({"last_seen": {"player_name": 12345}}), "12345")
@@ -422,13 +426,11 @@ class DocumentHandlingTests(unittest.TestCase):
         self.assertIn("entry 1 is not an object: 'not a dict'", result.errors)
 
     def test_an_entry_with_no_usable_steamid_quotes_something_searchable(self):
-        """Messages normally name the SteamID; these two have none to name.
+        """Use a searchable name or value when an entry has no usable SteamID.
 
-        "entry 2" is not a locator a human can use: finding it means counting
-        hundreds of entries by hand, and the number stops matching the file
-        at all once the bot sorts it. Each message therefore quotes something
-        that can be searched for -- the last known name, or the unreadable
-        value itself -- and keeps the position only as a last resort.
+        The validator includes the last-known name and unreadable SteamID when
+        available. It falls back to the entry position when no name is present,
+        as in the non-object case below.
         """
         entry = {"steamid": "nonsense", "last_seen": {"player_name": "Bob"}}
         result = validate({"players": [player("[U:1:1]", ["cheater"]), entry]})
@@ -444,9 +446,10 @@ class DocumentHandlingTests(unittest.TestCase):
         self.assertIn("entry 2 has an unusable steamid: 'nonsense'", result.errors)
 
     def test_a_hostile_name_cannot_forge_a_message(self):
-        """The name is attacker-controlled text from the file: bound and quote
-        it like any other untrusted value, so it cannot fake a second error or
-        repaint a terminal.
+        """Keep attacker-controlled names bounded and on one diagnostic line.
+
+        An embedded newline must not create a second error, and a long name
+        must not make the validation message unbounded.
         """
         hostile = {"steamid": "nonsense", "attributes": ["cheater"]}
         result = validate({"players": [{**hostile, "last_seen": {"player_name": "x\n[U:1:1] is fine"}}]})
@@ -472,11 +475,12 @@ class DisplayPathTests(unittest.TestCase):
     """Paths are operator input too: one line, printable, bounded."""
 
     def test_display_raw_escapes_without_inspecting_or_re_redacting(self):
-        """It is the escape-only half used on finished, already-redacted messages.
+        """Use the escape-only helper for finished messages whose inputs were redacted.
 
-        Running the redactor over a finished message re-inspects every
-        ``key=value`` it mentions and, past the length cap, reports the whole
-        message as an uninspectable URL.
+        Re-running ``display_path`` scans the assembled message as fresh input:
+        it can redact quoted ``key=value`` details or replace an overlong
+        encoded URL with an omission marker. ``display_raw`` only escapes and
+        clips the finished text.
         """
         self.assertEqual(playerlist_module.display_raw("a\nb.json"), "a\\nb.json")
         long_message = "players[0] has a problem: " + "key=value;" * 1_000
@@ -566,28 +570,25 @@ class DisplayPathTests(unittest.TestCase):
         )
 
     def test_the_size_limit_is_reported_in_mebibytes_not_bytes(self):
-        """The number in the sentence was never checked anywhere.
+        """Pin conversion of byte limits to mebibytes in error messages.
 
-        Three call sites each divided by ``1024 * 1024`` by hand, and every
-        test only looked for the words "safety limit". Break the arithmetic
-        and all three say "67108864 MiB" -- 64 TiB mislabeled as mebibytes --
-        while the suite stays green.
+        Earlier tests checked only for the phrase "safety limit", not the
+        computed unit value. Assert a known 64 MiB example and the production
+        file-size limit so a conversion regression is detected.
         """
         message = playerlist_module.size_limit_message("thing", 64 * 1048576)
         self.assertEqual(message, "thing is larger than the 64 MiB safety limit")
-        # The real limit, phrased the way an operator actually sees it.
+        # Check the production limit as well as the fixed 64 MiB example.
         self.assertIn(
             f"the {playerlist_module.MAX_FILE_BYTES // 1048576} MiB safety limit",
             playerlist_module.size_limit_message("db.json", playerlist_module.MAX_FILE_BYTES),
         )
 
     def test_the_read_and_write_failure_sentences_are_pinned(self):
-        """Same blind spot as the size limit, found the same way.
+        """Pin the full wording and punctuation of the shared I/O error builders.
 
-        Every test that touches these two only ever looked for the words
-        "cannot write", so the separator could become " - " and the whole
-        suite stayed green while the bot changed how it talks in a public
-        Actions log. The words AND the punctuation are the contract here.
+        Caller tests may assert only on the error prefix. These direct checks
+        preserve the colon separator and complete messages published in logs.
         """
         self.assertEqual(
             playerlist_module.read_error_message("db.json", "No such file or directory"),
@@ -599,13 +600,11 @@ class DisplayPathTests(unittest.TestCase):
         )
 
     def test_an_ordinary_long_url_is_still_shown_not_omitted(self):
-        """The omission must stay narrow, or every message turns into it.
+        """Clip a long plain URL as a preview instead of marking it uninspectable.
 
-        A long URL with no percent escapes has nothing hidden inside it to
-        decode, so it is previewed normally. Widen the condition -- treat a
-        URL prefix as sufficient on its own -- and any long URL in a
-        validation message becomes the placeholder, which tells a maintainer
-        nothing about which value was wrong.
+        This URL contains no encoded components to inspect. Its visible prefix
+        should remain in the diagnostic rather than being replaced by an
+        omission marker.
         """
         value = "https://example.invalid/" + "a" * 120
         shown = playerlist_module._shown(value)
@@ -613,16 +612,12 @@ class DisplayPathTests(unittest.TestCase):
         self.assertIn("https://example.invalid/", shown)
 
     def test_a_nested_secret_is_omitted_when_the_scheme_itself_is_encoded(self):
-        """The recognizable ``https%3A`` spelling is not the only one.
+        """Fail closed when a long plain URL prefix is followed by encoded content.
 
-        Encode the scheme LETTERS too and no encoded-scheme pattern matches,
-        so the omission rests entirely on the other half of the test: percent
-        escapes next to a plain URL prefix. The surrounding value is longer
-        than the preview, so the escapes cannot be decoded and checked -- and
-        showing it anyway publishes a credential a reader can decode by hand.
-
-        Nothing covered this branch: the existing cases all contain
-        ``https%3A``, which short-circuits the check before the flag is read.
+        The nested scheme percent-encodes its letters as well as its
+        separators, so the encoded-scheme matcher does not recognize it. The
+        plain URL prefix and percent escapes still trigger inspection; because
+        the complete value exceeds the preview window, it must be omitted.
         """
         encoded_scheme = "%68%74%74%70%73%3A%2F%2F"  # "https://"
         value = f"https://ok.invalid/{encoded_scheme}u%3Aghp_NESTEDSECRET%40evil.invalid/" + "z" * 80
@@ -632,12 +627,11 @@ class DisplayPathTests(unittest.TestCase):
         self.assertIn("too long to inspect safely", shown)
 
     def test_a_credential_whose_at_sign_lands_just_past_the_window_is_omitted(self):
-        """The preview holds the whole password but not the ``@`` ending it.
+        """Omit a credential when its terminating ``@`` is beyond the preview limit.
 
-        One character shorter and the terminator is inside the window, so the
-        ordinary redactor recognizes a URL and strips it. Exactly at the edge
-        there is no ``@`` to find, nothing in the preview looks like a URL,
-        and this check is the only thing between the password and the report.
+        The preview contains the password but not the ``@`` that completes the
+        authority, so a URL-pattern redactor cannot recognize the truncated
+        value. This boundary must fail closed rather than expose the credential.
         """
         limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
         head = "https://user:"
@@ -649,6 +643,145 @@ class DisplayPathTests(unittest.TestCase):
 
         self.assertNotIn(secret, shown)
         self.assertEqual(shown, "[credential-bearing URL omitted: too long to inspect safely]")
+
+    def test_an_encoded_userinfo_delimiter_beyond_the_window_is_omitted(self):
+        """Encoded delimiters must not leave the password in a clipped preview."""
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        head = "https://user:"
+        for delimiter in ("%40", "%2540", "&#64;", "&#x40;", "&commat;", "%26commat%3B"):
+            with self.subTest(delimiter=delimiter):
+                secret = "E" * (limit + 1 - len(head))
+                value = head + secret + delimiter + "host.invalid/path"
+                self.assertEqual(value.index(delimiter), limit + 1)
+
+                shown = playerlist_module._redact_diagnostic_preview(value, limit)
+
+                self.assertNotIn(secret, shown)
+                self.assertIn("omitted: too long to inspect safely", shown)
+
+    def test_encoded_userinfo_delimiters_are_safe_at_each_cut_boundary(self):
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        head = "https://user:"
+        for delimiter in ("%40", "&commat;"):
+            for position in range(limit - 2, limit + 2):
+                with self.subTest(delimiter=delimiter, position=position):
+                    secret = "E" * (position - len(head))
+                    value = head + secret + delimiter + "host.invalid/path"
+                    self.assertEqual(value.index(delimiter), position)
+
+                    self.assertFalse(playerlist_module._can_truncate_without_exposing_credentials(value, limit))
+
+    def test_nested_html_userinfo_delimiters_are_safe_at_each_cut_boundary(self):
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        head = "https://user:"
+        deeply_nested = "&" + "amp;" * (playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH + 1) + "commat;"
+        delimiters = (
+            "&amp;commat;",
+            "&amp;#64;",
+            "&amp;#x40;",
+            "&amp;amp;commat;",
+            "&#38;commat;",
+            "&#x26;#64;",
+            deeply_nested,
+        )
+        for delimiter in delimiters:
+            for position in range(limit - 2, limit + 2):
+                with self.subTest(delimiter=delimiter, position=position):
+                    secret = "E" * (position - len(head))
+                    value = head + secret + delimiter + "host.invalid/path"
+                    self.assertEqual(value.index(delimiter), position)
+
+                    shown = playerlist_module._redact_diagnostic_preview(value, limit)
+
+                    self.assertNotIn(secret, shown)
+                    self.assertEqual(shown, "[credential-bearing URL omitted: too long to inspect safely]")
+                    self.assertFalse(playerlist_module._can_truncate_without_exposing_credentials(value, limit))
+
+    def test_html_encoded_percent_escapes_cannot_hide_a_truncated_userinfo_delimiter(self):
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        head = "https://user:"
+        deeply_nested = "&" + "amp;" * (playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH + 1) + "percnt;40"
+        delimiters = (
+            "&percnt;40",
+            "&amp;percnt;40",
+            "&amp;amp;percnt;40",
+            "&#37;40",
+            "&#x25;40",
+            "&amp;#37;40",
+            "&#38;percnt;40",
+            deeply_nested,
+        )
+        for delimiter in delimiters:
+            for position in range(limit - 2, limit + 2):
+                with self.subTest(delimiter=delimiter, position=position):
+                    secret = "E" * (position - len(head))
+                    value = head + secret + delimiter + "host.invalid/path"
+                    self.assertEqual(value.index(delimiter), position)
+
+                    shown = playerlist_module._redact_diagnostic_preview(value, limit)
+
+                    self.assertNotIn(secret, shown)
+                    self.assertEqual(shown, "[nested URL omitted: too long to inspect safely]")
+                    self.assertFalse(playerlist_module._can_truncate_without_exposing_credentials(value, limit))
+
+    def test_an_earlier_at_sign_does_not_hide_a_later_credential_url(self):
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        head = "https://outer.invalid/path@marker/ and https://user:"
+        secret = "E" * (limit + 1 - len(head))
+        value = head + secret + "@host.invalid/path"
+
+        shown = playerlist_module._redact_diagnostic_preview(value, limit)
+
+        self.assertNotIn(secret, shown)
+        self.assertIn("credential-bearing URL omitted: too long to inspect safely", shown)
+        self.assertFalse(playerlist_module._can_truncate_without_exposing_credentials(value, limit))
+
+    def test_a_nested_userinfo_delimiter_beyond_the_window_is_omitted(self):
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        head = "https://outer.invalid/?next=https://user:"
+        secret = "E" * (limit + 1 - len(head))
+        value = head + secret + "%40host.invalid/path"
+
+        shown = playerlist_module._redact_diagnostic_preview(value, limit)
+
+        self.assertNotIn(secret, shown)
+        self.assertIn("omitted: too long to inspect safely", shown)
+
+    def test_an_over_encoded_url_scheme_is_omitted_after_the_inspection_budget(self):
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        head = "https" + "%25" * (playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH + 1) + "3A" + "%252F" * 2 + "user:"
+        secret = "E" * (limit + 1 - len(head))
+        value = head + secret + "%2540host.invalid/path"
+
+        shown = playerlist_module._redact_diagnostic_preview(value, limit)
+
+        self.assertNotIn(secret, shown)
+        self.assertIn("omitted: too long to inspect safely", shown)
+
+    def test_an_over_encoded_nested_scheme_exceeding_the_preview_budget_is_omitted(self):
+        limit = 80
+        encoded_scheme = "https%" + "25" * (playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH + 2) + "3a"
+        value = encoded_scheme + "x" * limit
+
+        self.assertEqual(
+            playerlist_module._redact_diagnostic_preview(value, limit),
+            "[nested URL omitted: too long to inspect safely]",
+        )
+
+    def test_an_encoded_url_prefix_cannot_hide_a_truncated_userinfo_delimiter(self):
+        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
+        for head in (
+            "https&#x3a;&#x2f;&#x2f;user:",
+            "%68%74%74%70%73%3A%2F%2Fuser:",
+        ):
+            with self.subTest(head=head):
+                secret = "E" * (limit + 1 - len(head))
+                value = head + secret + "&commat;host.invalid/path"
+
+                shown = playerlist_module._redact_diagnostic_preview(value, limit)
+
+                self.assertNotIn(secret, shown)
+                self.assertEqual(shown, "[nested URL omitted: too long to inspect safely]")
 
     def test_a_percent_encoded_field_name_cannot_hide_its_value(self):
         # A key can encode its own separator, so the raw spelling never looks
@@ -668,9 +801,9 @@ class DisplayPathTests(unittest.TestCase):
                 self.assertNotIn(secret, shown)
                 self.assertIn("REDACTED", shown)
 
-    def test_a_field_name_that_never_finishes_decoding_fails_closed(self):
-        # Nested escapes deeper than the decode budget: no guess, but no plain
-        # name either, so the value is left alone rather than mis-parsed.
+    def test_a_field_name_that_never_finishes_decoding_is_not_guessed(self):
+        # Nested escapes deeper than the decode budget are not classified from
+        # a partial decode; no plain field name is guessed.
         deep = "%" + "25" * (playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH + 4) + "74oken"
         self.assertIsNone(playerlist_module._normalized_field_name(deep))
         # And a name that decodes to something that is not a field name at all.
@@ -743,7 +876,7 @@ class DisplayPathTests(unittest.TestCase):
 
     def test_an_unquoted_secret_ends_at_the_delimiter_and_keeps_the_rest(self):
         """The counterpart to the quoted cases: a bare value stops at the first
-        delimiter, and whatever follows it is ordinary text that must survive.
+        delimiter, and all following text must remain unchanged.
         """
         for value, expected in (
             ("api_key=a)b more", "api_key=REDACTED more"),
@@ -945,14 +1078,12 @@ class ValidateTests(unittest.TestCase):
         self.assertLessEqual(len(result.errors[0]), 200)
 
     def test_an_ordinary_bad_integer_steamid_is_named_in_the_message(self):
-        """The "too large" guard must fire for pathological ints ONLY.
+        """Keep ordinary invalid integers visible in validation messages.
 
-        The schema lets ``steamid`` be a bare integer, so a broken one is a
-        plain number a maintainer has to recognize. Lower the guard's
-        threshold and every message here degrades to the placeholder --
-        telling the maintainer a number was wrong but not which one, which is
-        the whole value of the message. Only the huge-integer test above
-        existed, and it passes just as happily when the guard is too eager.
+        The schema accepts integer ``steamid`` values, so invalid integers
+        below the preview threshold should remain identifiable. The huge-value
+        test above covers the opposite boundary and would not detect a guard
+        that rejects ordinary values too early.
         """
         for steamid in (-5, 2**64, 99999999999999999999):
             with self.subTest(steamid=steamid):
@@ -1027,7 +1158,7 @@ class ValidateTests(unittest.TestCase):
         self.assertGreaterEqual(seen, 18)
 
     def test_a_usable_steamid_is_still_reported_in_canonical_form(self):
-        """Escaping the junk must not make the normal message noisier."""
+        """Use canonical form in diagnostics for a usable legacy SteamID."""
         result = validate({"players": [{"steamid": "STEAM_0:0:1", "attributes": []}]})
         self.assertEqual(result.errors, ["[U:1:2] has no attributes"])
 
@@ -1079,10 +1210,12 @@ class ValidateTests(unittest.TestCase):
                 self.assertEqual(result.errors, ["'players' is not an array"])
 
     def test_a_malformed_attributes_value_is_one_error_not_a_cascade(self):
-        """A string is iterable and a list of characters "has duplicates".
+        """Report one clear error for malformed or empty attribute values.
 
-        Falling through the guard would report a second, nonsensical problem
-        for the same field, so pin the count -- one problem per field.
+        Strings are iterable, so without the list guard ``"cheater"`` would
+        be treated as seven attributes and falsely trigger a duplicate-
+        attribute error. Keep each bad value to one ``has no attributes``
+        diagnostic instead of cascading into follow-up checks.
         """
         for attributes in ("cheater", [], None, 7, {"cheater": True}):
             with self.subTest(attributes=attributes):
@@ -1091,8 +1224,8 @@ class ValidateTests(unittest.TestCase):
                 self.assertIn("has no attributes", result.errors[0])
 
     def test_unknown_attribute_is_only_a_warning(self):
-        # Any string that is not one of KNOWN_ATTRIBUTES will do; it is spelled
-        # out here so nobody mistakes it for a tag this project recognizes.
+        # Any string outside KNOWN_ATTRIBUTES is suitable; use an explicit
+        # placeholder to distinguish it from a recognized tag.
         result = validate({"players": [{"steamid": "[U:1:1]", "attributes": ["not-a-real-attribute"]}]})
         self.assertEqual(result.errors, [])
         self.assertEqual(len(result.warnings), 1)
@@ -1175,6 +1308,7 @@ class ContradictoryAttributeTests(unittest.TestCase):
         self.assertEqual(warning.count("[U:1:"), MAX_CONTRADICTION_IDS)
         self.assertIn(f"[U:1:{MAX_CONTRADICTION_IDS}], ...and 3 more are marked both", warning)
         self.assertNotIn("&", warning)
+        self.assertEqual(result.warning_count, total)
 
     def test_the_count_follows_the_entries_not_the_messages(self):
         """Three broken entries are three problems, even in one sentence."""
@@ -1215,13 +1349,14 @@ class ContradictoryAttributeTests(unittest.TestCase):
 
 
 class DeclaredSchemaTests(unittest.TestCase):
-    """The playerlist files name a TF2BD schema; warn where they do not meet it.
+    """Warn about schema-shape mismatches that the sync can still handle.
 
     ``normalize_steamid`` reads legacy and SteamID64 spellings on purpose, so
     an upstream list in any format can be matched. A database that *stores*
     one of those spellings still loads here but fails validation in an editor
-    pointed at the schema the file itself declares. Every check below is a
-    warning: none of them stops a sync.
+    pointed at the schema the file itself declares. Those compatibility
+    warnings do not stop a sync; unusable SteamIDs and core structural
+    invariants remain hard errors, as some tests below pin explicitly.
     """
 
     def _only_warnings(self, entry):
@@ -1244,6 +1379,9 @@ class DeclaredSchemaTests(unittest.TestCase):
                     f"{spelling} is stored in a form the schema forbids: {warnings}",
                 )
 
+    def test_declared_schema_steamid_digits_are_ascii(self):
+        self.assertIsNone(playerlist_module.SCHEMA_STEAMID.fullmatch("[U:1:١٢٣]"))
+
     def test_the_rejected_spelling_warning_names_the_spelling_to_change(self):
         """The warning has to say what is in the file and what to write instead.
 
@@ -1263,13 +1401,12 @@ class DeclaredSchemaTests(unittest.TestCase):
                 self.assertEqual(self._only_warnings({"steamid": spelling, "attributes": ["cheater"]}), [])
 
     def test_a_non_player_account_type_stays_a_hard_error(self):
-        """Here the tool is deliberately stricter than the schema it declares.
+        """Reject account types that the broad schema pattern accepts.
 
         The schema's SteamID pattern accepts any letter, so ``[G:1:4]`` (a
-        group) and ``[A:1:4]`` (an anonymous account) satisfy it. Neither is a
-        player, so neither belongs in a playerlist, and the tool cannot reason
-        about an entry it cannot resolve to a person: that is an error that
-        stops the run, not a cosmetic warning.
+        group) and ``[A:1:4]`` (an anonymous account) satisfy it. These are not
+        individual player SteamIDs and cannot be resolved as player records.
+        Reject them as errors rather than warnings.
         """
         for spelling in ("[A:1:123]", "[G:1:123]", "[C:1:123]", "[P:1:123]"):
             with self.subTest(steamid=spelling):
@@ -1308,8 +1445,12 @@ class DeclaredSchemaTests(unittest.TestCase):
                     [],
                 )
 
-    def test_a_non_string_player_name_is_flagged_but_still_renders(self):
-        """The report prints whatever is there; the schema still wants a string."""
+    def test_a_non_string_player_name_is_flagged_without_crashing_name_lookup(self):
+        """Schema warnings must coexist with safe extraction of malformed names.
+
+        Integers display as names; unsupported values such as lists, objects,
+        booleans, or ``None`` produce an empty name instead of raising.
+        """
         for value in (7, None, ["x"], {"a": 1}, True):
             with self.subTest(player_name=value):
                 entry = {
@@ -1319,7 +1460,8 @@ class DeclaredSchemaTests(unittest.TestCase):
                 }
                 warnings = self._only_warnings(entry)
                 self.assertTrue(any("non-string 'last_seen.player_name'" in w for w in warnings), warnings)
-                playerlist_module.player_name(entry)
+                expected = str(value) if isinstance(value, int) and not isinstance(value, bool) else ""
+                self.assertEqual(playerlist_module.player_name(entry), expected)
 
     def test_unexpected_keys_are_named(self):
         warnings = self._only_warnings(
@@ -1331,9 +1473,9 @@ class DeclaredSchemaTests(unittest.TestCase):
     def test_a_stray_key_outside_the_entries_is_named(self):
         """additionalProperties:false applies to the file, not only to an entry.
 
-        One unexpected key beside "players", or one inside "file_info", and the
-        editor refuses the whole file: every subscriber loses the list rather
-        than one row. Entry-level keys were already reported; these two levels
+        One unexpected key beside "players", or one inside "file_info", makes
+        the entire document fail schema validation, not just the entry that
+        contains it. Entry-level keys were already reported; these two levels
         have no entry to hang the message off and were silent.
         """
         base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
@@ -1350,10 +1492,10 @@ class DeclaredSchemaTests(unittest.TestCase):
         self.assertIn("'file_info' has unexpected key: 'contact'", result.warnings)
 
     def test_unexpected_keys_beyond_the_third_are_counted_not_dropped(self):
-        """Listing three and staying quiet about the rest fails the file twice.
+        """Report how many unexpected keys remain beyond the displayed sample.
 
-        The maintainer deletes the three keys named, re-runs, and is told
-        about three more. Every other cap in here reports what it left out.
+        The validator displays at most three key names. Include the omitted
+        count so one warning reports the size of the full set.
         """
         base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
         extra = dict.fromkeys(("alpha", "beta", "delta", "gamma", "omega", "zeta"), 1)
@@ -1363,6 +1505,13 @@ class DeclaredSchemaTests(unittest.TestCase):
         self.assertIn(
             "the file has unexpected top-level keys: 'alpha', 'beta', 'delta' (3 more omitted)",
             result.warnings,
+        )
+
+    def test_a_stream_of_unexpected_keys_keeps_only_the_sorted_sample(self):
+        keys = (f"key-{number:05d}" for number in reversed(range(100_000)))
+        self.assertEqual(
+            playerlist_module._unexpected_keys(keys),
+            "keys: 'key-00000', 'key-00001', 'key-00002' (99997 more omitted)",
         )
 
     def test_exactly_three_unexpected_keys_claims_nothing_was_omitted(self):
@@ -1378,7 +1527,7 @@ class DeclaredSchemaTests(unittest.TestCase):
         )
 
     def test_every_unexpected_key_warning_counts_what_it_left_out(self):
-        """All four levels share one renderer, so none of them can drift."""
+        """Verify consistent overflow reporting at all four document levels."""
         extra = dict.fromkeys(("alpha", "beta", "delta", "gamma"), 1)
         player = {"steamid": "[U:1:1]", "attributes": ["cheater"], "last_seen": {"time": 1, **extra}, **extra}
         result = validate({"$schema": "x", "players": [player], "file_info": {"authors": ["a"], **extra}, **extra})
@@ -1397,10 +1546,10 @@ class DeclaredSchemaTests(unittest.TestCase):
             ),
         )
 
-    def test_a_file_info_the_schema_refuses_is_flagged_without_failing(self):
+    def test_invalid_present_file_info_shapes_warn_without_failing(self):
         base = {"$schema": "x", "players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]}
 
-        for value in ("nope", 7, [], True):
+        for value in (None, "nope", 7, [], True):
             with self.subTest(file_info=value):
                 result = validate({**base, "file_info": value})
                 self.assertEqual(result.errors, [])
@@ -1415,13 +1564,14 @@ class DeclaredSchemaTests(unittest.TestCase):
                     result.warnings,
                 )
 
-    def test_the_envelope_check_stays_quiet_on_what_the_schema_allows(self):
-        """A partial database is a legal input; only *extra* keys are reported.
+    def test_the_envelope_check_does_not_warn_about_omitted_fields(self):
+        """The envelope check is intentionally narrower than JSON Schema.
 
-        Every fixture here is a bare ``{"players": [...]}``, and the sync holds
-        one too while it works. Reporting a missing ``$schema`` or a missing
-        ``file_info`` would make the common case noisy for a mistake a human
-        makes once and the editor names immediately.
+        The declared schema requires ``$schema`` and ``players``, but this
+        runtime validator also sees partial in-memory objects and deliberately
+        ignores a missing ``$schema``. The shipped database's schema URL is
+        checked separately. ``file_info`` is optional in the schema, so it may
+        also be omitted.
         """
         full = {
             "$schema": "https://example.invalid/playerlist.schema.json",
@@ -1433,8 +1583,8 @@ class DeclaredSchemaTests(unittest.TestCase):
         self.assertEqual(validate({k: v for k, v in full.items() if k != "file_info"}).warnings, [])
         self.assertEqual(validate({k: v for k, v in full.items() if k != "$schema"}).warnings, [])
 
-    def test_the_shipped_files_satisfy_their_own_declared_schema(self):
-        """The real database and snapshot must stay loadable by the editor."""
+    def test_the_shipped_files_have_no_validation_errors_or_schema_warnings(self):
+        """The custom validator must report no issues for either shipped file."""
         root = Path(__file__).resolve().parent.parent
         for name in ("playerlist.garou3299.json", "snapshot/playerlist.vorobey-hackerpolice.json"):
             with self.subTest(name=name):
@@ -1455,12 +1605,13 @@ class DeclaredSchemaTests(unittest.TestCase):
                 self.assertEqual(playerlist_module.player_name(entry), "")
 
 
-class ShippedDataMatchesItsDeclaredSchemaTests(unittest.TestCase):
-    """The file the bot writes must satisfy the schema it points at.
+class ShippedDatabaseSchemaShapeTests(unittest.TestCase):
+    """The sync-owned database must stay within the schema constraints checked here.
 
-    The bot only ever rewrites ``attributes``, so a violation here means a
-    hand edit introduced one. Catching it in CI is the whole point: the
-    maintainer's editor would show it, but a commit need not go through one.
+    The sync can reorder attributes and players; demotions can also remove
+    entries and prune proof values. This check guards the maintained file's
+    schema-facing shape against drift, especially from hand edits, without
+    running the external JSON Schema validator itself.
     """
 
     ROOT = Path(__file__).resolve().parent.parent

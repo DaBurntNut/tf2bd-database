@@ -1,7 +1,7 @@
-"""TF2BD playerlist file format helpers.
+"""Helpers for the TF2BD playerlist file format.
 
-Handles SteamID normalization, reading/writing playerlist JSON, validation,
-sorting and attribute ordering. Nothing here knows about the Vorobey
+This module normalizes SteamIDs, reads and writes playerlist JSON, validates
+entries, sorts players, and orders attributes. It does not load the Vorobey
 hackerpolice list.
 """
 
@@ -31,39 +31,22 @@ _BYTES_PER_MIB = 1024 * 1024
 
 
 def size_limit_message(subject: str, limit_bytes: int) -> str:
-    """The one phrasing for "this thing is over the size limit".
-
-    Three call sites across two modules spelled out the same sentence and
-    the same ``// (1024 * 1024)``, and no test checked the number in any of
-    them -- so all three could print the limit in BYTES ("67108864 MiB")
-    and the suite stayed green. One sentence, tested once.
-    """
+    """Format the standard size-limit message using whole mebibytes."""
     return f"{subject} is larger than the {limit_bytes // _BYTES_PER_MIB} MiB safety limit"
 
 
 def read_error_message(subject: str, reason: str) -> str:
-    """The one phrasing for "this input could not be read".
-
-    Seven call sites in three modules spelled out this sentence, each one
-    free to drift into "Cannot read", "could not read" or a different
-    separator -- and the bot would then describe the same failure differently
-    depending on which file hit it first. One sentence, tested once.
-    """
+    """Return ``cannot read {subject}: {reason}``."""
     return f"cannot read {subject}: {reason}"
 
 
 def write_error_message(subject: str, reason: str) -> str:
-    """The same, for output. ``subject`` carries any extra words.
-
-    Callers that name what they were writing pass it in the subject --
-    "report <path>", "the GitHub step outputs at <path>" -- so the
-    sentence around them stays in one place.
-    """
+    """Return ``cannot write {subject}: {reason}``."""
     return f"cannot write {subject}: {reason}"
 
 
 def not_a_json_object_message(subject: str) -> str:
-    """The one phrasing for "this parsed, but it is not a JSON object"."""
+    """Return the standard message for valid JSON that is not an object."""
     return f"{subject} does not contain a JSON object"
 
 
@@ -100,17 +83,17 @@ _PROFILE_URL_RE = re.compile(
 MAX_SHOWN_VALUE_CHARS = 120
 # Bound integer formatting before building diagnostic previews: converting a
 # very large int to decimal costs quadratic time, so one is described rather
-# than rendered. Four bits per character over-estimates the ~3.32 a decimal
-# digit really needs, which keeps the guard on the safe side -- no value that
-# could fit the preview is rejected by it.
+# than rendered. Four bits per decimal character exceed the approximately 3.32
+# bits needed per digit, leaving a margin while allowing every integer that
+# could fit the preview.
 _MAX_SHOWN_INT_BITS = MAX_SHOWN_VALUE_CHARS * 4
 MAX_VALIDATION_MESSAGES = 100
 # Bound how many unexpected key names one warning spells out. Anything past
 # this is counted rather than listed -- see _unexpected_keys.
 _MAX_SHOWN_KEYS = 3
 # Bound how many SteamIDs the 'cheater' + 'suspicious' warning spells out.
-# That warning names every offender in one sentence instead of repeating
-# itself once per entry, and a hand-broken file could hold hundreds.
+# It groups the first N IDs in one sentence and counts any remaining offenders
+# instead of repeating the explanation or building an unbounded list.
 MAX_CONTRADICTION_IDS = 20
 
 # CPython refuses to build an int from more than 4,300 digits by default; cap
@@ -119,66 +102,44 @@ MAX_CONTRADICTION_IDS = 20
 MAX_JSON_INT_DIGITS = 4_300
 # A Steam account id is a 32-bit value, so it never needs more than 10 digits.
 MAX_ACCOUNT_ID_DIGITS = 10
-# Below this length a mixed-case blob is an ordinary word, not a credential.
+# Require this length before treating a mixed-case, punctuation-free token as a credential.
 MIN_OPAQUE_CREDENTIAL_CHARS = 12
 
-# The playerlist files declare the TF2BD v3 schema, and that schema is stricter
-# about shape than this tool needs to be about meaning. normalize_steamid
-# deliberately reads legacy and SteamID64 spellings so an upstream list in any
-# format can be matched, but a file that *stores* one of those spellings is
-# rejected by the editor validating against the declared schema. Warn, never
-# fail: the sync itself works fine either way.
-SCHEMA_STEAMID = re.compile(r"\[[A-Za-z]:\d:\d+(?::\d+)?\]")
+# The declared TF2BD v3 schema is stricter about SteamID spelling than this
+# runtime parser. It accepts legacy and SteamID64 forms for matching, but a
+# stored value in one of those forms can fail schema validation in the editor.
+# Report this mismatch as a warning; the sync can still normalize the ID.
+SCHEMA_STEAMID = re.compile(r"\[[A-Za-z]:\d:\d+(?::\d+)?\]", re.ASCII)
 SCHEMA_LAST_SEEN_KEYS = frozenset({"player_name", "time"})
 SCHEMA_ENTRY_KEYS = frozenset({"attributes", "last_seen", "proof", "steamid"})
 # The schema sets additionalProperties:false at every level, not just inside an
-# entry. A stray key beside "players", or inside "file_info", makes the editor
-# reject the whole file -- every subscriber loses the list, not one row.
+# entry. A stray key beside "players" or inside "file_info" makes the entire
+# document fail schema validation, not just the entry that contains it.
 SCHEMA_TOP_LEVEL_KEYS = frozenset({"$schema", "file_info", "players"})
 SCHEMA_FILE_INFO_KEYS = frozenset({"authors", "description", "title", "update_url"})
 
-# What replaces a secret once one is found. Every redactor in this repository
-# writes this exact word -- the reader learns one marker, and a search for it
-# finds every place a value was withheld -- so it is named once here rather
-# than re-typed at each substitution site that produces it.
+# Shared replacement marker used by the diagnostic and URL redactors.
 REDACTED = "REDACTED"
 
-# Substrings that make a field or query-parameter name look like a credential.
-#
-# This is the single vocabulary both redactors share: ``sources`` applies it to
-# URL query names and this module applies it to free-form diagnostic text. Two
-# hand-maintained copies drifted apart once already (``key``, ``pass`` and
-# ``passphrase`` were redacted in URLs but printed in diagnostics), so the list
-# lives here, in the module both importers depend on.
-#
-# Matching is deliberately by substring, so ``pass`` also covers ``password``,
-# ``passwd`` and ``passphrase``, and ``key`` covers ``api_key``, ``ssh-key`` and
-# ``appkey``. That over-matches ordinary words such as ``monkey``: a redundant
-# ``REDACTED`` costs nothing, while a missed credential cannot be recalled once
-# it is in a public log.
+# Substrings used to identify credential-like field and query-parameter names.
+# Both redactors use this vocabulary. Substring matching also catches compound
+# names such as ``api_key`` and ``passphrase``, but may redact benign names such
+# as ``monkey`` when they contain a marker.
 CREDENTIAL_NAME_MARKERS = (
     r"token|secret|pass|pwd|auth|credential|session|sid|cookie|csrf|xsrf|code|sig|key|"
     r"jwt|bearer|hmac|nonce|state|ticket|otp|mfa|assertion|saml|x-amz|x-goog"
 )
 
-# Two more patterns both redactors need, shared here for the same reason as the
-# vocabulary above: each module compiles its own object with its own flags, but
-# a second hand-written copy of the SOURCE is a place to drift. The scheme one
-# counts repeated encoding layers (``%3a``, ``%253a``, ``%25253a``...), so a
-# copy that learns about a new layer alone would leave the other redactor blind.
+# Shared percent-escape patterns used by both redactors.
 PERCENT_ESCAPE_PATTERN = r"%[0-9a-f]{2}"
+# Matches HTTP(S) schemes with a percent-encoded colon or following slash.
 ENCODED_HTTP_SCHEME_PATTERN = r"https?(?:%(?:25)*3a|:(?:%(?:25)*2f))"
 
-# What the bot prints when a value stayed encoded after the inspection limit.
-# Both redactors reach this verdict, and the sentence is published -- it goes
-# into a public Actions log and the pull request body -- so it is written out
-# once. Two copies could be reworded apart and the bot would then describe the
-# same refusal two different ways.
+# Shared message used when nested URL decoding exceeds the inspection limit.
 NESTED_URL_TOO_DEEP = "[nested URL omitted: too deep to inspect safely]"
+_UNSAFE_TRUNCATION_PREVIEW = "[value omitted: unsafe to truncate]"
 
-# The strerror behind the EINVAL raised when a path turns out not to be a
-# regular file. It reaches the operator through error_reason(), so it is one
-# sentence for the same reason as the verdicts above.
+# Message used when a path fails the regular-file check.
 NOT_A_REGULAR_FILE = "not a regular file"
 
 # Diagnostics can contain free-form values, not just URLs. Redact common
@@ -188,13 +149,12 @@ _DIAGNOSTIC_FIELD_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq
 _DIAGNOSTIC_VALUE_DELIMITERS = frozenset(",;&\r\n\t ")
 _AUTHORIZATION_HEADER = re.compile(r"(?i)(?P<header>\b(?:proxy-)?authorization\s*:\s*)[^\r\n]*", re.ASCII)
 # ``Bearer <token>``, also written ``Bearer = <token>`` or ``Bearer: <token>``.
-# The separator is captured because it separates a credential from English: nobody
-# writes "Bearer = of", so an explicit separator always means a credential, while a
-# bare space has to be judged on the word that follows.
+# Capture the separator so _looks_like_credential can distinguish explicit
+# credential markers (":" or "=") from ordinary prose after a bare space.
 _BEARER_CREDENTIAL = re.compile(
     r"(?i)\b(?P<scheme>Bearer|Basic)(?P<separator>\s*[:=]\s*|\s+)(?P<credential>[^\s,;&]+)", re.ASCII
 )
-# Characters that practically never appear inside an ordinary English word.
+# Digits and punctuation used as signals that a bearer/basic value is a token.
 _CREDENTIAL_CHARS = re.compile(r"[0-9_\-./+=:~]", re.ASCII)
 # Also sanitize URL userinfo when the generic path formatter is used directly.
 _URL_USERINFO_PREFIX = re.compile(r"(?:https?:/{0,4}|//)", re.IGNORECASE | re.ASCII)
@@ -202,13 +162,18 @@ _URL_USERINFO_IN_TEXT = re.compile(
     r"(?P<prefix>(?:https?:/{0,4}|//))[^/\s?#<>\"'`@]*(?:@|%(?:25)*40)",
     re.IGNORECASE | re.ASCII,
 )
+# HTML-encoded ampersands can wrap a credential delimiter or percent escape
+# in additional layers. Match those chains without decoding a huge value.
+_HTML_ENTITY_PREFIX = r"(?:amp;?|#0*38;?|#x0*26;?)*"
+_HTML_AT_REFERENCE = re.compile(rf"&{_HTML_ENTITY_PREFIX}(?:commat;?|#0*64;?|#x0*40;?)", re.IGNORECASE | re.ASCII)
+_HTML_PERCENT_REFERENCE = re.compile(rf"&{_HTML_ENTITY_PREFIX}(?:percnt;?|#0*37;?|#x0*25;?)", re.IGNORECASE | re.ASCII)
 # The pattern above reads a URL as one token, so a blank inside the userinfo
 # ends the run before the ``@`` and the credential survives -- the same hole
 # ``sources._SPLIT_USERINFO_IN_TEXT`` closes for prose, reached here through
 # the diagnostic preview of an unusable database value (which lands in a
-# public job log). The run before the break character must itself exclude
-# break characters: letting a blank match either the class or the repeat
-# costs cubic time on a long run with no closing ``@``.
+# public job log). The leading run must exclude break characters; otherwise a
+# blank may match all three adjacent repetitions, and a long run without a
+# closing ``@`` can trigger cubic backtracking.
 _SPLIT_USERINFO_IN_DIAGNOSTIC = re.compile(
     r"(?P<prefix>(?:https?:/{0,4}|//))[^/@?#<>\"'`\s]*[<>\"'`\s][^/@?#]*(?:@|%(?:25)*40)",
     re.IGNORECASE | re.ASCII,
@@ -226,36 +191,30 @@ SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
 
 def no_surrogates(value: str) -> str:
-    """Replace lone UTF-16 surrogates with U+FFFD so the value is always UTF-8 encodable."""
+    """Replace surrogate code points with U+FFFD so the value can be encoded as UTF-8."""
     return SURROGATE_RE.sub("\ufffd", value)
 
 
 def fold_name_for_matching(name: str) -> str:
-    """Fold a field or query-parameter name to the spelling a matcher should see.
+    """Normalize a field name before matching credential markers.
 
-    Compatibility normalization first, so full-width and look-alike spellings
-    (``\uff54oken``, ``\u212aey``, ``\u017fecret``) collapse onto the ASCII letters they
-    imitate, then every control, format and separator character is dropped -
-    by Unicode category, so a newly assigned invisible character is covered
-    the day it exists rather than whenever the list is next updated. An
-    enumerated list of such characters used to be maintained by hand and
-    omitted U+00AD SOFT HYPHEN, so ``to<shy>ken=`` walked straight past the
-    diagnostic redactor while the same name was caught inside a URL.
-
-    Shared with ``sources`` so a name cannot be sensitive in a URL and
-    harmless in a diagnostic.
+    Applies Unicode NFKC normalization, removes characters in Unicode
+    categories C and Z, and case-folds the result. This handles compatibility
+    forms such as full-width letters and removes control, format, separator,
+    surrogate, private-use, and unassigned characters. ``sources`` uses the
+    same function for URL query names and diagnostic fields.
     """
     folded = unicodedata.normalize("NFKC", name)
     return "".join(char for char in folded if unicodedata.category(char)[0] not in {"C", "Z"}).casefold()
 
 
 def _normalized_field_name(name: str) -> str | None:
-    """Decode an obfuscated field name, or ``None`` if it is not a plain name.
+    """Decode and normalize a field name, or return ``None`` if it is unsafe to classify.
 
-    A query key can percent-encode its separator (``to%0Aken``), use HTML
-    character references, or carry invisible characters a server strips before
-    looking the credential up. Redaction has to be at least as permissive as
-    that normalization, or the encoded spelling quietly walks past it.
+    Applies up to ``_MAX_DIAGNOSTIC_DECODE_DEPTH`` rounds of percent-decoding
+    and HTML entity decoding, then applies ``fold_name_for_matching``. Returns
+    ``None`` if decoding continues at the limit or the result contains
+    characters outside the field-name alphabet.
     """
     decoded = name
     for _ in range(_MAX_DIAGNOSTIC_DECODE_DEPTH):
@@ -264,19 +223,19 @@ def _normalized_field_name(name: str) -> str | None:
             break
         decoded = next_decoded
     else:
-        # Still decoding at the depth limit. Fail closed rather than match on a
-        # spelling that is not the one a server would end up with.
+        # Still decoding at the depth limit. Do not guess a field name from a
+        # partial decode; callers leave this spelling unclassified.
         return None
     decoded = fold_name_for_matching(decoded)
     if not _FIELD_NAME_CHARS.fullmatch(decoded):
         # It decodes to something that is not a field name any more (an embedded
-        # URL, say). Fail closed instead of guessing what a server would do.
+        # URL, say). Return None rather than guessing what a server would do.
         return None
     return decoded
 
 
 def _is_secret_field_name(name: str) -> bool:
-    """True when a credential-looking field name is present in any spelling."""
+    """Return whether a field name matches credential markers directly or after bounded decoding."""
     if not name:
         return False
     if _DIAGNOSTIC_SECRET_MARKER.search(name) is not None:
@@ -414,16 +373,16 @@ def _looks_like_credential(token: str, separator: str) -> bool:
 
     - an explicit separator (``Bearer = ...``, ``Bearer: ...``) always wins,
       because prose does not write one there;
-    - otherwise the token must carry a character an English word does not
-      (a digit, an underscore, a dot, a slash...) or be a long mixed-case blob.
+    - otherwise the token must contain a digit or credential punctuation, or
+      be a mixed-case token at least ``MIN_OPAQUE_CREDENTIAL_CHARS`` long.
     """
     if separator.strip():
         return True
     token = token.rstrip(".,;:!?)]}>\"'")
     if _CREDENTIAL_CHARS.search(token):
         return True
-    # No digits or punctuation: only a long mixed-case blob is a credential. An
-    # ordinary word ("of", "Instinct", "King") has neither.
+    # Without digits or credential punctuation, require a long mixed-case token.
+    # Common words such as "of", "Instinct", and "King" do not meet that rule.
     return (
         len(token) >= MIN_OPAQUE_CREDENTIAL_CHARS
         and any(c.isupper() for c in token)
@@ -450,25 +409,18 @@ def _redact_literal_diagnostic_text(value: str) -> str:
 
 
 def redact_diagnostic_text(value: str) -> str:
-    """Redact common bare secrets, authorization headers, and URL userinfo.
+    """Redact recognized credentials from free-form diagnostic text.
 
-    A credential's *field name* can be spelled with HTML character references
-    (``&#116;&#111;&#107;&#101;&#110;=SECRET``), which matches no field name
-    this module knows -- so the secret was printed verbatim into diagnostics,
-    and from there into a public job log. Character references were already
-    decoded before matching; percent-encoding of the same trick is now too.
+    Handles authorization headers, bearer/basic credentials, sensitive
+    key-value pairs, and URL userinfo. Field names are matched directly and
+    after up to ``_MAX_DIAGNOSTIC_DECODE_DEPTH`` rounds of percent-decoding and
+    HTML entity decoding. A credential found in a decoded view returns in its
+    redacted decoded spelling. Otherwise, literal-level redactions preserve the
+    original encoding; unrecognized text is not rewritten.
 
-    Percent-decoding has to happen here, not only in callers that parse URLs:
-    a fully or partly encoded scheme (``%68%74%74%70%73%3a%2f%2fuser:pw@host``,
-    ``h%74tp%73://user:pw@host``) matches no scheme pattern this module knows,
-    so the literal text kept the credential while the URL redactor -- which
-    decodes while inspecting nested values -- dropped it. Both redactors must
-    agree on what a decoded layer hides.
-
-    Each decoded layer is inspected in turn and the first one that reveals a
-    credential wins, because decoding can expose a different secret at each
-    level. Text whose decoded view needs no redaction keeps the spelling the
-    caller wrote: a benign ``&amp;`` in a player name is not rewritten.
+    Decoding is limited to the configured number of layers. This pattern-based
+    redactor does not identify arbitrary unlabelled secrets or values encoded
+    beyond that inspection limit.
     """
     shown = _redact_literal_diagnostic_text(value)
     decoded = value
@@ -489,17 +441,45 @@ def redact_diagnostic_text(value: str) -> str:
 def _redact_diagnostic_preview(value: str, limit: int) -> str:
     """Sanitize a bounded preview without clipping credentials before inspection."""
     preview = value[: limit + 1]
-    if len(value) > len(preview):
-        url_prefix = _URL_USERINFO_PREFIX.search(preview)
-        if url_prefix is not None and value.find("@", url_prefix.start()) >= len(preview):
-            return "[credential-bearing URL omitted: too long to inspect safely]"
-
     encoded_scheme = ENCODED_HTTP_SCHEME_RE.search(preview)
-    encoded_component = PERCENT_ESCAPE_RE.search(preview)
-    has_url_prefix = _URL_USERINFO_PREFIX.search(preview) is not None
+    encoded_component = PERCENT_ESCAPE_RE.search(value)
+    url_prefix = _URL_USERINFO_PREFIX.search(preview)
+    has_url_prefix = url_prefix is not None
+    if len(value) > limit:
+        if url_prefix is None:
+            # A URL scheme or separator may itself be encoded. If bounded
+            # decoding reveals a URL prefix in the visible portion, its
+            # original authority cannot be safely mapped to the preview, so
+            # omit the value rather than guess where userinfo ends.
+            decoded = preview
+            for _ in range(_MAX_DIAGNOSTIC_DECODE_DEPTH):
+                step = html.unescape(urllib.parse.unquote(decoded))
+                if step == decoded:
+                    break
+                decoded = step
+                if _URL_USERINFO_PREFIX.search(decoded) is not None:
+                    return "[nested URL omitted: too long to inspect safely]"
+        else:
+            # Check every visible URL prefix, not just the first one: an '@'
+            # in an earlier URL's path must not hide a later userinfo delimiter
+            # beyond the preview boundary.
+            for prefix in _URL_USERINFO_PREFIX.finditer(preview):
+                if value.find("@", prefix.start()) >= len(preview):
+                    return "[credential-bearing URL omitted: too long to inspect safely]"
+                if _HTML_AT_REFERENCE.search(value, prefix.start()) is not None:
+                    # An HTML character reference can hide the ``@`` delimiter
+                    # in this or a nested URL after the preview boundary.
+                    return "[credential-bearing URL omitted: too long to inspect safely]"
+                if _HTML_PERCENT_REFERENCE.search(value, prefix.start()) is not None:
+                    # HTML can create a percent escape that hides another URL
+                    # delimiter after the displayed boundary.
+                    return "[nested URL omitted: too long to inspect safely]"
+            if encoded_component is not None:
+                return "[nested URL omitted: too long to inspect safely]"
+
     inspect_encoded_url = encoded_scheme is not None or (encoded_component is not None and has_url_prefix)
     if inspect_encoded_url:
-        if len(value) > len(preview):
+        if len(value) > limit:
             return "[nested URL omitted: too long to inspect safely]"
         # Redact at every level before decoding the next one. A key can hide its
         # separator behind an escape (``?to%0Aken=SECRET``), and the decoded form
@@ -524,14 +504,26 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
     return redact_diagnostic_text(preview)
 
 
-def _shown(value: Any) -> str:
-    """A bounded, quoted preview so one bad entry cannot flood the log or RAM.
+def _can_truncate_without_exposing_credentials(value: str, limit: int) -> bool:
+    """True when showing the first ``limit`` characters cannot split a recognized credential.
 
-    Strings are sliced before ``repr``: clipping its result afterward still
-    allocated an escaped copy of an attacker-supplied 64 MiB value. JSON
-    arrays/objects are summarized by shape rather than fully rendered for the
-    same reason. ``repr`` rather than ``str`` keeps short scalar values safe: a
-    newline cannot start a fake log line and an ESC cannot repaint the terminal.
+    Compare the redaction-aware preview with the original prefix. A mismatch
+    means a credential was redacted, an encoded value could not be inspected,
+    or the display boundary cut through a credential-bearing URL; callers
+    should omit the value rather than publish a partial secret.
+    """
+    return _redact_diagnostic_preview(value, limit) == value[: limit + 1]
+
+
+def _shown(value: Any) -> str:
+    """Return a bounded preview so one malformed entry cannot flood logs or memory.
+
+    Strings are sliced before ``repr``; clipping afterward would still
+    allocate an escaped copy of an attacker-supplied 64 MiB value. JSON arrays
+    and objects are summarized by shape instead of fully rendered. String
+    previews use ``repr`` so newlines cannot create additional log lines and
+    ESC characters cannot alter terminal output; other scalar values use their
+    bounded representation.
     """
     if isinstance(value, str):
         preview = _redact_diagnostic_preview(value, MAX_SHOWN_VALUE_CHARS - 1)
@@ -549,23 +541,37 @@ def _shown(value: Any) -> str:
     return text if len(text) <= MAX_SHOWN_VALUE_CHARS else text[:MAX_SHOWN_VALUE_CHARS] + "…"
 
 
-def _unexpected_keys(keys: list[str]) -> str:
-    """Name the unexpected keys, counting any this refuses to list.
+def _unexpected_keys(keys: Iterable[str]) -> str | None:
+    """Name a bounded, sorted sample of unexpected keys and count the rest.
 
-    Reads as ``key: 'version'`` or ``keys: 'a', 'b', 'c' (2 more omitted)``.
-    Listing the first three and saying nothing about the rest makes a file
-    look fixed after three edits and then fails it again; every other cap in
-    here reports what it dropped.
+    The input is a dictionary-key iterator, so keys are unique. Keep only the
+    lexicographically smallest ``_MAX_SHOWN_KEYS`` while counting the full
+    iterator; sorting a potentially huge set of untrusted keys just to display
+    three of them needlessly multiplies validation memory. The output reads as
+    ``key: 'version'`` or ``keys: 'a', 'b', 'c' (2 more omitted)``. ``None``
+    means there were no unexpected keys.
     """
-    label = "key" if len(keys) == 1 else "keys"
-    listed = ", ".join(_shown(key) for key in keys[:_MAX_SHOWN_KEYS])
-    if len(keys) > _MAX_SHOWN_KEYS:
-        listed += f" ({len(keys) - _MAX_SHOWN_KEYS} more omitted)"
+    shown: list[str] = []
+    count = 0
+    for key in keys:
+        count += 1
+        if len(shown) < _MAX_SHOWN_KEYS:
+            shown.append(key)
+            shown.sort()
+        elif shown and key < shown[-1]:
+            shown[-1] = key
+            shown.sort()
+    if not count:
+        return None
+    label = "key" if count == 1 else "keys"
+    listed = ", ".join(_shown(key) for key in shown)
+    if count > len(shown):
+        listed += f" ({count - len(shown)} more omitted)"
     return f"{label}: {listed}"
 
 
 def join_with_and(parts: Sequence[str]) -> str:
-    """``a``, ``a & b``, ``a, b & c`` -- a list a person reads, not a dump."""
+    """Join values with commas and an ampersand before the final item."""
     if len(parts) <= 1:
         return "".join(parts)
     return f"{', '.join(parts[:-1])} & {parts[-1]}"
@@ -576,16 +582,13 @@ MAX_SHOWN_PATH_CHARS = 200
 
 
 def display_raw(value: Any) -> str:
-    """One line, printable, bounded text that names an operator-supplied value.
+    """Return a printable, one-line preview without redacting credentials.
 
-    Paths are operator input, so they can hold a newline (which would start a
-    second, operator-chosen log line) or an ESC sequence (which would repaint
-    the terminal that runs ``cat`` on the log). Control characters are shown as
-    escapes rather than dropped, so the value still names the file exactly.
-    Build only the preview: escaping an arbitrarily long input before clipping
-    it would allocate an arbitrarily long second string. This does NOT redact
-    credentials -- callers that print untrusted path text go through
-    ``display_path`` instead.
+    Control characters are escaped so they cannot add log lines or terminal
+    control sequences. The preview is escaped incrementally and capped at
+    ``MAX_SHOWN_PATH_CHARS`` to avoid allocating a second string proportional
+    to an unbounded input. Use ``display_path`` for untrusted paths that may
+    contain credentials.
     """
     raw = str(value)
     preview = raw[: MAX_SHOWN_PATH_CHARS + 1]
@@ -608,29 +611,26 @@ def display_raw(value: Any) -> str:
 
 
 def display_path(path: Any) -> str:
-    """A path as it should appear in a message: one line, printable, bounded.
+    """Return a bounded, one-line path preview with recognized credentials redacted.
 
-    Same rules as ``display_raw``, with one addition: URL userinfo and common
-    bare credential fields are redacted before the preview is clipped, because
-    a path (or a ``--source`` value) can carry a token. Every module that shows
-    a path uses this, so the escaping rules cannot drift per call site.
-
-    ``display_raw`` is the escape-only half. It exists for text a caller has
-    ALREADY redacted (a finished error message): re-running the redactor over
-    it would inspect every ``key=value`` pair it mentions and, on a very long
-    message, report it as an uninspectable URL.
+    The bounded input preview is inspected before display escaping. Credential
+    fields within it are redacted; a recognized URL-userinfo span or
+    percent-encoded URL extending beyond the inspection window is omitted
+    rather than shown partially. Use ``display_raw`` for finished messages
+    whose untrusted inputs were already redacted; applying the redactor again
+    could misclassify quoted text.
     """
     return display_raw(_redact_diagnostic_preview(str(path), MAX_SHOWN_PATH_CHARS))
 
 
 def error_reason(exc: BaseException) -> str:
-    """The human half of an OS error, without it repeating the path we just named.
+    """Return an error description, preferring one that omits the path.
 
-    ``str(OSError)`` is ``[Errno 2] No such file or directory: '<the whole
-    path>'``, so a 100,000-character path would land in the message twice --
-    once clipped by ``display_path`` and once at full length here. ``strerror``
-    is the part that explains what went wrong; anything without one (a
-    ``ValueError`` from an unencodable path, say) falls back to ``str``.
+    ``str(OSError)`` includes the path, so a 100,000-character path could
+    appear twice in a message: clipped once by ``display_path`` and in full
+    here. A nonempty ``strerror`` supplies the reason without the path.
+    Exceptions without a usable ``strerror`` (such as ``ValueError`` for an
+    unencodable path) fall back to ``str``.
     """
     return getattr(exc, "strerror", None) or str(exc)
 
@@ -722,7 +722,7 @@ def _canonical_account(account: int | None) -> str | None:
 
 
 def _canonical_from_int(value: int) -> str | None:
-    """A bare integer is an account id when it is in range, and a SteamID64 otherwise."""
+    """Treat an in-range bare integer as an account id; otherwise try SteamID64 conversion."""
     account = value if 0 < value < MAX_ACCOUNT_ID else _account_from_steamid64(value)
     return _canonical_account(account)
 
@@ -820,24 +820,24 @@ def steam_profile_url(steamid: Any) -> str | None:
 
 
 def steam_history_url(steamid: Any) -> str | None:
-    """SteamHistory profile page for a SteamID, or ``None`` if unusable.
+    """Return the SteamHistory URL for a SteamID, or ``None`` if unusable.
 
-    SteamHistory archives a profile's past names, avatars and bans, so it keeps
-    working after the player renames themselves: ``[U:1:269327660]`` ->
-    ``https://steamhistory.net/id/76561198229593388`` (same SteamID64 as the
-    Steam Community permalink).
+    The URL uses the same SteamID64 as the Steam Community profile link:
+    ``[U:1:269327660]`` -> ``https://steamhistory.net/id/76561198229593388``.
+    It is derived from the ID rather than the player's current name.
     """
     id64 = steamid64(steamid)
     return None if id64 is None else f"https://steamhistory.net/id/{id64}"
 
 
 def player_name(player: Player) -> str:
-    """Last known player name, or an empty string when the entry has none.
+    """Last known player name, or an empty string when none can be used.
 
-    Only a string or an integer counts as a name. TF2BD writes a string, so a
-    JSON object or array in that position is malformed -- and ``str()`` of one
-    would put Python syntax (``{'a': 1}``) in the review table, where the
-    UNKNOWN placeholder is the honest answer.
+    Only strings and non-boolean integers are treated as names. TF2BD writes
+    player names as strings, so a JSON object or array in that position is
+    malformed. Converting one with ``str()`` would put Python syntax
+    (``{'a': 1}``) in the review table, where the UNKNOWN placeholder is the
+    honest answer.
     """
     last_seen = player.get("last_seen")
     if not isinstance(last_seen, dict):
@@ -885,16 +885,17 @@ def order_attributes(attributes: Iterable[str]) -> list[str]:
 
 
 def dumps(database: PlayerList) -> str:
-    """Serialize a playerlist exactly like the committed file.
+    """Serialize a playerlist in the repository's canonical JSON format.
 
-    Tab indentation, alphabetically sorted keys, ASCII escapes and a trailing
-    newline: re-serializing an untouched file produces byte-identical output.
+    It uses tab indentation, alphabetically sorted keys, ASCII escapes and a
+    trailing newline. The checked-in database already uses this format, so
+    serializing its parsed contents without semantic changes is byte-identical.
     """
     return json.dumps(database, indent="\t", sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
 
 
 class _StrictJSONError(ValueError):
-    """Input the standard library accepts but standard JSON does not."""
+    """Raised when JSON input violates this parser's validation rules."""
 
 
 def _reject_constant(name: str) -> Any:
@@ -905,13 +906,13 @@ def _reject_constant(name: str) -> Any:
 def _reject_out_of_range_float(text: str) -> float:
     """Refuse a number that overflows a double into infinity.
 
-    ``1e999`` is valid JSON *syntax* and ``json`` quietly turns it into ``inf``
-    -- which is not a number this tool can write back out (``dumps`` refuses
-    it, exactly as TF2BD's strict parser would). Such a file could never be
-    round-tripped, and the failure surfaced as an uncaught ``ValueError`` deep
-    inside the writer, i.e. as a traceback. Refusing it here names the file
-    instead. The literal is quoted through ``_shown``: it can be as long as the
-    file, and this message goes to a terminal.
+    ``1e999`` is valid JSON *syntax*, but ``json`` converts it to ``inf``
+    -- which this tool's ``dumps(..., allow_nan=False)`` refuses to write. Such
+    a file could not be round-tripped through this tool, and the failure used
+    to surface as an uncaught ``ValueError`` deep inside the writer, i.e. as a
+    traceback. Refusing it here names the file instead. The literal is quoted
+    through ``_shown``: it can be as long as the file, and this message goes to
+    a terminal.
     """
     value = float(text)
     if not math.isfinite(value):
@@ -930,9 +931,9 @@ def _parse_json_int(text: str) -> int:
 def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     """Refuse an object that defines the same key twice.
 
-    ``json`` silently keeps the last one: a file with two ``attributes`` keys
-    would half-disappear on the next write, and two ``players`` keys would
-    turn a full database into whatever the second one says.
+    ``json`` retains only the last value: duplicate ``attributes`` keys can
+    discard earlier tags, while duplicate ``players`` keys can replace the
+    full player list with the later array.
     """
     seen: dict[str, Any] = {}
     for key, value in pairs:
@@ -943,22 +944,19 @@ def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def strict_json_loads(raw: str | bytes) -> Any:
-    """Parse JSON while rejecting non-standard, lossy, or unbounded numbers.
+    """Parse JSON, rejecting nonstandard numbers, duplicate keys, and long integers.
 
     The standard library accepts ``NaN``/``Infinity``, turns overflowing floats
-    into infinity, and permits integer parsing limits to vary by Python version;
-    duplicate keys silently discard data. These cases could otherwise crash,
-    lose information, or consume excessive resources before the tool can name
-    the file. Everything else behaves like ``json.loads``.
+    into infinity, and lets duplicate keys silently discard earlier values.
+    This parser rejects those constants, overflowing floats, duplicate keys,
+    and integer tokens over the project's fixed digit ceiling. Finite float
+    tokens still use Python's normal conversion, including rounding and
+    underflow to zero.
 
-    Every failure leaves this function as either ``ValueError`` or
-    ``RecursionError``: ``json.loads`` reports every syntax failure, the
-    integer digit limit included, by raising ``ValueError`` (``JSONDecodeError``
-    subclasses it), while pathologically nested input exhausts the stack and is
-    a ``RuntimeError``, not a ``ValueError``. No other exception type escapes,
-    so callers that catch ``except (RecursionError, ValueError)`` have named
-    both -- and naming ``JSONDecodeError`` as well would catch nothing and
-    would falsely suggest ``ValueError`` alone might not do.
+    JSON syntax errors, duplicate-key rejections, and strict-number rejections
+    raise ``ValueError`` (including ``JSONDecodeError``, its subclass). Excessive
+    nesting can raise ``RecursionError`` instead, so callers translating parse
+    errors handle both. Listing ``JSONDecodeError`` separately would be redundant.
     """
     return json.loads(
         raw,
@@ -970,15 +968,12 @@ def strict_json_loads(raw: str | bytes) -> Any:
 
 
 def load(path: Path) -> tuple[PlayerList, str]:
-    """Read a playerlist, returning the parsed document and its original text.
+    """Read a playerlist and return it with its decoded source text.
 
-    The file must be UTF-8: that is what ``dumps()`` writes, so accepting any
-    other encoding here would guarantee a spurious rewrite of a file the run
-    did not otherwise change. A leading byte-order mark IS accepted, because
-    it is still UTF-8 (some editors add one) and because the upstream list is
-    read through the same lenient-decoding path -- refusing it in one place
-    and allowing it in the other would be a trap. A rewrite drops the mark,
-    matching what ``dumps()`` writes.
+    The on-disk format is UTF-8, matching the sync's output; other encodings
+    are rejected rather than guessed. ``utf-8-sig`` accepts a leading UTF-8
+    BOM, as does the upstream-list parser, and removes it from the returned
+    text. Any rewrite uses ``dumps()`` and therefore has no BOM.
     """
     try:
         # Bound reads to regular files and enforce the limit on actual bytes read.
@@ -996,8 +991,9 @@ def load(path: Path) -> tuple[PlayerList, str]:
     try:
         database = strict_json_loads(original)
     except (RecursionError, ValueError) as exc:
-        # Both failure classes, exactly as strict_json_loads can raise; its
-        # docstring explains why those two and not JSONDecodeError too.
+        # Syntax, duplicate-key, and strict-number errors are ValueError;
+        # excessive nesting can raise RecursionError; JSONDecodeError is
+        # already a ValueError.
         raise PlayerListError(f"{display_path(path)} is not valid JSON: {exc}") from exc
     if not isinstance(database, dict):
         raise PlayerListError(not_a_json_object_message(display_path(path)))
@@ -1018,10 +1014,9 @@ class ValidationResult:
     warnings: list[str] = field(default_factory=list)
     errors_omitted: int = 0
     warnings_omitted: int = 0
-    # Problems named inside a message that were not given a message of their
-    # own. One warning can speak for several entries -- the 'cheater' +
-    # 'suspicious' one lists every offender -- and the published count says
-    # how many entries need fixing, not how many lines say so.
+    # Additional warning problems represented by a grouped message rather than
+    # separate details. The combined 'cheater' + 'suspicious' warning names
+    # multiple entries in one line; warning_count still includes each one.
     warnings_folded: int = 0
 
     def add_error(self, message: str) -> None:
@@ -1034,8 +1029,9 @@ class ValidationResult:
     def add_warning(self, message: str, *, problems: int = 1) -> None:
         """Record a warning, counting rather than keeping it past the cap.
 
-        ``problems`` is how many entries the message speaks for, so a message
-        that names several of them still counts as several.
+        ``problems`` is the number of warning problems represented by this
+        message. The combined contradictory-tags warning passes the number of
+        entries it names.
         """
         if len(self.warnings) < MAX_VALIDATION_MESSAGES:
             self.warnings.append(message)
@@ -1050,17 +1046,18 @@ class ValidationResult:
 
     @property
     def warning_count(self) -> int:
-        """Every warned-about entry, including those no message names."""
+        """Every warning problem represented, including folded or omitted details."""
         return len(self.warnings) + self.warnings_folded + self.warnings_omitted
 
 
 def _check_declared_schema(result: ValidationResult, shown: str, player: Player) -> None:
     """Warn about shapes the declared TF2BD schema rejects but this tool tolerates.
 
-    These are warnings on purpose. None of them stops a sync - the tool reads a
-    legacy SteamID spelling perfectly well, and a missing ``last_seen.time``
-    only costs a player name in the report - but each one makes the file fail
-    validation in an editor, and the file names that schema itself.
+    These schema-mismatch findings are warnings, not errors: runtime code can
+    normalize legacy SteamID spellings, and a missing ``last_seen.time`` does
+    not prevent ``player_name()`` from reading a string name when one is
+    present. Each finding can still make the document fail validation against
+    the declared JSON Schema.
     """
     steamid = player.get("steamid")
     canonical = normalize_steamid(steamid)
@@ -1068,15 +1065,13 @@ def _check_declared_schema(result: ValidationResult, shown: str, player: Player)
     # unresolvable one already produced an error naming the same field, and one
     # problem per field is the rule everywhere else in here.
     if canonical is not None and isinstance(steamid, str) and not SCHEMA_STEAMID.fullmatch(steamid):
-        # Name the spelling that is really in the file. ``shown`` is the
-        # canonical id, so reusing it here prints the same value twice --
-        # "([U:1:500]) ... expected [U:1:500]" -- which tells the maintainer
-        # nothing about what to change.
+        # Show the stored spelling rather than ``shown``, which is canonical.
+        # Repeating the canonical ID would not tell the maintainer what to change.
         result.add_warning(f"{_shown(steamid)} stores a steamid the declared schema rejects, expected {canonical}")
 
-    unexpected_entry = sorted(set(player) - SCHEMA_ENTRY_KEYS)
-    if unexpected_entry:
-        result.add_warning(f"{shown} has unexpected {_unexpected_keys(unexpected_entry)}")
+    unexpected_entry = _unexpected_keys(key for key in player if key not in SCHEMA_ENTRY_KEYS)
+    if unexpected_entry is not None:
+        result.add_warning(f"{shown} has unexpected {unexpected_entry}")
 
     if "last_seen" not in player:
         return
@@ -1091,73 +1086,75 @@ def _check_declared_schema(result: ValidationResult, shown: str, player: Player)
     name = last_seen.get("player_name")
     if "player_name" in last_seen and not isinstance(name, str):
         result.add_warning(f"{shown} has a non-string 'last_seen.player_name'")
-    unexpected = sorted(set(last_seen) - SCHEMA_LAST_SEEN_KEYS)
-    if unexpected:
-        result.add_warning(f"{shown} has unexpected 'last_seen' {_unexpected_keys(unexpected)}")
+    unexpected = _unexpected_keys(key for key in last_seen if key not in SCHEMA_LAST_SEEN_KEYS)
+    if unexpected is not None:
+        result.add_warning(f"{shown} has unexpected 'last_seen' {unexpected}")
 
 
 def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> None:
     """Warn about the file-level shape the declared schema refuses.
 
     Per-entry keys are checked beside the entry that owns them. These two
-    levels have no entry to hang off, and the editor treats them exactly as
-    harshly: additionalProperties:false means one stray key at the top, or one
-    inside file_info, and the file will not load at all.
+    levels have no entry to hang off: ``additionalProperties: false`` means one
+    stray key at the top or inside ``file_info`` makes the entire document fail
+    schema validation, not just the entry that contains it.
 
-    Warn rather than fail, matching every other schema-shape check here. The
-    sync reads and writes the file perfectly well either way, so a typo in a
-    hand-edited header must not stop the bot publishing -- it must only be
-    impossible to miss.
+    Warn rather than fail for these schema-compatibility findings: the runtime
+    can read and write the file when it sees an extra envelope key or a
+    ``file_info`` value this helper flags. Surface these mismatches without
+    blocking a sync over metadata the tool does not rely on.
 
-    Only *unexpected* keys are reported, never missing ones. A caller may hold
-    a partial database -- every fixture in the suite is one -- and the schema's
-    required "$schema" is something a human deletes rather than a bot drops,
-    which the editor reports plainly the moment the file loads. An extra key is
-    the one that is easy to add and invisible afterward.
+    This helper reports unexpected keys and the invalid ``file_info`` shapes
+    it checks, but it is not a full JSON Schema validator. The declared schema
+    requires ``$schema`` and ``players`` (with ``players`` enforced separately
+    by ``validate()``); ``file_info`` is optional. This runtime check
+    intentionally tolerates a missing ``$schema`` because it also sees partial
+    in-memory databases. The sync-owned file's schema URL is checked separately
+    in the test suite. An extra key, by contrast, is easy to add and overlook.
     """
-    unexpected_top = sorted(set(database) - SCHEMA_TOP_LEVEL_KEYS)
-    if unexpected_top:
-        result.add_warning(f"the file has unexpected top-level {_unexpected_keys(unexpected_top)}")
+    unexpected_top = _unexpected_keys(key for key in database if key not in SCHEMA_TOP_LEVEL_KEYS)
+    if unexpected_top is not None:
+        result.add_warning(f"the file has unexpected top-level {unexpected_top}")
 
-    file_info = database.get("file_info")
-    if file_info is None:
+    if "file_info" not in database:
         return
+    file_info = database["file_info"]
     if not isinstance(file_info, dict):
         result.add_warning("'file_info' is not an object")
         return
-    unexpected_info = sorted(set(file_info) - SCHEMA_FILE_INFO_KEYS)
-    if unexpected_info:
-        result.add_warning(f"'file_info' has unexpected {_unexpected_keys(unexpected_info)}")
+    unexpected_info = _unexpected_keys(key for key in file_info if key not in SCHEMA_FILE_INFO_KEYS)
+    if unexpected_info is not None:
+        result.add_warning(f"'file_info' has unexpected {unexpected_info}")
     authors = file_info.get("authors")
     if "authors" in file_info and (not isinstance(authors, list) or not authors):
         result.add_warning("'file_info.authors' must be a non-empty array, which the declared schema requires")
 
 
-def _warn_contradictory(result: ValidationResult, steamids: list[str]) -> None:
-    """Report every ``cheater`` + ``suspicious`` entry in a single sentence.
+def _warn_contradictory(result: ValidationResult, examples: list[str], total: int) -> None:
+    """Report the total contradictory entries with a bounded ID list.
 
     One warning per entry repeated the same two sentences of explanation down
     the page -- in the log, and again as a bullet each in the pull request --
-    while the only part that differed was the SteamID. The IDs are what the
-    reader acts on, so they are listed together and the explanation is said
-    once.
+    while the only part that differed was the SteamID. Validation retains only
+    the first ``MAX_CONTRADICTION_IDS`` IDs; any remainder is counted in the
+    same warning instead of extending an unbounded list.
     """
-    if not steamids:
+    if not total:
         return
-    shown = steamids[:MAX_CONTRADICTION_IDS]
-    hidden = len(steamids) - len(shown)
+    shown = examples[:MAX_CONTRADICTION_IDS]
+    hidden = total - len(shown)
     # Past the cap the list stops reading as a sentence, so it drops the
     # "&" and counts the rest rather than pretending it named them all.
     listed = f"{', '.join(shown)}, ...and {hidden:,} more" if hidden else join_with_and(shown)
     result.add_warning(
-        f"{listed} {'is' if len(steamids) == 1 else 'are'} marked both 'cheater' and 'suspicious'. "
+        f"{listed} {'is' if total == 1 else 'are'} marked both 'cheater' and 'suspicious'. "
         f"A SteamID can have one or the other, never both. Delete whichever is wrong.",
-        problems=len(steamids),
+        problems=total,
     )
 
 
 def validate(database: PlayerList) -> ValidationResult:
-    """Check the invariants this tool relies on (unique, usable SteamIDs)."""
+    """Collect blocking playerlist errors and non-blocking policy/schema warnings."""
     result = ValidationResult()
     _check_schema_envelope(database, result)
 
@@ -1167,14 +1164,12 @@ def validate(database: PlayerList) -> ValidationResult:
         return result
 
     seen: set[str] = set()
-    contradictory: list[str] = []
-    # Messages name the SteamID rather than the position. A position is only a
-    # locator until the file is sorted, and the bot sorts before it reports, so
-    # the number in a published message need not match the file the reader has
-    # open. Neither message below has a usable SteamID to name, so each quotes
-    # something the reader can search the file for -- the last known name, or
-    # failing that the unreadable value itself. The position is kept as a last
-    # resort because counting entries by hand is the only way to use it.
+    contradictory_examples: list[str] = []
+    contradictory_count = 0
+    # Prefer canonical SteamIDs to positions: a position identifies an entry
+    # only in the current ordering. For malformed entries without a usable ID,
+    # include a bounded preview and, when present, the last-known player name;
+    # keep the list position as a fallback when there is no name.
     for position, player in enumerate(players):
         if not isinstance(player, dict):
             result.add_error(f"entry {position + 1} is not an object: {_shown(player)}")
@@ -1183,8 +1178,8 @@ def validate(database: PlayerList) -> ValidationResult:
         steamid = player.get("steamid")
         canonical = normalize_steamid(steamid)
         if canonical is None:
-            # Quote and bound untrusted values before logging. Build the preview once:
-            # it redacts and escapes a value that can be as long as the file allows.
+            # Build one bounded, sanitized preview before putting this untrusted
+            # value in the error; it can be as large as the input file allows.
             shown = _shown(steamid)
             name = player_name(player)
             where = f"the entry named {_shown(name)}" if name else f"entry {position + 1}"
@@ -1204,22 +1199,23 @@ def validate(database: PlayerList) -> ValidationResult:
             # Keep unhashable values out of set().
             result.add_error(f"{shown} has a non-string attribute")
             continue
-        if len(set(attributes)) != len(attributes):
+        unique_attributes = set(attributes)
+        if len(unique_attributes) != len(attributes):
             result.add_error(f"{shown} has duplicate attributes")
         for attribute in attributes:
             if attribute not in KNOWN_ATTRIBUTES:
                 result.add_warning(f"{shown} uses unknown attribute {_shown(attribute)}")
 
-        if {*attributes} >= CONTRADICTORY_ATTRIBUTES:
-            # An account is either a confirmed cheater or a suspected one, never
-            # both. The sync cannot produce this -- promotion always drops
-            # 'suspicious' as it adds 'cheater' -- so it means a hand edit, and
-            # nothing downstream would ever clear it: promotion skips an entry
-            # that already has 'cheater'. A warning, not an error, because the
-            # entry is still usable and refusing to run would stop the daily
-            # sync over a tag that needs a human to pick a side. Collected
-            # here and reported once below, naming every offender.
-            contradictory.append(shown)
+        if unique_attributes >= CONTRADICTORY_ATTRIBUTES:
+            # The sync's promotion path cannot introduce this pair: it removes
+            # 'suspicious' when adding 'cheater' and skips rows already tagged
+            # 'cheater'. A warning rather than an error because the row remains
+            # readable and this finding alone should not stop the sync; an
+            # applicable demotion may still remove 'cheater' or the whole row.
+            # Keep only the displayed IDs while counting every offender.
+            contradictory_count += 1
+            if len(contradictory_examples) < MAX_CONTRADICTION_IDS:
+                contradictory_examples.append(shown)
 
         # Demotion filters proof values, so present entries must be lists of strings.
         proof = player.get("proof")
@@ -1228,5 +1224,5 @@ def validate(database: PlayerList) -> ValidationResult:
 
         _check_declared_schema(result, shown, player)
 
-    _warn_contradictory(result, contradictory)
+    _warn_contradictory(result, contradictory_examples, contradictory_count)
     return result

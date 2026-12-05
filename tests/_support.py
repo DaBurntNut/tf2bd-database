@@ -2,7 +2,7 @@
 
 Importing this module isolates tests from the runner's GITHUB_OUTPUT file and
 its job summary (GITHUB_STEP_SUMMARY) and puts the production scripts on
-sys.path. Test discovery imports this module from each focused test module.
+sys.path. Each discovered ``test_*.py`` module imports this helper.
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ from unittest import mock
 
 # Isolate tests from Actions output and the job summary; tests that exercise
 # those paths supply a temporary file of their own. Without the second pop,
-# every refusal-path test appends its CAUTION box to the real job summary on
-# CI, and the checks page fills up with warnings for runs that never happened.
+# refusal-path tests append CAUTION boxes to the real job summary on CI,
+# adding warnings for runs that did not occur.
 os.environ.pop("GITHUB_OUTPUT", None)
 os.environ.pop("GITHUB_STEP_SUMMARY", None)
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -33,9 +33,9 @@ from sync_vorobey_hackerpolice import main
 class TempDirTestCase(unittest.TestCase):
     """A TestCase with ``self.root``: an empty directory, removed afterward.
 
-    Every test class that opened setUp the same way shares this one. The
-    cleanup is registered with addCleanup rather than tearDown so that a
-    subclass cannot lose it by forgetting to call super().
+    Test classes that need a temporary root share this ``setUp`` implementation.
+    Cleanup uses ``addCleanup`` rather than ``tearDown`` so a subclass cannot
+    lose it by forgetting to call ``super()``.
     """
 
     def setUp(self):
@@ -55,14 +55,10 @@ SOURCE_BODY = b'\xef\xbb\xbf{"players": [{"steamid": "[U:1:100]", "attributes": 
 def frozen_clock():
     """Hold the report's ``Run at:`` line still for the duration of a test.
 
-    The header carries the wall-clock minute, so any test that renders the
-    same run twice and compares the two is a coin flip: it passes unless the
-    minute happens to tick between the renders. That failed once in CI here,
-    and a test that fails once every few thousand runs is worse than one that
-    fails every time, because it trains everyone to re-run instead of look.
-
+    The header carries the wall-clock minute. If a minute boundary falls
+    between two renders of the same run, otherwise identical reports differ.
     Tests about size, shrinking or stability should freeze the clock; tests
-    about the timestamp itself should not.
+    about the timestamp itself should leave it real.
     """
     fixed = _time.gmtime(1_700_000_000)
     with mock.patch.object(_time, "gmtime", return_value=fixed):
@@ -73,19 +69,19 @@ def _tick_the_clock_on_every_read() -> None:
     """Make the displayed clock read later on every call, process-wide.
 
     The inverse of ``frozen_clock`` and the guard behind it: freezing the
-    clock fixes the two tests that compared two renders of one run, but
-    nothing stops a third being written the same way. Under this mode such a
-    test cannot pass, so the flake becomes a build failure the first time
-    anybody writes one rather than a red run once in a few thousand that
-    reproduces for nobody.
+    clock fixes tests that compare two renders of one run, but it does not
+    prevent another test from making the same assumption. Here, each
+    no-argument ``gmtime`` read advances by at least a minute, plus any real
+    elapsed time. Tests that rely on an unchanged displayed timestamp therefore
+    fail deterministically rather than only when a real minute boundary falls
+    between renders.
 
     Enabled only by TF2BD_TICKING_CLOCK=1, which CI sets for a second pass
     over the suite. Only ``gmtime`` moves, and only when called with no
-    argument: that is the single clock the published report reads, so
-    timeouts, retries and logging keep their real time and a failure here
-    means a genuine dependency on the displayed minute. A call that passes an
-    explicit timestamp is converting a known moment, not reading the clock,
-    and is answered truthfully.
+    argument: those reads generate the sync and version-check report
+    timestamps, while timeouts, retries, and logging keep their real time. A
+    call that passes an explicit timestamp is converting a known moment, not
+    reading the clock, and is answered truthfully.
     """
     real_gmtime = _time.gmtime
     elapsed = itertools.count(60, 60)
@@ -120,12 +116,10 @@ def index_of(*entries):
 
 
 def operator_error_text(exc):
-    """Everything one failure shows a maintainer: the message plus its details.
+    """Combine a ``SyncError`` message and its detail lines for assertions.
 
-    A SyncError summarizes in the message and carries the specifics in
-    ``details``; both reach stderr and the run's summary page. A test that
-    reads only str(exc) pins half the output, and would pass just as happily
-    on the day the other half stopped being printed at all.
+    The exception stores a summary in ``str(exc)`` and additional context in
+    ``details``. Including both ensures tests cover each part of the failure.
     """
     return "\n".join([str(exc), *getattr(exc, "details", ())])
 
