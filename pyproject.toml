@@ -77,11 +77,10 @@ source = ["scripts"]
 [tool.coverage.report]
 # Require at least 95% measured coverage; complete coverage is not the gate.
 # Coverage measures execution, not verification, and has two relevant limits:
-#   * A conditional expression (``a if cond else b``) is one line and has no
-#     branch arcs, so the line may appear covered when only one outcome ran.
-#     The CLI's trailing-newline branch was untested even when coverage
-#     reported 100%. An earlier count became stale, so this note describes the
-#     issue without embedding a number that would need maintenance.
+#   * A conditional expression (``a if cond else b``) is one line and may not
+#     expose its individual outcomes as branch arcs, so line coverage alone
+#     cannot prove both paths ran. The sync CLI pins both outcomes of its
+#     trailing-newline fallback with direct assertions in tests/test_sync_cli.py.
 #   * Executing a line does not prove that a test checks its result. A test can
 #     run a limit check without detecting a change to the limit itself.
 # Mutation testing can help find both gaps; coverage is a floor, not a verdict.

@@ -966,12 +966,14 @@ class RepositoryDataTests(unittest.TestCase):
 
     ROOT = Path(__file__).resolve().parents[1]
 
-    def test_shipped_proof_values_with_the_racist_marker_match_the_rule(self):
-        """The stored marker spelling must remain compatible with the exact rule.
+    def test_shipped_auto_racist_proofs_use_the_exact_retention_prefix(self):
+        """Require stored auto-racist proof values to use the sync's exact prefix.
 
-        This finds values that resemble the prefix even after trimming and
-        case-folding, then checks that each actually uses the required case
-        and spacing. It checks format, not authorship or evidence quality.
+        Select values whose trimmed, case-folded text resembles the configured
+        prefix, then require each original value to pass the demotion retention
+        predicate. This checks proof formatting only; it does not parse the
+        separate chat-matching rules file or establish authorship or evidence
+        quality.
         """
         database, _ = load(self.ROOT / "playerlist.garou3299.json")
         marker_values = [

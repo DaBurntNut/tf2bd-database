@@ -569,7 +569,7 @@ def _sanitized_pairs(items: list[tuple[str, str]], depth: int) -> tuple[list[tup
     changed = False
     for name, value in items:
         sensitive = _has_sensitive_query_name(name)
-        # Redact the whole parameter name when it contains an encoded delimiter or value.
+        # Keep sensitive names readable only in the simple ASCII form; hide variants.
         safe_name = name if not sensitive or _SAFE_QUERY_NAME.fullmatch(name) else REDACTED
         safe_name = no_surrogates(safe_name)
         safe_value = REDACTED if sensitive else redact_diagnostic_text(no_surrogates(_redact_nested_url(value, depth)))
@@ -779,7 +779,7 @@ def _redact_text_query_parameter(match: re.Match[str], depth: int) -> str:
         safe_value = _redact_nested_url(value, depth)
         return match.group() if safe_value == value else f"{match.group('separator')}{raw_name}={safe_value}"
 
-    # Redact parameter names that contain an encoded delimiter or secret.
+    # Keep sensitive names readable only in the simple ASCII form; hide variants.
     safe_name = raw_name if _SAFE_QUERY_NAME.fullmatch(raw_name) else REDACTED
     # A semicolon separates parameters here, so it is not trimmed: the value
     # pattern already stops at ';', so a trailing one never reaches this

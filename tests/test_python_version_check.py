@@ -579,9 +579,10 @@ class ComparisonTests(unittest.TestCase):
 
         The boundary tests use ``MAX_TOOLS`` and ``MAX_DIFF_LINES`` to build
         their inputs or expectations, so they check the comparisons but do not
-        independently verify the selected values. With eight tools plus the
-        manifest, the nominal timeout/backoff budget is 14m24s if every 30-second
-        attempt times out; urllib's timeout applies per blocking operation,
+        independently verify the selected values. At the eight-tool limit,
+        eight PyPI releases plus the manifest have a nominal request-timeout
+        budget of 14m24s if all three 30-second attempts per URL time out,
+        including backoffs. urllib's timeout applies per blocking operation,
         while the workflow's 30-minute timeout is the hard job cap.
         """
         # Bound work and log output: at most eight tool pins are checked,

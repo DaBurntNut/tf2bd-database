@@ -688,8 +688,10 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     Clauses appear in that order, with SteamIDs sorted numerically. An entry
     carrying both ``cheater`` and ``racist`` may survive demotion and appear in
     both the attribute and proof clauses if the run removes both its tag and
-    some proof values. A non-empty ``database`` label prefixes the sentence
-    once; without it, the clauses stand alone.
+    some proof values. The proof clause counts those values; the separate proof
+    table lists visible previews, subject to its row cap and the report byte
+    limit. A non-empty ``database`` label prefixes the sentence once; without
+    it, the clauses stand alone.
     With no changes, it returns ``Nothing has changed.`` or the prefixed
     equivalent for a non-empty label.
     """
