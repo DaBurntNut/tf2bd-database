@@ -97,11 +97,10 @@ def _discarded_proofs(before: Any, kept: list[str]) -> tuple[str, ...]:
     # Walk both lists with an index instead of popping from the front of the
     # kept list: pop(0) is O(n) per proof value, which made this O(n^2) on an entry
     # carrying thousands of them. Kept lines are consumed in order.
-    kept_lines = list(kept)
     kept_at = 0
     discarded: list[str] = []
     for line in before:
-        if kept_at < len(kept_lines) and isinstance(line, str) and line == kept_lines[kept_at]:
+        if kept_at < len(kept) and isinstance(line, str) and line == kept[kept_at]:
             kept_at += 1
             continue
         discarded.append(_shown_proof(line))

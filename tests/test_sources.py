@@ -1549,12 +1549,14 @@ class SourceFetchTests(unittest.TestCase):
             mock.patch(
                 "sources._OPENER.open", side_effect=[_FakeResponse(envelope), _FakeResponse(self.BODY)]
             ) as opener,
+            mock.patch("sources._parse_document", wraps=sources._parse_document) as parse_document,
             mock.patch("sources.time.sleep"),
         ):
             document, source, raw = load_first_available_raw([self.API_URL])
         self.assertEqual(raw, self.BODY)
         self.assertEqual(source, self.API_URL)
         self.assertEqual(len(document["players"]), 1)
+        self.assertEqual(parse_document.call_count, 2, "each response body should be decoded only once")
         urls = [call.args[0].full_url for call in opener.call_args_list]
         self.assertEqual(urls[0], self.API_URL)
         self.assertEqual(urls[1], f"https://api.github.com/repos/Nocrex/Tom/git/blobs/{sha}")
@@ -1593,11 +1595,13 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIsNone(sources._github_blob_url(self.URL, "a" * 40))  # Reject non-API hosts.
         self.assertIsNone(sources._github_blob_url(self.API_URL, "not-a-sha"))
         self.assertIsNone(sources._github_blob_url(self.API_URL, None))
-        # A SHA is lowercase hex of exactly 40 or 64 characters: a shorter digest is
-        # truncated, and uppercase is not the spelling the API emits. Both are refused
-        # rather than pasted into a URL, so a malformed envelope cannot steer a fetch.
+        # A SHA is lowercase hex of exactly 40 or 64 characters. Other lengths and
+        # uppercase are refused rather than pasted into a URL, so a malformed envelope
+        # cannot steer a fetch.
         self.assertIsNone(sources._github_blob_url(self.API_URL, "A" * 40))
         self.assertIsNone(sources._github_blob_url(self.API_URL, "a" * 39))
+        self.assertIsNone(sources._github_blob_url(self.API_URL, "a" * 41))
+        self.assertIsNone(sources._github_blob_url(self.API_URL, "a" * 63))
         self.assertIsNone(sources._github_blob_url(self.API_URL, "a" * 65))
         # The repository part must come from a /contents/ API path, or the built URL
         # would point at an unrelated endpoint on the same trusted host.

@@ -25,6 +25,7 @@ from pathlib import Path
 
 from playerlist import (
     display_path,
+    display_raw,
     join_with_and,
     no_surrogates,
     steam_history_url,
@@ -47,6 +48,7 @@ __all__ = [
     "MAX_REMOVED_TABLE_ROWS",
     "MAX_REPORT_BYTES",
     "RunInfo",
+    "diagnostic_code",
     "plural",
     "render_closing",
     "render_removed_table",
@@ -149,8 +151,12 @@ _MEANINGFUL_JOINERS = frozenset(("\u200c", "\u200d"))
 
 
 def _neutralize(value: str) -> str:
-    """Make a value safe to put in front of a human or a terminal."""
-    value = redact_urls_in_text(value)
+    """Redact URLs and make a value safe to put in front of a human or terminal."""
+    return _neutralize_characters(redact_urls_in_text(value))
+
+
+def _neutralize_characters(value: str) -> str:
+    """Neutralize controls and invisible formatting after secret redaction."""
     value = _TEXT_CONTROLS.sub(" ", value)
     value = _BIDI_CONTROLS.sub("\ufffd", value)
     return "".join(
@@ -200,18 +206,15 @@ def _text(value: str, *, allow_autolinks: bool = False) -> str:
 def _code(value: str, *, in_table: bool = False) -> str:
     r"""Make a string safe inside an inline code span (``…``).
 
-    A code span is delimited by a run of backticks and can never contain a run
-    that long, so the fence is grown past the longest run in the value: a value
-    holding one backtick is wrapped in ``` ``…`` ``` instead of ending the span
-    early. A backslash does NOT escape a backtick inside a code span, so the
-    escape this used to write was not protection at all -- a value such as
-    ``x` and **bold** ` `` closed the span and rendered its tail as Markdown.
-
-    ``in_table`` additionally escapes the characters GFM's cell splitter cares
-    about (see ``_TABLE_CODE_ESCAPES``); running text does not need that, and
-    escaping it there would display a Windows path as ``C:\\x``.
+    The value is redacted and neutralized before the literal code span is
+    formed. ``in_table`` additionally escapes the characters GFM's cell
+    splitter cares about.
     """
-    text = _neutralize(value)
+    return _code_span(_neutralize(value), in_table=in_table)
+
+
+def _code_span(text: str, *, in_table: bool = False) -> str:
+    """Wrap display-ready text in a code span without reprocessing its content."""
     if in_table:
         text = text.translate(_TABLE_CODE_ESCAPES)
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
@@ -220,6 +223,18 @@ def _code(value: str, *, in_table: bool = False) -> str:
         # Pad boundary backticks so CommonMark does not merge them with the fence.
         text = f" {text} "
     return f"{fence}{text}{fence}"
+
+
+def diagnostic_code(value: str) -> str:
+    """Render a bounded, redacted diagnostic as inert inline Markdown code.
+
+    Failure summaries are Markdown, and exception details can include values
+    from an invalid database. Redact before clipping, escape display controls,
+    neutralize invisible formatting, then fence the whole diagnostic so user
+    text cannot create links, mentions, HTML, or formatting in the summary.
+    """
+    text = display_raw(redact_urls_in_text(value))
+    return _code_span(_neutralize_characters(text))
 
 
 def _attributes_cell(attributes: Sequence[str]) -> str:

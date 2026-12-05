@@ -1096,7 +1096,7 @@ def _github_blob_url(source: str, sha: Any) -> str | None:
     ``raw.githubusercontent.com`` being reachable when a ``download_url`` on
     that host cannot be fetched.
     """
-    if not isinstance(sha, str) or re.fullmatch(r"[0-9a-f]{40,64}", sha) is None:
+    if not isinstance(sha, str) or re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", sha) is None:
         return None
     parsed = urllib.parse.urlparse(source)
     if parsed.hostname != "api.github.com":
@@ -1189,10 +1189,15 @@ def _resolve_indirect_document(document: dict[str, Any], source: str) -> tuple[d
             parsed = _parse_document(body, candidate)
         except SyncError:
             continue
+
+        # The candidate may be the file itself; reuse its parsed document rather
+        # than decoding the same bytes again through _document_from().
+        if isinstance(parsed.get("players"), list) and _has_usable_steamids(parsed):
+            return parsed, body
+
         # A blob response may itself be a base64 envelope.
-        for payload in (body, _unwrap_github_contents_envelope(parsed)):
-            if payload is None:
-                continue
+        payload = _unwrap_github_contents_envelope(parsed)
+        if payload is not None:
             resolved = _document_from(payload, source)
             if resolved is not None:
                 return resolved

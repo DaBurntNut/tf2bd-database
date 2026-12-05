@@ -1054,8 +1054,66 @@ class FailureSummaryTests(unittest.TestCase):
         self.assertIn("[!CAUTION]", summary)
         self.assertIn("The sync stopped. Some outputs may already have been written.", summary)
         self.assertIn("has 2 problems, nothing was written", summary)
-        self.assertIn("- [U:1:100] has no attributes", summary)
-        self.assertIn("- [U:1:200] has duplicate attributes", summary)
+        self.assertIn(f"- {report_module.diagnostic_code('[U:1:100] has no attributes')}", summary)
+        self.assertIn(f"- {report_module.diagnostic_code('[U:1:200] has duplicate attributes')}", summary)
+
+    def test_failure_messages_and_details_are_markdown_inert(self):
+        message = "<b> @handle **bold** [spoof](https://example.invalid/?token=summary-secret)"
+        detail = "![image](https://example.invalid/pixel.png)"
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                sync_module._write_failure_summary(message, (detail,))
+            body = summary.read_text(encoding="utf-8")
+        lines = body.splitlines()
+        self.assertIn(f"> {report_module.diagnostic_code(message)}", lines)
+        self.assertIn(f"> - {report_module.diagnostic_code(detail)}", lines)
+        self.assertNotIn("summary-secret", body)
+
+    def test_untrusted_validation_text_is_inert_in_the_failure_summary(self):
+        """A malformed database entry can carry Markdown into the job summary.
+
+        ``validate()`` includes a bounded repr of a non-object row in its
+        errors, and ``main()`` forwards those errors to the failure summary.
+        The diagnostic must remain literal rather than opening a link, HTML
+        element, mention, or emphasis in GitHub's Markdown renderer.
+        """
+        value = "<b> @handle **bold** [spoof](https://example.invalid)"
+        code, summary = self.summary_for(value)
+        self.assertEqual(code, 2)
+        error = playerlist_module.validate({"players": [value]}).errors[0]
+        detail = next(line for line in summary.splitlines() if line.startswith("> - "))
+        self.assertEqual(detail, f"> - {report_module.diagnostic_code(error)}")
+        self.assertIn(value, detail)
+
+    def test_untrusted_upstream_json_cannot_inject_summary_markdown(self):
+        """A duplicate key in the remote file reaches failure details verbatim."""
+        malformed = '{"players": [], "[spoof](https://example.invalid)": 1, "[spoof](https://example.invalid)": 2}'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database = root / "list.json"
+            database.write_text(
+                dumps({"$schema": "x", "file_info": {}, "players": [player("[U:1:1]", ["suspicious"])]}),
+                encoding="utf-8",
+            )
+            source = root / "upstream.json"
+            source.write_text(malformed, encoding="utf-8")
+            with self.assertRaises(SyncError) as caught:
+                sources._parse_document(malformed.encode("utf-8"), str(source))
+            expected_error = str(caught.exception)
+            summary = root / "summary.md"
+            argv = ["--database", str(database), "--source", str(source), "-q"]
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                code = main(argv)
+            body = summary.read_text(encoding="utf-8")
+        self.assertEqual(code, 2)
+        detail = next(line for line in body.splitlines() if line.startswith("> - "))
+        self.assertEqual(detail, f"> - {report_module.diagnostic_code(expected_error)}")
+        self.assertIn("[spoof](https://example.invalid)", detail)
 
     def test_the_reason_a_fetch_failed_is_listed_rather_than_flattened(self):
         """The one page a maintainer lands on must not show them a literal backslash-n.
@@ -1086,8 +1144,9 @@ class FailureSummaryTests(unittest.TestCase):
                 self.assertEqual(main(argv), 2)
             written = summary.read_text(encoding="utf-8")
         self.assertNotIn("\\n", written)  # The defect: an escaped newline shown as text.
-        self.assertIn("> cannot load the Vorobey hackerpolice list\n", written)
-        self.assertIn("> - cannot read ", written)
+        self.assertIn(f"> {report_module.diagnostic_code('cannot load the Vorobey hackerpolice list')}\n", written)
+        detail = f"cannot read {root / 'absent.json'}: No such file or directory"
+        self.assertIn(f"> - {report_module.diagnostic_code(detail)}", written)
         self.assertTrue(all(line.startswith(">") for line in written.splitlines() if line))
 
     def test_a_successful_run_writes_no_failure_summary(self):
@@ -1162,7 +1221,7 @@ class FailureSummaryTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
                 sync_module._write_failure_summary("the source could not be read")
             body = summary.read_text(encoding="utf-8")
-        self.assertIn("> the source could not be read", body)
+        self.assertIn(f"> {report_module.diagnostic_code('the source could not be read')}", body)
         self.assertNotIn("> - ", body, "no detail list when there are no details")
 
     def test_an_unexpected_os_error_also_lands_on_the_summary_page(self):

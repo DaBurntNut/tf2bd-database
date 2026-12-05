@@ -72,7 +72,7 @@ from playerlist import (
     write_error_message,
 )
 from policy import Change, sync
-from report import RunInfo, plural, render_report
+from report import RunInfo, diagnostic_code, plural, render_report
 from sources import (
     DEFAULT_SOURCES,
     HackerpoliceIndex,
@@ -210,18 +210,21 @@ def _write_failure_summary(message: str, details: Sequence[str] = ()) -> None:
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not path:
         return
-    # The message can quote the database, so bound it and keep it to one line.
+    # Diagnostics may contain source/database values; render them as bounded,
+    # redacted inline code so their content cannot become Markdown syntax.
     lines = [
         "> [!CAUTION]",
         "> **The sync stopped. Some outputs may already have been written.**",
         ">",
-        f"> {_one_line_message(message)}",
+        f"> {diagnostic_code(message)}",
     ]
     if details:
         lines.append(">")
-        # Bounded: a broken file can produce one of these per entry.
-        lines.extend(f"> - {_one_line_message(detail)}" for detail in list(details)[:MAX_SUMMARY_DETAILS])
-        hidden = len(details) - MAX_SUMMARY_DETAILS
+        # Slice only the bounded prefix: copying all details here would defeat
+        # the output cap for a failure that carries a large sequence.
+        shown_details = details[:MAX_SUMMARY_DETAILS]
+        lines.extend(f"> - {diagnostic_code(detail)}" for detail in shown_details)
+        hidden = len(details) - len(shown_details)
         if hidden > 0:
             lines.append(f"> - ...and {hidden:,} more")
     with contextlib.suppress(OSError, ValueError), _open_github_output(path) as handle:

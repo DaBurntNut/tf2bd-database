@@ -617,6 +617,19 @@ class CommandLineTests(unittest.TestCase):
             (root / "b.md").write_text("## r\n- Run at: 2026-12-01 06:00 UTC\n- y\n", encoding="utf-8")
             self.assertEqual(self.invoke(self.args(compare=[root / "a.md", root / "b.md"])), 1)
 
+    def test_file_comparison_does_not_normalize_line_endings(self):
+        """Only the timestamp may differ; universal-newline reads hide CRLF changes."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            current = root / "current.md"
+            proposed = root / "proposed.md"
+            report = "## r\n- Run at: 2026-12-01 06:00 UTC\n- x\n"
+            current.write_bytes(report.encode("utf-8"))
+            crlf_report = report.replace("06:00", "06:09").replace("\n", "\r\n")
+            proposed.write_bytes(crlf_report.encode("utf-8"))
+            result = self.invoke(self.args(compare=[current, proposed]))
+        self.assertEqual(result, 1)
+
     def test_a_missing_report_file_exits_two(self):
         with tempfile.TemporaryDirectory() as directory:
             missing = Path(directory) / "gone.md"

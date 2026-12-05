@@ -75,7 +75,7 @@ MAX_DIFF_LINES = 200
 
 # The sync report stamps the minute it ran. Pinned to the exact shape
 # report.py writes, so a reformat is caught rather than masked.
-_RUN_AT = re.compile(r"^- Run at: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$", re.MULTILINE)
+_RUN_AT = re.compile(r"^- Run at: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC(?=\r?$)", re.MULTILINE)
 
 Fetch = Callable[[str], bytes]
 
@@ -356,7 +356,7 @@ def mask_clock(text: str, label: str) -> str:
     if count != 1:
         raise SyncError(
             f"expected exactly one '- Run at: YYYY-MM-DD HH:MM UTC' line in {label}, found {count}; "
-            "the report format changed, or the file uses CRLF line endings"
+            "the report format changed"
         )
     return masked
 
@@ -434,10 +434,18 @@ def _read(path: Path) -> str:
         raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
 
 
+def _read_report(path: Path) -> str:
+    """Read a UTF-8 report without normalizing line endings before comparison."""
+    try:
+        return path.read_bytes().decode("utf-8")
+    except (OSError, ValueError) as exc:
+        raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
+
+
 def run_comparison(args: argparse.Namespace) -> int:
     """Compare sync reports, ignoring only the run timestamp, and report differences."""
     current, proposed = args.compare
-    diff = compare_reports(_read(current), _read(proposed))
+    diff = compare_reports(_read_report(current), _read_report(proposed))
     if not diff:
         LOGGER.info("The two reports are identical (ignoring the run timestamp).")
         return 0
