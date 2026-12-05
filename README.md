@@ -176,8 +176,8 @@ than from the raw totals, so the line can never contradict itself.
   candidates. Other eligible changes can still be applied on those runs.
 - **Mass-removal guard** — demotion is skipped when either count-based threshold
   is crossed; the guard does not determine whether the upstream list is wrong.
-  It trips at more than 50 IDs and more than 20 % of the snapshot, **or** at least
-  5 local demotions and more than 25 % of the snapshot-confirmed cheaters this
+  It trips at more than 50 IDs and more than 20% of the snapshot, **or** at least
+  5 local demotions and more than 25% of the snapshot-confirmed cheaters this
   database could lose. The second test exists because the upstream list is much
   larger than this database, so a drop affecting most tracked entries can still
   be a small share of the snapshot. The 5-entry floor keeps the guard from
@@ -234,7 +234,7 @@ than from the raw totals, so the line can never contradict itself.
   unpublished database or snapshot change behind.
 - **Checked changes** — the `pull_request` path filter selects ruff,
   `mypy --strict`, a bandit security scan, vulture (dead code), the tests under
-  a branch-coverage gate whose floor is 95 %, and a second pass of the suite
+  a branch-coverage gate whose floor is 95%, and a second pass of the suite
   with the clock ticking on every read (so a test cannot depend on the minute
   standing still) when a PR changes `scripts/`, `tests/`,
   `playerlist.garou3299.json`, `rules.garou3299.json`,
