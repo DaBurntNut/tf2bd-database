@@ -70,9 +70,8 @@ MAX_CHANGE_TABLE_ROWS = 150
 MAX_REMOVED_TABLE_ROWS = 300
 # Bound closing-sentence SteamID lists to keep the summary readable.
 MAX_CLOSING_STEAMIDS = 150
-# Show enough database warnings to act on without burying the actual changes.
-# validate() already stops collecting at MAX_VALIDATION_MESSAGES; this is the
-# narrower cap for the published report.
+# Limit validation-warning messages shown in the report; additional messages
+# are represented by the overflow count.
 MAX_DATABASE_WARNINGS = 20
 # Measure the shared report budget in UTF-8 bytes.
 MAX_REPORT_BYTES = 60_000

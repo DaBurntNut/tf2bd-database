@@ -57,9 +57,8 @@ CANONICAL_SUFFIX = "]"
 ATTRIBUTE_ORDER: tuple[str, ...] = ("cheater", "suspicious", "exploiter", "racist")
 KNOWN_ATTRIBUTES = frozenset(ATTRIBUTE_ORDER)
 
-# A pair this database does not allow on one SteamID: an account is either a
-# confirmed cheater or a suspected one. Either may be combined with the rest
-# (cheater + racist, suspicious + racist) -- just not with each other.
+# The validator warns when one SteamID has both confirmed and suspected
+# cheater tags. Either may coexist with other attributes, such as ``racist``.
 CONTRADICTORY_ATTRIBUTES = frozenset({"cheater", "suspicious"})
 
 # SteamID digits are ASCII-only; Unicode digit checks accept extra characters.
@@ -584,7 +583,7 @@ def join_with_and(parts: Sequence[str]) -> str:
     return f"{', '.join(parts[:-1])} & {parts[-1]}"
 
 
-# Bound paths included in diagnostics.
+# Bound the one-line display budget used by path and error previews.
 MAX_SHOWN_PATH_CHARS = 200
 
 
@@ -907,7 +906,7 @@ class _StrictJSONError(ValueError):
 
 
 def _reject_constant(name: str) -> Any:
-    """Refuse ``NaN``/``Infinity``/``-Infinity``, which are NOT JSON."""
+    """Refuse the nonstandard JSON constants ``NaN``, ``Infinity``, and ``-Infinity``."""
     raise _StrictJSONError(f"{name} is not valid JSON (only standard JSON numbers are accepted)")
 
 

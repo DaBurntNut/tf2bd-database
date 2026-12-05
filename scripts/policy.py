@@ -392,7 +392,7 @@ def sync(
     enable_demote: bool = False,
     removed_ids: Collection[str] = (),
 ) -> list[Change]:
-    """Apply promotion and optionally demotion in one pass, sorting once.
+    """Apply promotion and optional demotion, then sort once.
 
     Demotion considers only IDs in ``removed_ids`` when
     ``enable_demote`` is true. The default empty set is a no-op; if a caller

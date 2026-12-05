@@ -50,8 +50,7 @@ from playerlist import (
 
 SOURCE_REPO_URL = "https://github.com/Nocrex/Tom/blob/main/playerlist.vorobey-hackerpolice.json"
 
-# Enough unreadable values to recognize a pattern, not a second copy of a
-# broken file. The count beside them is always the true total.
+# Keep a few unusable values as examples; ``skipped`` remains the exact total.
 MAX_SKIPPED_EXAMPLES = 5
 # Longer than any canonical SteamID spelling; overlong unusable values use the escaped preview.
 MAX_SKIPPED_EXAMPLES_CHARS = 60
@@ -131,8 +130,8 @@ def http_scheme(value: str) -> str:
     it also answers ``""``.
     """
     if len(value) > _MAX_URL_PARSE_CHARS:
-        # Schemes are ASCII: Unicode case-folding can turn an ``http`` prefix with a long s into ``https``.
-        # Classify oversized URLs from their exact ASCII prefix without parsing the input.
+        # URI schemes are ASCII; classify oversized inputs from their prefix,
+        # without parsing the full value.
         https_prefix = value[:8]
         if https_prefix.isascii() and https_prefix.lower() == "https://":
             return "https"
@@ -152,7 +151,7 @@ def http_scheme(value: str) -> str:
 
 # Headers that can carry authentication or session secrets. urllib's redirect
 # handler copies ordinary request headers (except Content-Length/Content-Type),
-# so remove these when _same_host considers the redirect a different endpoint.
+# so remove these when a redirect changes the hostname or effective port.
 _CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "cookie2"})
 
 
@@ -173,23 +172,20 @@ def _same_host(first: str, second: str) -> bool:
 
 
 class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """Follow HTTPS redirects without downgrading or forwarding credentials
-    to a target that fails the host/port check.
+    """Follow HTTPS redirects and strip credential headers on host/port changes.
 
-    ``urllib`` follows ``https://`` to ``http://`` redirects by default.
-    Rejecting those downgrades keeps the redirected fetch on HTTPS; current
-    membership drives promotions and the snapshot difference used for demotion.
+    ``urllib`` follows HTTPS-to-HTTP redirects by default. Reject those
+    downgrades because the fetched bytes determine promotions and snapshot-based
+    demotions.
 
-    The base redirect handler copies ordinary request headers onto the next
-    request, including ``Authorization`` (except ``Content-Length`` and
-    ``Content-Type``). A redirect may legitimately leave the host GitHub blob
-    downloads land on ``objects.githubusercontent.com`` and other storage
-    hosts, so restricting the target to the original host would break valid
-    fetches. Instead, this handler strips the listed auth/cookie headers when
-    ``_same_host`` treats the target's hostname/port as different. The fetch
-    code does not configure application authentication or cookies today; this
-    guard prevents a future credential header from silently reaching a redirect
-    target.
+    Redirects may leave the original host: GitHub blob downloads can resolve
+    to ``objects.githubusercontent.com`` or other storage hosts. ``urllib``
+    copies ordinary request headers, including ``Authorization``, to the next
+    request (except ``Content-Length`` and ``Content-Type``). Strip the listed
+    authentication and cookie headers when the target's hostname or effective
+    port differs; do not block an otherwise valid HTTPS redirect. The fetcher
+    configures no application credentials or cookies today, but this guard
+    prevents future credentials from reaching a different endpoint.
     """
 
     def redirect_request(
@@ -913,12 +909,13 @@ def _too_large(source: str) -> SyncError:
 
 
 def _safe_fetch_error(exc: Exception) -> str:
-    """Describe a fetch failure without echoing server-controlled text.
+    """Describe fetch failures without echoing server-controlled text.
 
-    HTTP reason phrases, protocol exceptions and malformed-URL errors can
-    contain arbitrary response text or the original credential-bearing URL.
-    Only show stable local facts (the HTTP status, or a short read's byte
-    counts); never interpolate those exception messages into CI logs.
+    HTTP reason phrases, protocol exceptions, and malformed-URL errors can
+    contain arbitrary text or a credential-bearing URL. Return only an HTTP
+    status, locally generated short-read byte counts, generic categories for
+    common failures, or the exception class name; never interpolate exception
+    messages into CI logs.
     """
     if isinstance(exc, urllib.error.HTTPError):
         return f"HTTP status {exc.code}"
@@ -967,18 +964,18 @@ def _pause_before_retry(attempt: int, exc: Exception) -> None:
 
 
 def _fetch_bytes(url: str) -> bytes:
-    """GET an HTTPS URL and return the body bytes VERBATIM, retrying transient failures.
+    """Fetch an HTTPS URL and return its response body unchanged, retrying transient failures.
 
     Client errors other than 429 are treated as non-retryable, so the caller
     proceeds to its next fallback instead of repeating the request.
 
-    Only ``https://`` is fetched (bytes over plain HTTP are not trustworthy,
-    and this file decides promotions); a local path is the offline option.
+    Only HTTPS URLs are fetched because their bytes drive promotions and
+    snapshot-based demotions; a local path is the offline option.
     """
     if len(url) > _MAX_URL_PARSE_CHARS:
         raise SyncError(f"refusing to fetch a URL longer than {_MAX_URL_PARSE_CHARS:,} characters")
     if http_scheme(url) != "https":
-        # Reject HTTP because the list controls promotions; local paths remain supported.
+        # Reject HTTP because upstream bytes drive sync decisions; local paths remain supported.
         raise SyncError(f"refusing to fetch a non-HTTPS URL (use https:// or a local path): {redact_url(url)}")
     last_error: Exception | None = None
     for attempt in range(1, FETCH_ATTEMPTS + 1):
@@ -1005,7 +1002,7 @@ def _fetch_bytes(url: str) -> bytes:
             if len(body) > MAX_SOURCE_BYTES:
                 raise _too_large(url)
             if declared is not None and not chunked and len(body) != declared:
-                # Retry when the body length disagrees with Content-Length.
+                # Retry when a non-chunked body disagrees with Content-Length.
                 raise _ShortReadError(f"received {len(body):,} of {declared:,} bytes")
             return body
         except urllib.error.HTTPError as exc:
@@ -1050,19 +1047,18 @@ def _looks_like_url(value: str) -> bool:
     scheme = value.partition(":")[0]
     if not scheme or len(scheme) == 1 or http_scheme(value):
         return False
-    # URI schemes are ASCII; Unicode case-folding can alias a long-s ``http`` prefix to ``https``.
+    # URI schemes are ASCII; compare only after checking the character set.
     return scheme.isascii() and scheme.lower() in _RESERVED_URL_SCHEMES
 
 
 def _read_bytes(source: str) -> bytes:
     """Return bytes from an HTTPS URL or local file, raising ``SyncError`` on failure.
 
-    Plain HTTP and recognized non-HTTP(S) URL schemes are rejected. The size
-    limit is enforced on the bytes ACTUALLY READ, not on the size the
-    filesystem reports: a file can grow between calls. Only regular files are
-    accepted, opened non-blocking, so a FIFO cannot hang the sync and a device
-    cannot yield an endless stream. Reading at most ``MAX_SOURCE_BYTES + 1``
-    bytes makes the local path obey the same budget as a download.
+    Plain HTTP and recognized non-HTTP(S) URL schemes are rejected. Local files
+    are read up to ``MAX_SOURCE_BYTES + 1`` bytes rather than trusting their
+    reported size. Only regular files are accepted and opened non-blocking, so
+    FIFOs cannot hang the sync and devices cannot supply an endless stream.
+    The same byte limit applies to downloads.
     """
     if _looks_like_url(source):
         # Name the unsupported scheme instead of reporting a missing local file.
@@ -1124,15 +1120,14 @@ def _github_blob_url(source: str, sha: Any) -> str | None:
 
 
 def _allowed_download_url(source: str, candidate: str) -> bool:
-    """Only follow same-origin HTTPS downloads, plus GitHub's raw-content host.
+    """Validate an HTTPS download URL supplied by an upstream JSON envelope.
 
-    Contents API responses are untrusted data. HTTPS alone is not an origin
-    boundary: following an arbitrary ``download_url`` would let a remote list
-    make a write-capable CI job issue requests to unrelated hosts. The GitHub
-    Contents API legitimately points from ``api.github.com`` to
-    ``raw.githubusercontent.com``; all other follow-ups must stay on the
-    source's own HTTPS origin. Userinfo is rejected so a response cannot make
-    the client send Basic credentials.
+    The envelope is untrusted data. HTTPS alone does not constrain the
+    destination: an arbitrary ``download_url`` could make a write-capable CI
+    job contact an unrelated host. Allow the source's HTTPS origin, plus
+    ``raw.githubusercontent.com`` only when the source origin is
+    ``api.github.com``. Reject userinfo so the response cannot supply Basic
+    credentials.
     """
     if len(candidate) > _MAX_URL_PARSE_CHARS or http_scheme(candidate) != "https":
         return False

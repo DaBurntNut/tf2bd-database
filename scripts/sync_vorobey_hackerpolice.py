@@ -18,9 +18,10 @@ document. Pull-request mode proposes the resulting file changes; manual
 direct-commit mode publishes them on the default branch. A held-back snapshot
 remains unchanged even if other safe database changes are published.
 
-The snapshot is deliberately NOT advanced when the removals it found could
-not be applied -- demotion disabled (``--demote`` missing) or vetoed by the
-mass-demotion guard -- because advancing it would forget those removals.
+The snapshot is not advanced when the run cannot apply removals it found:
+demotion is disabled (``--demote`` is absent) or the mass-demotion guard
+vetoes them. Advancing the snapshot would remove those IDs from the next diff,
+so later runs could no longer prove them as removal candidates.
 Unusable upstream rows appear in the run report (pull request body or job
 summary). Their previews do not identify intended removals or add a separate
 veto to the candidate set; the usual mass-demotion safeguards still apply.
@@ -93,9 +94,8 @@ LOGGER = logging.getLogger("sync_vorobey_hackerpolice")
 DEFAULT_DATABASE = "playerlist.garou3299.json"
 DEFAULT_SNAPSHOT = "snapshot/playerlist.vorobey-hackerpolice.json"
 
-# Enough detail on a failed run's summary page to act on, without reprinting a
-# broken file. validate() caps how many messages it ever keeps; this caps how
-# many of those the page prints.
+# Limit failure details appended to the job summary. Validation caps retained
+# messages separately; this also bounds other detail sequences.
 MAX_SUMMARY_DETAILS = 20
 
 # Snapshot-relative safeguard: require both a minimum count and fraction.
@@ -202,8 +202,8 @@ def _write_failure_summary(message: str, details: Sequence[str] = (), *, protect
     The workflow appends a report to the summary only when that file exists.
     A sync failure can happen before the report is written, so this helper
     publishes the diagnostic instead of leaving it buried in the step log.
-    Other failures happen after earlier outputs were written, so the note does
-    not claim that nothing was written.
+    A later failure may occur after an earlier output was written, so the note
+    says only that some outputs may already have been written.
 
     Suppress expected output-path and write errors: this runs while the
     process is already failing, and a second I/O failure must not replace the
@@ -900,9 +900,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         _write_failure_summary(str(exc), exc.details, protected_paths=summary_protected_paths)
         return 2
     except OSError as exc:
-        # Anything that reaches here escaped a handler that already names its file, so
-        # the useful half is ``strerror`` -- ``str(OSError)`` would repeat the path.
-        # It is still free-form text: redact it, flatten it, bound it before logging.
+        # Prefer ``strerror`` to omit the path when available; otherwise ``str`` may include it.
+        # The reason is still free-form, so redact and bound it before logging.
         reason = error_reason(exc)
         LOGGER.error("error: %s", _one_line_message(reason))
         # Raw, not the logged form: the summary flattens it itself, and
