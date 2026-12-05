@@ -91,7 +91,22 @@ def _code_span_ranges(text):
     return ranges
 
 
-class ReportTests(unittest.TestCase):
+class _ReportInfoMixin:
+    """Provide the common report inputs used by focused renderer test classes."""
+
+    def info(self, changes=(), *, source="https://example.invalid/list.json", **kwargs):
+        values = {
+            "source_total": 10,
+            "source_skipped": 0,
+            "dry_run": False,
+            "changes": tuple(changes),
+            **kwargs,
+        }
+        values.setdefault("database_path", Path("playerlist.garou3299.json"))
+        return RunInfo(source=source, **values)
+
+
+class ReportTests(_ReportInfoMixin, unittest.TestCase):
     def assertShrankWithoutLosingItsTail(self, report):
         """Assert that pathological reports fit without the final truncation cut.
 
@@ -105,17 +120,6 @@ class ReportTests(unittest.TestCase):
         self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
         self.assertNotIn(report_module._TRUNCATION_NOTE.strip(), report)
         self.assertIn("; nothing else is modified.", report)
-
-    def info(self, changes=(), *, source="https://example.invalid/list.json", **kwargs):
-        values = {
-            "source_total": 10,
-            "source_skipped": 0,
-            "dry_run": False,
-            "changes": tuple(changes),
-            **kwargs,
-        }
-        values.setdefault("database_path", Path("playerlist.garou3299.json"))
-        return RunInfo(source=source, **values)
 
     def test_the_header_keeps_a_hostile_path_readable_and_on_one_line(self):
         """Render command-line paths as bounded, redacted, single-line code spans.
@@ -1557,7 +1561,7 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(last_block.startswith("In the Garou3299 database:"), last_block)
 
 
-class RemovedFromVorobeyTableTests(unittest.TestCase):
+class RemovedFromVorobeyTableTests(_ReportInfoMixin, unittest.TestCase):
     """A capped report table makes removed IDs reviewable without bloating the PR.
 
     The table starts at 300 rows and may be reduced to fit the body budget.
@@ -1567,15 +1571,6 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
     note counts rows omitted by the cap; a final report-level cut can omit
     later content and is marked separately.
     """
-
-    def info(self, **kwargs):
-        return RunInfo(
-            database_path=Path("playerlist.garou3299.json"),
-            source="https://example.invalid/list.json",
-            source_total=10,
-            source_skipped=0,
-            **{"dry_run": False, **kwargs},
-        )
 
     def test_table_lists_the_steamid_and_its_permalink(self):
         report = render_report(self.info(removed_upstream=("[U:1:269327660]",)))
@@ -1862,7 +1857,7 @@ class ClosingSentenceShapeTests(unittest.TestCase):
         self.assertIn("; nothing else is modified.", sentence)
 
 
-class RemovedProofTableTests(unittest.TestCase):
+class RemovedProofTableTests(_ReportInfoMixin, unittest.TestCase):
     """The table naming each proof value a demotion removes.
 
     Naming only the SteamID would not show what the sync removes, so the report
@@ -1870,16 +1865,6 @@ class RemovedProofTableTests(unittest.TestCase):
     """
 
     PREFIX_MATCHING_VALUE = "[auto] automatically marked: Racist | reason: slur"
-
-    def info(self, changes):
-        return RunInfo(
-            source="https://example.invalid/list.json",
-            source_total=10,
-            source_skipped=0,
-            dry_run=False,
-            changes=tuple(changes),
-            database_path=Path("playerlist.garou3299.json"),
-        )
 
     def demotion(self, steamid="[U:1:300]", removed=("mine",), omitted=0):
         return Change(
@@ -2178,16 +2163,9 @@ class ClosingMessageTests(unittest.TestCase):
         self.assertIn("and 1,050 more", closing)
 
 
-class ReportBoundaryTests(unittest.TestCase):
+class ReportBoundaryTests(_ReportInfoMixin, unittest.TestCase):
     def _info(self, **kwargs):
-        return RunInfo(
-            database_path=Path("playerlist.garou3299.json"),
-            source="https://example.invalid/list.json",
-            source_total=1,
-            source_skipped=0,
-            dry_run=False,
-            **kwargs,
-        )
+        return self.info(**{"source_total": 1, **kwargs})
 
     def test_exactly_the_row_limit_gets_no_overflow_note(self):
         limit = MAX_CHANGE_TABLE_ROWS
@@ -2839,22 +2817,13 @@ class RenderMemoTests(unittest.TestCase):
         self.assertEqual(report_module._EVIDENCE_STATUS_CACHE, {})
 
 
-class UnreadableRowTests(unittest.TestCase):
+class UnreadableRowTests(_ReportInfoMixin, unittest.TestCase):
     """Unusable upstream values are previewed in the report, not just counted.
 
     The preview lets a reader inspect what could not be normalized. It does
     not establish which SteamID the source intended to name or whether that
     ID was meant to be removed.
     """
-
-    def info(self, **kwargs):
-        return RunInfo(
-            database_path=Path("playerlist.garou3299.json"),
-            source="https://example.invalid/list.json",
-            source_total=10,
-            dry_run=False,
-            **kwargs,
-        )
 
     def test_the_unreadable_value_is_published(self):
         body = render_report(self.info(source_skipped=1, source_skipped_examples=("[U:1:-836357311]",)))
@@ -2912,7 +2881,7 @@ class UnreadableRowTests(unittest.TestCase):
         self.assertIn("Unusable ID in Vorobey hackerpolice", body)
 
 
-class DatabaseWarningTests(unittest.TestCase):
+class DatabaseWarningTests(_ReportInfoMixin, unittest.TestCase):
     """The report includes ``validate()`` warnings for readers.
 
     The workflow includes this report in the job summary and uses it as the
@@ -2920,16 +2889,6 @@ class DatabaseWarningTests(unittest.TestCase):
     with no changes to publish. CLI tests separately pin the warning wiring;
     this class covers rendering.
     """
-
-    def info(self, **kwargs):
-        return RunInfo(
-            database_path=Path("playerlist.garou3299.json"),
-            source="https://example.invalid/list.json",
-            source_total=10,
-            source_skipped=0,
-            dry_run=False,
-            **kwargs,
-        )
 
     WARNING = "[U:1:2002] is marked both 'cheater' and 'suspicious'"
 
