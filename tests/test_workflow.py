@@ -1591,6 +1591,43 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertNotIn("name: Apply the upgrade", check, "a second network-backed decision can drift")
         self.assertLess(check.index(decision), check.index("name: Run the real sync on the CURRENT version"))
 
+    def test_python_upgrade_runs_the_full_ci_gate_on_the_proposed_version(self):
+        """Do not rely on a PR event to test the interpreter that will be proposed.
+
+        A pull request created with GITHUB_TOKEN may not start the normal
+        pull_request checks. Run the exact pinned tools and gates here, on the
+        proposed Python, before publishing the proposal.
+        """
+        check = (self.ROOT / ".github/workflows/python-version-check.yml").read_text(encoding="utf-8")
+        steps = [step for step in check.split("\n      - ") if step.startswith("name: ")]
+        setup = next(
+            (step for step in steps if step.startswith("name: Verify the runner uses the proposed Python")), None
+        )
+        gate = next(
+            (step for step in steps if step.startswith("name: Run the full CI checks on the proposed version")), None
+        )
+        self.assertIsNotNone(setup, "the proposed interpreter must be verified before its checks")
+        self.assertIsNotNone(gate, "the upgrade workflow must run the full CI gate itself")
+        assert setup is not None and gate is not None
+
+        for command in (
+            'python3 -m pip install --quiet --disable-pip-version-check --upgrade "pip>=25.1"',
+            "python3 -m pip install --quiet --disable-pip-version-check --group ci",
+            "python3 -m ruff check scripts tests",
+            "python3 -m ruff format --check scripts tests",
+            "python3 -m mypy scripts",
+            "python3 -m bandit -q -r scripts",
+            "python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m unittest discover -s tests -v",
+            "python3 -m coverage report",
+            "TF2BD_TICKING_CLOCK=1 python3 -m unittest discover -s tests -q",
+            "python3 -m vulture scripts tests --min-confidence 60",
+        ):
+            self.assertIn(command, gate)
+        self.assertIn("continue-on-error: true", gate, "record failure evidence before the final gate")
+        self.assertLess(check.index(setup), check.index(gate))
+        self.assertLess(check.index(gate), check.index("name: Run the real sync on the PROPOSED version"))
+        self.assertIn("timeout-minutes: 30", check.split("\n  check:\n", 1)[1].split("\n    steps:\n", 1)[0])
+
     def test_python_upgrade_pr_carries_failed_evidence_before_the_run_fails(self):
         """Evidence can fail without suppressing the proposal; the workflow run must still fail.
 
@@ -1613,10 +1650,11 @@ class RepositoryDataTests(unittest.TestCase):
         assert describe is not None and opener is not None and failure is not None
 
         self.assertIn('if [ "$SUITE" = "success" ]', describe)
-        self.assertIn("The test suite does NOT pass", describe)
+        self.assertIn("The full CI check suite does NOT pass", describe)
         self.assertIn('if [ "$COMPARE" = "success" ]', describe)
         self.assertIn("did NOT pass the database/snapshot/report comparison", describe)
         self.assertIn("match after masking only their run-timestamp line", describe)
+        self.assertIn("The full CI check suite did not pass", failure)
 
         compare = find_step("Compare the two sync outputs")
         self.assertIsNotNone(compare)

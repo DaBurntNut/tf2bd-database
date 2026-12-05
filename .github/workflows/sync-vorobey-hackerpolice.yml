@@ -77,8 +77,8 @@ permissions: {}
 # pyproject.toml's [dependency-groups.ci] declares support for. It opens a
 # pull request for review when a target qualifies, except during manual dry
 # runs. Manual changes to the pin remain possible. Automated proposals change
-# only this line; review the recorded test and sync-comparison evidence before
-# merging.
+# only this line; review the recorded full-CI and sync-comparison evidence
+# before merging.
 env:
   PYTHON_VERSION: "3.14"
 

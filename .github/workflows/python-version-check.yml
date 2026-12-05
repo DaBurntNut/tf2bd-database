@@ -11,7 +11,9 @@
 # current-version sync succeed, a qualifying upgrade on a non-dry run triggers
 # a pull-request attempt with two pieces of evidence:
 #
-#   1. the full test suite runs on the proposed version; and
+#   1. the full CI check suite runs on the proposed version: lint, type and
+#      security checks, coverage-gated tests, the ticking-clock test pass, and
+#      dead-code scanning; and
 #   2. the production sync runs on both versions using the same downloaded
 #      upstream snapshot. Database and snapshot bytes must match exactly, and
 #      the reports are compared after masking only their run-timestamp line.
@@ -57,7 +59,9 @@ jobs:
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     name: Check for a supported Python upgrade
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The manifest/PyPI checks and the upstream sync have bounded retries; leave
+    # enough room for those worst-case waits plus the full CI gate and comparison.
+    timeout-minutes: 30
     permissions:
       contents: write
       pull-requests: write
@@ -181,21 +185,28 @@ jobs:
           test "$actual" = "$EXPECTED"
           test "$actual" != "$PREVIOUS"
 
-      - name: Run the full suite on the proposed version
+      - name: Run the full CI checks on the proposed version
         id: suite
         if: steps.check.outputs.upgrade == 'true'
-        # Continue after failures so the workflow can record them in the
-        # proposal body; the final gate still fails the run. This suite uses
-        # only the standard library, so it needs no extra tooling. Ruff, mypy,
-        # bandit, coverage, and vulture are run by the sync workflow's
-        # pull_request checks when those checks are triggered.
-        # PRs created with BOT_TOKEN normally trigger them; GITHUB_TOKEN events
-        # generally do not start follow-on workflows, except
-        # workflow_dispatch and repository_dispatch. Some automated pull_request
-        # runs may also require approval. This workflow records its own suite
-        # and sync-comparison results in the PR body.
+        # Run the same pinned tools and gates as the sync workflow here instead
+        # of relying on a pull_request event from the created PR. Events created
+        # with GITHUB_TOKEN generally do not start follow-on workflows, so the
+        # proposed interpreter must be checked before the proposal is opened.
+        # Continue after failure so the PR body can record the result; the final
+        # gate still fails this workflow run.
         continue-on-error: true
-        run: python3 -m unittest discover -s tests -q
+        run: |
+          set -euo pipefail
+          python3 -m pip install --quiet --disable-pip-version-check --upgrade "pip>=25.1"
+          python3 -m pip install --quiet --disable-pip-version-check --group ci
+          python3 -m ruff check scripts tests
+          python3 -m ruff format --check scripts tests
+          python3 -m mypy scripts
+          python3 -m bandit -q -r scripts
+          python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m unittest discover -s tests -v
+          python3 -m coverage report
+          TF2BD_TICKING_CLOCK=1 python3 -m unittest discover -s tests -q
+          python3 -m vulture scripts tests --min-confidence 60
 
       - name: Run the real sync on the PROPOSED version
         id: sync_proposed
@@ -257,9 +268,9 @@ jobs:
             cat "$RUNNER_TEMP/python-version-check.md"
             echo
             if [ "$SUITE" = "success" ]; then
-              echo "- The full test suite passes on \`$TARGET\`."
+              echo "- The full CI check suite passes on \`$TARGET\`."
             else
-              echo "- **The test suite does NOT pass on \`$TARGET\`.** See the run log: $RUN_URL"
+              echo "- **The full CI check suite does NOT pass on \`$TARGET\`.** See the run log: $RUN_URL"
             fi
             if [ "$COMPARE" = "success" ]; then
               echo "- The sync ran on both \`$CURRENT\` and \`$TARGET\` from one download of the"
@@ -291,7 +302,7 @@ jobs:
 
             Every tool pinned in pyproject.toml declares support for
             ${{ steps.check.outputs.target }}. The pull request body records
-            the full-suite and real-sync comparison results for review.
+            the full CI check and real-sync comparison results for review.
 
             Only the Python version changes.
           add-paths: |
@@ -358,7 +369,7 @@ jobs:
           set -euo pipefail
           failed=0
           if [ "$SUITE" != "success" ]; then
-            echo "::error::The test suite did not pass on the proposed Python version."
+            echo "::error::The full CI check suite did not pass on the proposed Python version."
             failed=1
           fi
           # Check the sync outcome independently of the comparison step. The

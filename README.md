@@ -255,9 +255,9 @@ than from the raw totals, so the line can never contradict itself.
   `pull_request` runs may instead require approval, depending on configuration.
   The normal PR checks are triggered by `pull_request`, not either dispatch
   event, so use a separate `BOT_TOKEN` when they must run automatically for
-  bot-created PRs. The Python-version workflow still runs the full test suite
-  and real-sync comparison itself and records both results in the PR body when
-  it opens one. The same checks gate every scheduled, data-push-triggered, and
+  bot-created PRs. The Python-version workflow still runs the full CI check
+  suite and real-sync comparison itself and records both results in the PR body
+  when it opens one. Those checks gate every scheduled, data-push-triggered, and
   manual sync. Within the sync workflow, only its separate sync job gets write
   permissions. A README-only PR does not match the automatic path filter; no
   test reads the file, so prose edits do not start a check run automatically.
@@ -329,12 +329,12 @@ if the newest available series is blocked, an earlier newer series can still be
 selected. There is no fixed "newest minus one" rule or requirement to upgrade
 one series at a time. Once every pinned tool declares support for a newer
 target, the workflow tries to open a pull request (unless manually dispatched
-in dry-run mode) with the full-suite and real-sync comparison results. The
+in dry-run mode) with the full CI checks and real-sync comparison results. The
 write-capable check job runs only when the workflow ref is the default branch;
 a manual dispatch targeting another ref is skipped. If the automatic
 pull-request step fails, the fallback tries to push the upgrade branch and
-provides a compare link if that push succeeds. The PR step is not
-gated on the evidence checks: a pull request can still be opened when the full
+provides a compare link if that push succeeds. The PR step is not gated on the
+evidence checks: a pull request can still be opened when the full CI check
 suite, proposed-version sync, or comparison fails; its body flags the failure,
 and the workflow run ends red. Review and resolve that evidence before treating
 the version change as ready.
