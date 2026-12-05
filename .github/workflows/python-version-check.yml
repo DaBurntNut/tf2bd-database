@@ -97,13 +97,16 @@ jobs:
           python-version: ${{ steps.pinned.outputs.current }}
 
       # Let failures propagate so the workflow cannot mistake a failed check
-      # for a result with no available upgrade.
+      # for a result with no available upgrade. --write applies this invocation's
+      # exact decision to the temporary checkout; a second fetch could choose a
+      # different target from the one written to the step outputs.
       - name: Check each pinned tool's declared Python support
         id: check
         run: |
           python3 scripts/python_version_check.py \
             --workflow "$WORKFLOW" \
-            --report "$RUNNER_TEMP/python-version-check.md"
+            --report "$RUNNER_TEMP/python-version-check.md" \
+            --write
 
       - name: Publish the result to the run summary
         # Mirrors the sync workflow: hashFiles() cannot see RUNNER_TEMP, so the
@@ -158,12 +161,6 @@ jobs:
             --source "$RUNNER_TEMP/upstream.json" \
             --report report.md \
             --demote
-
-      - name: Apply the upgrade
-        if: steps.check.outputs.upgrade == 'true'
-        run: |
-          python3 scripts/python_version_check.py --workflow "$WORKFLOW" --write -q
-          git --no-pager diff --stat -- "$WORKFLOW"
 
       - name: Set up the proposed Python
         if: steps.check.outputs.upgrade == 'true'

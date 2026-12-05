@@ -1583,6 +1583,18 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(raw, inner)  # The API envelope must never be written as the snapshot.
         self.assertEqual(len(document["players"]), 1)
 
+    def test_git_blob_envelope_without_usable_ids_falls_through_cleanly(self):
+        """A valid base64 response can still wrap a non-playerlist payload."""
+        sha = "c" * 40
+        contents = json.dumps({"encoding": "none", "content": "", "sha": sha}).encode("utf-8")
+        blob = json.dumps({"encoding": "base64", "content": base64.b64encode(b"[]").decode("ascii")}).encode("utf-8")
+        with (
+            mock.patch("sources._OPENER.open", side_effect=[_FakeResponse(contents), _FakeResponse(blob)]),
+            mock.patch("sources.time.sleep"),
+            self.assertRaisesRegex(SyncError, "cannot load the Vorobey hackerpolice list"),
+        ):
+            load_first_available_raw([self.API_URL])
+
     def test_accept_header_matches_the_endpoint(self):
         """Inspect Contents metadata as JSON and request raw bytes from a blob."""
         with (

@@ -39,7 +39,7 @@ from pathlib import Path
 import sources
 import sync_vorobey_hackerpolice as sync
 from playerlist import (
-    MAX_FILE_BYTES,
+    _shown,
     display_path,
     display_raw,
     error_reason,
@@ -50,6 +50,7 @@ from playerlist import (
     strict_json_loads,
     write_error_message,
 )
+from report import MAX_REPORT_BYTES
 from sources import SyncError
 
 LOGGER = logging.getLogger("python_version_check")
@@ -86,11 +87,15 @@ _PINNED_VERSION = re.compile(
 _TOOL_PIN = re.compile(r"(?P<name>[A-Za-z][\w.-]*)==(?P<version>[\w.]+)", re.ASCII)
 _PACKAGE_NAME_SEPARATORS = re.compile(r"[-_.]+")
 
-# Reject an unexpectedly large tool group before making one metadata request per tool.
-MAX_TOOLS = 50
+# Workflow and pins files are small project configuration, not database inputs.
+MAX_CONFIG_BYTES = 1024 * 1024
+# The checker fetches tools sequentially. At 30 seconds x 3 attempts plus
+# 2/4-second backoff, 8 tool requests plus the manifest fit the 20-minute job.
+MAX_TOOLS = 8
+# Keep a malformed or hostile requirement from creating a huge URL or log entry.
+MAX_PIN_CHARS = 512
 # Limit comparison output so a large report diff does not overwhelm the job log.
 MAX_DIFF_LINES = 200
-
 # The sync report stamps the minute it ran. Pinned to the exact shape
 # report.py writes, so a reformat is caught rather than masked.
 _RUN_AT = re.compile(r"^- Run at: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC(?=\r?$)", re.MULTILINE | re.ASCII)
@@ -192,7 +197,7 @@ def pinned_tools(config_text: str) -> dict[str, str]:
     try:
         config = tomllib.loads(config_text)
     except (tomllib.TOMLDecodeError, RecursionError) as exc:
-        raise SyncError(f"could not parse the pins file as TOML: {exc}") from exc
+        raise SyncError(f"could not parse the pins file as TOML: {_shown(str(exc))}") from exc
 
     dependency_groups = config.get("dependency-groups")
     if not isinstance(dependency_groups, dict):
@@ -209,10 +214,12 @@ def pinned_tools(config_text: str) -> dict[str, str]:
     canonical_names: set[str] = set()
     for entry in entries:
         if not isinstance(entry, str):
-            raise SyncError(f"the ci dependency group contains a non-string entry: {entry!r}")
+            raise SyncError(f"the ci dependency group contains a non-string entry: {_shown(entry)}")
+        if len(entry) > MAX_PIN_CHARS:
+            raise SyncError(f"the ci dependency group contains a pin longer than {MAX_PIN_CHARS} characters")
         pin = _TOOL_PIN.fullmatch(entry.strip())
         if pin is None:
-            raise SyncError(f"cannot read {entry!r} as an exact name==version pin; the support check needs one")
+            raise SyncError(f"cannot read {_shown(entry)} as an exact name==version pin; the support check needs one")
         name, version = pin["name"], pin["version"]
         canonical_name = _PACKAGE_NAME_SEPARATORS.sub("-", name).lower()
         if canonical_name in canonical_names:
@@ -456,14 +463,20 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _read_bounded_bytes(path: Path) -> bytes:
+def _read_bounded_bytes(path: Path, max_bytes: int | None = None) -> bytes:
     """Read a bounded regular input file, refusing FIFOs and other special files."""
+    if max_bytes is None:
+        max_bytes = MAX_CONFIG_BYTES
     try:
-        raw = read_bounded_regular_file(path, MAX_FILE_BYTES)
+        raw = read_bounded_regular_file(path, max_bytes)
     except (OSError, ValueError) as exc:
         raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
-    if len(raw) > MAX_FILE_BYTES:
-        raise SyncError(size_limit_message(display_path(path), MAX_FILE_BYTES))
+    if len(raw) > max_bytes:
+        if max_bytes % (1024 * 1024) == 0:
+            message = size_limit_message(display_path(path), max_bytes)
+        else:
+            message = f"{display_path(path)} is larger than the {max_bytes:,}-byte safety limit"
+        raise SyncError(message)
     return raw
 
 
@@ -481,7 +494,7 @@ def _read(path: Path) -> str:
 def _read_report(path: Path) -> str:
     """Read a bounded UTF-8 report without normalizing line endings before comparison."""
     try:
-        return _read_bounded_bytes(path).decode("utf-8")
+        return _read_bounded_bytes(path, MAX_REPORT_BYTES).decode("utf-8")
     except UnicodeDecodeError as exc:
         raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
 
@@ -513,14 +526,23 @@ def _reject_path_aliases(args: argparse.Namespace) -> None:
     if args.write and sync._same_file(workflow, pins):
         raise SyncError("--workflow and --pins must be different files when --write is used")
 
+    protected_files = [("--workflow", workflow), ("--pins", pins)]
+    if report is not None:
+        protected_files.append(("--report", report))
+
     github_output = os.environ.get("GITHUB_OUTPUT")
     if github_output:
-        protected_files = [("--workflow", workflow), ("--pins", pins)]
-        if report is not None:
-            protected_files.append(("--report", report))
         for flag, path in protected_files:
             if sync._same_file(Path(github_output), path):
                 raise SyncError(f"GITHUB_OUTPUT must not be the same file as {flag}")
+
+    github_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if github_summary:
+        for flag, path in protected_files:
+            if sync._same_file(Path(github_summary), path):
+                raise SyncError(f"GITHUB_STEP_SUMMARY must not be the same file as {flag}")
+        if github_output and sync._same_file(Path(github_summary), Path(github_output)):
+            raise SyncError("GITHUB_STEP_SUMMARY must not be the same file as GITHUB_OUTPUT")
 
 
 def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:

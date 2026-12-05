@@ -29,6 +29,7 @@ from playerlist import (
     Player,
     PlayerList,
     _can_truncate_without_exposing_credentials,
+    _shown,
     normalize_steamid,
     order_attributes,
     player_name,
@@ -43,6 +44,8 @@ PROMOTED_TO = "cheater"
 __all__ = [
     "MAX_EVIDENCE_LINKS",
     "MAX_EVIDENCE_LINK_CHARS",
+    "MAX_REMOVED_PROOF_CHARS",
+    "MAX_REMOVED_PROOF_EXAMPLES",
     "RACIST_PROOF_PREFIX",
     "Change",
     "demote",
@@ -56,6 +59,11 @@ __all__ = [
 # exactly at the cap stays distinguishable from one that was cut short.
 MAX_EVIDENCE_LINK_CHARS = 500
 MAX_EVIDENCE_LINKS = 10
+# The report displays at most 100 removed-proof rows. Keep only that many
+# examples in each change record and count every later value without retaining it.
+MAX_REMOVED_PROOF_EXAMPLES = 100
+# Retain only the preview width the report can show for each proof example.
+MAX_REMOVED_PROOF_CHARS = 200
 
 # Store one character beyond the display cap to mark clipped values. Derive
 # this width from the cap so the two limits stay consistent.
@@ -85,33 +93,45 @@ def is_racist_proof(proof: str) -> bool:
     return proof.startswith(RACIST_PROOF_PREFIX)
 
 
-def _discarded_proofs(before: Any, kept: list[str]) -> tuple[str, ...]:
-    """The proof values a demotion removes, in their original order.
+def _discarded_proofs(before: Any, kept: list[str]) -> tuple[tuple[str, ...], int]:
+    """Return bounded examples of removed proofs and the count not retained.
 
-    The report includes these values so a reviewer can inspect the removal.
-    They may be notes, links, or automatically generated records; this module
-    cannot establish who wrote them. A malformed (non-list) proof is reported
-    as one rendered value if this helper is called directly. The CLI's normal
-    load path validates present proof fields as lists of strings first.
+    The report displays at most ``MAX_REMOVED_PROOF_EXAMPLES`` rows. Keep
+    only that many examples in the change record and count every later value,
+    rather than retaining an unbounded tuple that the renderer will never
+    display. Removed values may be notes, links, or automatically generated
+    records; this module cannot establish who wrote them. A malformed
+    (non-list) proof is reported as one rendered value if this helper is
+    called directly. The CLI's normal load path validates present proof fields
+    as lists of strings first.
     """
     if not isinstance(before, list):
-        return (_shown_proof(before),)
+        return (_shown_proof(before),), 0
     # Walk both lists with an index instead of popping from the front of the
     # kept list: pop(0) is O(n) per proof value, which made this O(n^2) on an entry
     # carrying thousands of them. Kept lines are consumed in order.
     kept_at = 0
     discarded: list[str] = []
+    omitted = 0
     for line in before:
         if kept_at < len(kept) and isinstance(line, str) and line == kept[kept_at]:
             kept_at += 1
             continue
-        discarded.append(_shown_proof(line))
-    return tuple(discarded)
+        if len(discarded) < MAX_REMOVED_PROOF_EXAMPLES:
+            discarded.append(_shown_proof(line))
+        else:
+            omitted += 1
+    return tuple(discarded), omitted
 
 
 def _shown_proof(value: Any) -> str:
-    """A proof value as text, so a non-string entry can still be named."""
-    return value if isinstance(value, str) else repr(value)
+    """A bounded, credential-safe proof preview for later report rendering."""
+    text = value if isinstance(value, str) else _shown(value)
+    if len(text) <= MAX_REMOVED_PROOF_CHARS:
+        return text
+    if not _can_truncate_without_exposing_credentials(text, MAX_REMOVED_PROOF_CHARS):
+        return _UNSAFE_TRUNCATION_PREVIEW
+    return text[:MAX_REMOVED_PROOF_CHARS].rstrip() + "…"
 
 
 def _filter_racist_proofs(proofs: Any) -> list[str]:
@@ -135,6 +155,9 @@ class Change:
 
     ``kind`` is ``"promote"`` when ``cheater`` was added and ``"demote"`` when
     ``cheater`` was removed or the entire entry was dropped.
+    ``removed_proofs`` holds at most ``MAX_REMOVED_PROOF_EXAMPLES`` bounded,
+    credential-safe previews; ``removed_proofs_omitted`` counts the additional
+    removed values.
     """
 
     steamid: str
@@ -145,6 +168,7 @@ class Change:
     kind: str = "promote"
     evidence_omitted: int = 0
     removed_proofs: tuple[str, ...] = ()
+    removed_proofs_omitted: int = 0
 
 
 def _evidence_links(entry: dict[str, Any]) -> tuple[tuple[str, ...], int]:
@@ -291,10 +315,11 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
     # wrote the ones it removes; the report names the removed values instead
     # of implying that only the attribute changed.
     removed_proofs: tuple[str, ...] = ()
+    removed_proofs_omitted = 0
     if "proof" in player:
         before_proofs = player.get("proof")
         kept_proofs = _filter_racist_proofs(before_proofs)
-        removed_proofs = _discarded_proofs(before_proofs, kept_proofs)
+        removed_proofs, removed_proofs_omitted = _discarded_proofs(before_proofs, kept_proofs)
         if kept_proofs:
             player["proof"] = kept_proofs
         else:
@@ -307,6 +332,7 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
         after=after,
         kind="demote",
         removed_proofs=removed_proofs,
+        removed_proofs_omitted=removed_proofs_omitted,
     )
 
 

@@ -196,7 +196,7 @@ def _open_github_output(path: str) -> TextIO:
             os.close(fd)
 
 
-def _write_failure_summary(message: str, details: Sequence[str] = ()) -> None:
+def _write_failure_summary(message: str, details: Sequence[str] = (), *, protected_paths: Sequence[Path] = ()) -> None:
     """Put the reason a failed sync stopped on the run's summary page.
 
     The workflow appends a report to the summary only when that file exists.
@@ -210,6 +210,9 @@ def _write_failure_summary(message: str, details: Sequence[str] = ()) -> None:
     """
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not path:
+        return
+    summary_path = Path(path)
+    if any(_same_file(summary_path, protected) for protected in protected_paths):
         return
     # Diagnostics may contain source/database values; render them as bounded,
     # redacted inline code so their content cannot become Markdown syntax.
@@ -455,6 +458,17 @@ def _local_source_paths(args: argparse.Namespace) -> list[Path]:
     return [Path(source) for source in args.source or [] if not http_scheme(source)]
 
 
+def _failure_summary_protected_paths(args: argparse.Namespace) -> tuple[Path, ...]:
+    """Paths the failure-summary append must not alias, even when a run stops early."""
+    protected = [Path(args.database), Path(args.snapshot), *_local_source_paths(args)]
+    if args.report:
+        protected.append(Path(args.report))
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        protected.append(Path(github_output))
+    return tuple(protected)
+
+
 def _reject_empty_paths(args: argparse.Namespace) -> None:
     """Reject empty paths instead of silently meaning the current directory or no report."""
     for flag, value in (("--database", args.database), ("--snapshot", args.snapshot), ("--report", args.report)):
@@ -498,6 +512,25 @@ def _reject_github_output_aliases(args: argparse.Namespace, database_path: Path,
             raise SyncError(f"GITHUB_OUTPUT must not be the same file as {flag}")
 
 
+def _reject_github_summary_aliases(args: argparse.Namespace, database_path: Path, snapshot_path: Path) -> None:
+    """Keep the failure-summary append from overwriting inputs or other outputs."""
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary:
+        return
+
+    protected = [("--database", database_path), ("--snapshot", snapshot_path)]
+    protected.extend(("--source", path) for path in _local_source_paths(args))
+    if args.report:
+        protected.append(("--report", Path(args.report)))
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        protected.append(("GITHUB_OUTPUT", Path(github_output)))
+
+    for flag, path in protected:
+        if _same_file(Path(summary), path):
+            raise SyncError(f"GITHUB_STEP_SUMMARY must not be the same file as {flag}")
+
+
 def _require_output_directories(args: argparse.Namespace, snapshot_path: Path) -> None:
     """Require snapshot and report parent directories to exist before work begins."""
     outputs = [("--snapshot", snapshot_path)]
@@ -513,8 +546,8 @@ def _guard_paths(args: argparse.Namespace) -> tuple[Path, Path]:
 
     Rejects report aliases with the database, snapshot, or local sources;
     database/snapshot aliases; local sources that alias either; and GitHub
-    output aliases with any of them. Snapshot and report parent directories
-    must already exist.
+    output and job-summary aliases with any of them. Snapshot and report
+    parent directories must already exist.
     """
     _reject_empty_paths(args)
     database_path = Path(args.database)
@@ -524,6 +557,7 @@ def _guard_paths(args: argparse.Namespace) -> tuple[Path, Path]:
     _reject_report_aliases(args, database_path, snapshot_path)
     _reject_source_aliases(args, database_path, snapshot_path)
     _reject_github_output_aliases(args, database_path, snapshot_path)
+    _reject_github_summary_aliases(args, database_path, snapshot_path)
     _require_output_directories(args, snapshot_path)
     return database_path, snapshot_path
 
@@ -854,11 +888,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     elif args.verbose:
         level = logging.DEBUG
     logging.basicConfig(stream=sys.stderr, level=level, format="%(message)s", force=True)
+    summary_protected_paths = _failure_summary_protected_paths(args)
     try:
         return run(args)
     except SyncError as exc:
         LOGGER.error("error: %s", exc)
-        _write_failure_summary(str(exc), exc.details)
+        _write_failure_summary(str(exc), exc.details, protected_paths=summary_protected_paths)
         return 2
     except OSError as exc:
         # Anything that reaches here escaped a handler that already names its file, so
@@ -868,7 +903,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         LOGGER.error("error: %s", _one_line_message(reason))
         # Raw, not the logged form: the summary flattens it itself, and
         # flattening twice would depend on that step being idempotent.
-        _write_failure_summary(reason)
+        _write_failure_summary(reason, protected_paths=summary_protected_paths)
         return 2
     except KeyboardInterrupt:
         # Return 128 + SIGINT for Ctrl-C; atomic writes clean up temporary files.

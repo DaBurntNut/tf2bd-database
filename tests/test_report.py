@@ -1725,6 +1725,20 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
         self.assertEqual(len(rows), MAX_REMOVED_TABLE_ROWS)
         self.assertIn("… and 25 more SteamIDs not shown here", report)
 
+    def test_the_removed_table_selects_the_first_numeric_ids_without_sorting_all(self):
+        # The input is intentionally reversed so the retained rows prove the
+        # helper returns the first report-ordered IDs, not the first inputs.
+        values = tuple(f"[U:1:{number}]" for number in reversed(range(100_000)))
+        selected = report_module._first_sorted_steamids(values, 3)
+        self.assertEqual(selected, ["[U:1:1]", "[U:1:2]", "[U:1:3]"])
+
+    def test_bounded_sort_keeps_unusable_ids_last_and_stable(self):
+        values = ("unusable first", "[U:1:2]", "unusable second", "[U:1:1]")
+        self.assertEqual(
+            report_module._first_sorted_steamids(values, len(values)),
+            ["[U:1:1]", "[U:1:2]", "unusable first", "unusable second"],
+        )
+
     def test_cap_message_is_singular_for_one_left_over(self):
         steamids = [f"[U:1:{1000 + n}]" for n in range(MAX_REMOVED_TABLE_ROWS + 1)]
         report = render_report(self.info(removed_upstream=tuple(steamids)))
@@ -1861,8 +1875,16 @@ class RemovedProofTableTests(unittest.TestCase):
             database_path=Path("playerlist.garou3299.json"),
         )
 
-    def demotion(self, steamid="[U:1:300]", removed=("mine",)):
-        return Change(steamid, "n", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=tuple(removed))
+    def demotion(self, steamid="[U:1:300]", removed=("mine",), omitted=0):
+        return Change(
+            steamid,
+            "n",
+            ("cheater", "racist"),
+            ("racist",),
+            kind="demote",
+            removed_proofs=tuple(removed),
+            removed_proofs_omitted=omitted,
+        )
 
     def test_each_deleted_value_is_named_with_its_steamid(self):
         report = render_report(self.info([self.demotion(removed=("ESP & a ban", "https://youtu.be/x"))]))
@@ -1899,6 +1921,13 @@ class RemovedProofTableTests(unittest.TestCase):
         self.assertIn(f"line {MAX_REMOVED_PROOF_ROWS - 1}", report)
         self.assertNotIn(f"line {MAX_REMOVED_PROOF_ROWS}", report)
         self.assertIn("5 more", report)
+
+    def test_policy_count_for_unretained_proofs_still_reaches_report(self):
+        retained = tuple(f"line {number}" for number in range(MAX_REMOVED_PROOF_ROWS))
+        report = render_report(self.info([self.demotion(removed=retained, omitted=5)]))
+        self.assertIn(f"**{MAX_REMOVED_PROOF_ROWS + 5} proof values removed from 1 demoted entry", report)
+        self.assertIn("5 more proof values not shown here", report)
+        self.assertIn("proof values are removed for this SteamID", report)
 
     def test_a_proof_value_cannot_smuggle_markdown_into_the_pull_request(self):
         report = render_report(self.info([self.demotion(removed=("[click](https://evil.example) @someone|x",))]))
@@ -2122,6 +2151,24 @@ class ClosingMessageTests(unittest.TestCase):
     def test_closing_sentence_counts_hidden_ids_with_thousands_separators(self):
         changes = [Change(f"[U+{n}]", "n", ("cheater",), (), kind="demote") for n in range(1_200)]
         closing = render_closing(changes, database="db.json")
+        self.assertIn("and 1,050 more", closing)
+
+    def test_zero_limit_omits_every_id_but_still_counts_the_input(self):
+        values = ("[U:1:3]", "[U:1:1]", "[U:1:2]")
+
+        self.assertEqual(report_module._first_sorted_steamids(values, 0), [])
+        self.assertEqual(report_module._count_and_first_sorted_steamids(iter(values), 0), (3, []))
+
+    def test_closing_sentence_keeps_only_the_lowest_ids_and_counts_the_rest(self):
+        changes = [
+            Change(f"[U:1:{number}]", "n", ("suspicious",), ("cheater",)) for number in reversed(range(1, 1_201))
+        ]
+        closing = render_closing(changes)
+
+        self.assertIn("Attributes are changed for these SteamIDs:", closing)
+        self.assertIn("[U:1:1]", closing)
+        self.assertIn(f"[U:1:{report_module.MAX_CLOSING_STEAMIDS}]", closing)
+        self.assertNotIn(f"[U:1:{report_module.MAX_CLOSING_STEAMIDS + 1}]", closing)
         self.assertIn("and 1,050 more", closing)
 
 

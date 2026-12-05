@@ -354,6 +354,14 @@ class BadInputTests(unittest.TestCase):
         with self.assertRaises(SyncError):
             checker.pinned_tools("[tool.ruff]\nline-length = 120\n")
 
+    def test_a_missing_or_malformed_ci_group_is_an_error(self):
+        for config in (
+            "[dependency-groups]\nother = []\n",
+            "[dependency-groups]\nci = 'not an array'\n",
+        ):
+            with self.subTest(config=config), self.assertRaisesRegex(SyncError, "ci dependency group as an array"):
+                checker.pinned_tools(config)
+
     def test_an_empty_dependency_group_is_an_error(self):
         with self.assertRaises(SyncError):
             checker.pinned_tools("[dependency-groups]\nci = [\n]\n")
@@ -388,6 +396,27 @@ class BadInputTests(unittest.TestCase):
         pins = '[dependency-groups]\nci = [\n    "ruff==0.17.6",\n    7,\n]\n'
         with self.assertRaisesRegex(SyncError, "non-string entry"):
             checker.pinned_tools(pins)
+
+    def test_bad_pin_diagnostics_are_bounded_and_redact_credentials(self):
+        secret = "PIN_DIAGNOSTIC_SECRET"
+        pins = f'[dependency-groups]\nci = ["https://user:{secret}@example.invalid"]\n'
+        with self.assertRaises(SyncError) as caught:
+            checker.pinned_tools(pins)
+        self.assertNotIn(secret, str(caught.exception))
+        self.assertLess(len(str(caught.exception)), 300)
+
+    def test_non_string_pin_diagnostics_do_not_render_nested_values(self):
+        secret = "PIN_OBJECT_SECRET"
+        pins = f'[dependency-groups]\nci = [{{ token = "{secret}" }}]\n'
+        with self.assertRaises(SyncError) as caught:
+            checker.pinned_tools(pins)
+        self.assertNotIn(secret, str(caught.exception))
+        self.assertIn("object with 1 key", str(caught.exception))
+
+    def test_an_overlong_pin_is_rejected_before_url_construction(self):
+        pin = "x" * (checker.MAX_PIN_CHARS + 1)
+        with self.assertRaisesRegex(SyncError, "pin longer than"):
+            checker.pinned_tools(f'[dependency-groups]\nci = ["{pin}"]\n')
 
     def test_one_tool_pinned_twice_is_refused(self):
         """Last-one-wins would silently drop the first pin's verdict."""
@@ -552,12 +581,13 @@ class ComparisonTests(unittest.TestCase):
 
         The boundary tests use ``MAX_TOOLS`` and ``MAX_DIFF_LINES`` to build
         their inputs or expectations, so they check the comparisons but do not
-        independently verify the selected values.
+        independently verify the selected values. The eight-tool ceiling keeps
+        the sequential worst-case fetches under the version-check job timeout.
         """
         # Dependency pins read out of pyproject before the checker gives up on
         # a file that is clearly not a pin list, and lines of a report diff
         # printed before the rest is cut off.
-        self.assertEqual(checker.MAX_TOOLS, 50)
+        self.assertEqual(checker.MAX_TOOLS, 8)
         self.assertEqual(checker.MAX_DIFF_LINES, 200)
 
     def test_a_difference_a_line_diff_cannot_show_is_still_reported(self):
@@ -745,6 +775,46 @@ class CommandLineTests(unittest.TestCase):
 
             self.assertEqual({path: path.read_bytes() for path in originals}, originals)
 
+    def test_github_step_summary_cannot_alias_checker_files_or_step_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflow = root / "w.yml"
+            pins = root / "p.toml"
+            report = root / "out.md"
+            output = root / "github_output"
+            workflow.write_text(WORKFLOW, encoding="utf-8")
+            pins.write_text(PINS, encoding="utf-8")
+            cases = (
+                ("--workflow", workflow, None, output),
+                ("--pins", pins, None, output),
+                ("--report", report, report, output),
+                ("GITHUB_OUTPUT", output, None, output),
+            )
+            for flag, summary, report_arg, output_path in cases:
+                with (
+                    self.subTest(alias=flag),
+                    mock.patch.dict(
+                        os.environ,
+                        {"GITHUB_STEP_SUMMARY": str(summary), "GITHUB_OUTPUT": str(output_path)},
+                    ),
+                    self.assertRaisesRegex(SyncError, "GITHUB_STEP_SUMMARY must not"),
+                ):
+                    checker.run(
+                        self.args(workflow=workflow, pins=pins, report=report_arg),
+                        lambda _url: self.fail("the alias guard must run before fetching"),
+                    )
+
+    def test_a_distinct_summary_path_is_allowed_without_step_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflow = root / "w.yml"
+            pins = root / "p.toml"
+            summary = root / "summary.md"
+            workflow.write_text(WORKFLOW, encoding="utf-8")
+            pins.write_text(PINS, encoding="utf-8")
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}, clear=True):
+                checker._reject_path_aliases(self.args(workflow=workflow, pins=pins))
+
     def test_workflow_and_pins_must_not_alias_when_writing(self):
         with tempfile.TemporaryDirectory() as directory:
             shared = Path(directory) / "same.toml"
@@ -833,13 +903,32 @@ class FailureToWriteTests(_support.TempDirTestCase):
             with self.subTest(reader=read.__name__), self.assertRaisesRegex(SyncError, "not a regular file"):
                 read(fifo)
 
-    def test_both_input_readers_enforce_the_shared_file_size_limit(self):
+    def test_configuration_inputs_enforce_the_shared_size_limit(self):
         path = self.root / "too-large.txt"
         path.write_bytes(b"four")
-        with mock.patch.object(checker, "MAX_FILE_BYTES", 3):
-            for read in (checker._read, checker._read_report):
-                with self.subTest(reader=read.__name__), self.assertRaisesRegex(SyncError, "safety limit"):
-                    read(path)
+        with mock.patch.object(checker, "MAX_CONFIG_BYTES", 3), self.assertRaisesRegex(SyncError, "safety limit"):
+            checker._read(path)
+
+    def test_configuration_size_limit_is_reported_in_mebibytes(self):
+        path = self.root / "large-config.toml"
+        path.write_bytes(b"x" * (checker.MAX_CONFIG_BYTES + 1))
+        with self.assertRaisesRegex(SyncError, "1 MiB safety limit"):
+            checker._read(path)
+
+    def test_comparison_reports_enforce_the_rendered_report_size_limit(self):
+        path = self.root / "too-large.md"
+        path.write_bytes(b"four")
+        with (
+            mock.patch.object(checker, "MAX_REPORT_BYTES", 3),
+            self.assertRaisesRegex(SyncError, "3-byte safety limit"),
+        ):
+            checker._read_report(path)
+
+    def test_a_non_utf8_comparison_report_is_a_clean_input_error(self):
+        path = self.root / "proposed.md"
+        path.write_bytes(b"\xff")
+        with self.assertRaisesRegex(SyncError, "cannot read .*proposed.md"):
+            checker._read_report(path)
 
     def test_text_inputs_keep_universal_newline_normalization(self):
         for newline in ("\r\n", "\r"):

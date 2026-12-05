@@ -758,6 +758,16 @@ class DisplayPathTests(unittest.TestCase):
         self.assertNotIn(secret, shown)
         self.assertIn("omitted: too long to inspect safely", shown)
 
+    def test_an_over_encoded_nested_scheme_exceeding_the_preview_budget_is_omitted(self):
+        limit = 80
+        encoded_scheme = "https%" + "25" * (playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH + 2) + "3a"
+        value = encoded_scheme + "x" * limit
+
+        self.assertEqual(
+            playerlist_module._redact_diagnostic_preview(value, limit),
+            "[nested URL omitted: too long to inspect safely]",
+        )
+
     def test_an_encoded_url_prefix_cannot_hide_a_truncated_userinfo_delimiter(self):
         limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
         for head in (
@@ -1298,6 +1308,7 @@ class ContradictoryAttributeTests(unittest.TestCase):
         self.assertEqual(warning.count("[U:1:"), MAX_CONTRADICTION_IDS)
         self.assertIn(f"[U:1:{MAX_CONTRADICTION_IDS}], ...and 3 more are marked both", warning)
         self.assertNotIn("&", warning)
+        self.assertEqual(result.warning_count, total)
 
     def test_the_count_follows_the_entries_not_the_messages(self):
         """Three broken entries are three problems, even in one sentence."""
@@ -1495,6 +1506,13 @@ class DeclaredSchemaTests(unittest.TestCase):
         self.assertIn(
             "the file has unexpected top-level keys: 'alpha', 'beta', 'delta' (3 more omitted)",
             result.warnings,
+        )
+
+    def test_a_stream_of_unexpected_keys_keeps_only_the_sorted_sample(self):
+        keys = (f"key-{number:05d}" for number in reversed(range(100_000)))
+        self.assertEqual(
+            playerlist_module._unexpected_keys(keys),
+            "keys: 'key-00000', 'key-00001', 'key-00002' (99997 more omitted)",
         )
 
     def test_exactly_three_unexpected_keys_claims_nothing_was_omitted(self):

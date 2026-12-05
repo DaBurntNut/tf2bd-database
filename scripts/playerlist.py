@@ -541,17 +541,32 @@ def _shown(value: Any) -> str:
     return text if len(text) <= MAX_SHOWN_VALUE_CHARS else text[:MAX_SHOWN_VALUE_CHARS] + "…"
 
 
-def _unexpected_keys(keys: list[str]) -> str:
-    """List unexpected keys up to the configured cap and count the remainder.
+def _unexpected_keys(keys: Iterable[str]) -> str | None:
+    """Name a bounded, sorted sample of unexpected keys and count the rest.
 
-    The output reads as ``key: 'version'`` or
-    ``keys: 'a', 'b', 'c' (2 more omitted)``. Reporting the omitted count
-    makes clear that additional keys still need review.
+    The input is a dictionary-key iterator, so keys are unique. Keep only the
+    lexicographically smallest ``_MAX_SHOWN_KEYS`` while counting the full
+    iterator; sorting a potentially huge set of untrusted keys just to display
+    three of them needlessly multiplies validation memory. The output reads as
+    ``key: 'version'`` or ``keys: 'a', 'b', 'c' (2 more omitted)``. ``None``
+    means there were no unexpected keys.
     """
-    label = "key" if len(keys) == 1 else "keys"
-    listed = ", ".join(_shown(key) for key in keys[:_MAX_SHOWN_KEYS])
-    if len(keys) > _MAX_SHOWN_KEYS:
-        listed += f" ({len(keys) - _MAX_SHOWN_KEYS} more omitted)"
+    shown: list[str] = []
+    count = 0
+    for key in keys:
+        count += 1
+        if len(shown) < _MAX_SHOWN_KEYS:
+            shown.append(key)
+            shown.sort()
+        elif shown and key < shown[-1]:
+            shown[-1] = key
+            shown.sort()
+    if not count:
+        return None
+    label = "key" if count == 1 else "keys"
+    listed = ", ".join(_shown(key) for key in shown)
+    if count > len(shown):
+        listed += f" ({count - len(shown)} more omitted)"
     return f"{label}: {listed}"
 
 
@@ -1054,9 +1069,9 @@ def _check_declared_schema(result: ValidationResult, shown: str, player: Player)
         # Repeating the canonical ID would not tell the maintainer what to change.
         result.add_warning(f"{_shown(steamid)} stores a steamid the declared schema rejects, expected {canonical}")
 
-    unexpected_entry = sorted(set(player) - SCHEMA_ENTRY_KEYS)
-    if unexpected_entry:
-        result.add_warning(f"{shown} has unexpected {_unexpected_keys(unexpected_entry)}")
+    unexpected_entry = _unexpected_keys(key for key in player if key not in SCHEMA_ENTRY_KEYS)
+    if unexpected_entry is not None:
+        result.add_warning(f"{shown} has unexpected {unexpected_entry}")
 
     if "last_seen" not in player:
         return
@@ -1071,9 +1086,9 @@ def _check_declared_schema(result: ValidationResult, shown: str, player: Player)
     name = last_seen.get("player_name")
     if "player_name" in last_seen and not isinstance(name, str):
         result.add_warning(f"{shown} has a non-string 'last_seen.player_name'")
-    unexpected = sorted(set(last_seen) - SCHEMA_LAST_SEEN_KEYS)
-    if unexpected:
-        result.add_warning(f"{shown} has unexpected 'last_seen' {_unexpected_keys(unexpected)}")
+    unexpected = _unexpected_keys(key for key in last_seen if key not in SCHEMA_LAST_SEEN_KEYS)
+    if unexpected is not None:
+        result.add_warning(f"{shown} has unexpected 'last_seen' {unexpected}")
 
 
 def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> None:
@@ -1097,9 +1112,9 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
     in-memory databases. The sync-owned file's schema URL is checked separately
     in the test suite. An extra key, by contrast, is easy to add and overlook.
     """
-    unexpected_top = sorted(set(database) - SCHEMA_TOP_LEVEL_KEYS)
-    if unexpected_top:
-        result.add_warning(f"the file has unexpected top-level {_unexpected_keys(unexpected_top)}")
+    unexpected_top = _unexpected_keys(key for key in database if key not in SCHEMA_TOP_LEVEL_KEYS)
+    if unexpected_top is not None:
+        result.add_warning(f"the file has unexpected top-level {unexpected_top}")
 
     if "file_info" not in database:
         return
@@ -1107,34 +1122,34 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
     if not isinstance(file_info, dict):
         result.add_warning("'file_info' is not an object")
         return
-    unexpected_info = sorted(set(file_info) - SCHEMA_FILE_INFO_KEYS)
-    if unexpected_info:
-        result.add_warning(f"'file_info' has unexpected {_unexpected_keys(unexpected_info)}")
+    unexpected_info = _unexpected_keys(key for key in file_info if key not in SCHEMA_FILE_INFO_KEYS)
+    if unexpected_info is not None:
+        result.add_warning(f"'file_info' has unexpected {unexpected_info}")
     authors = file_info.get("authors")
     if "authors" in file_info and (not isinstance(authors, list) or not authors):
         result.add_warning("'file_info.authors' must be a non-empty array, which the declared schema requires")
 
 
-def _warn_contradictory(result: ValidationResult, steamids: list[str]) -> None:
-    """Report all contradictory entries in one warning, with a bounded ID list.
+def _warn_contradictory(result: ValidationResult, examples: list[str], total: int) -> None:
+    """Report the total contradictory entries with a bounded ID list.
 
     One warning per entry repeated the same two sentences of explanation down
     the page -- in the log, and again as a bullet each in the pull request --
-    while the only part that differed was the SteamID. The first
-    ``MAX_CONTRADICTION_IDS`` IDs are listed together; any remainder is counted
-    in the same warning instead of extending the unbounded list.
+    while the only part that differed was the SteamID. Validation retains only
+    the first ``MAX_CONTRADICTION_IDS`` IDs; any remainder is counted in the
+    same warning instead of extending an unbounded list.
     """
-    if not steamids:
+    if not total:
         return
-    shown = steamids[:MAX_CONTRADICTION_IDS]
-    hidden = len(steamids) - len(shown)
+    shown = examples[:MAX_CONTRADICTION_IDS]
+    hidden = total - len(shown)
     # Past the cap the list stops reading as a sentence, so it drops the
     # "&" and counts the rest rather than pretending it named them all.
     listed = f"{', '.join(shown)}, ...and {hidden:,} more" if hidden else join_with_and(shown)
     result.add_warning(
-        f"{listed} {'is' if len(steamids) == 1 else 'are'} marked both 'cheater' and 'suspicious'. "
+        f"{listed} {'is' if total == 1 else 'are'} marked both 'cheater' and 'suspicious'. "
         f"A SteamID can have one or the other, never both. Delete whichever is wrong.",
-        problems=len(steamids),
+        problems=total,
     )
 
 
@@ -1149,7 +1164,8 @@ def validate(database: PlayerList) -> ValidationResult:
         return result
 
     seen: set[str] = set()
-    contradictory: list[str] = []
+    contradictory_examples: list[str] = []
+    contradictory_count = 0
     # Prefer canonical SteamIDs to positions: a position identifies an entry
     # only in the current ordering. For malformed entries without a usable ID,
     # include a bounded preview and, when present, the last-known player name;
@@ -1183,20 +1199,23 @@ def validate(database: PlayerList) -> ValidationResult:
             # Keep unhashable values out of set().
             result.add_error(f"{shown} has a non-string attribute")
             continue
-        if len(set(attributes)) != len(attributes):
+        unique_attributes = set(attributes)
+        if len(unique_attributes) != len(attributes):
             result.add_error(f"{shown} has duplicate attributes")
         for attribute in attributes:
             if attribute not in KNOWN_ATTRIBUTES:
                 result.add_warning(f"{shown} uses unknown attribute {_shown(attribute)}")
 
-        if {*attributes} >= CONTRADICTORY_ATTRIBUTES:
+        if unique_attributes >= CONTRADICTORY_ATTRIBUTES:
             # The sync's promotion path cannot introduce this pair: it removes
             # 'suspicious' when adding 'cheater' and skips rows already tagged
             # 'cheater'. A warning rather than an error because the row remains
             # readable and this finding alone should not stop the sync; an
             # applicable demotion may still remove 'cheater' or the whole row.
-            # Collect the IDs and report them together below.
-            contradictory.append(shown)
+            # Keep only the displayed IDs while counting every offender.
+            contradictory_count += 1
+            if len(contradictory_examples) < MAX_CONTRADICTION_IDS:
+                contradictory_examples.append(shown)
 
         # Demotion filters proof values, so present entries must be lists of strings.
         proof = player.get("proof")
@@ -1205,5 +1224,5 @@ def validate(database: PlayerList) -> ValidationResult:
 
         _check_declared_schema(result, shown, player)
 
-    _warn_contradictory(result, contradictory)
+    _warn_contradictory(result, contradictory_examples, contradictory_count)
     return result

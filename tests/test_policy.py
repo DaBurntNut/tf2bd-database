@@ -577,6 +577,36 @@ class DemoteTests(unittest.TestCase):
         )
         self.assertEqual(database["players"][0]["proof"], [auto])
         self.assertEqual(changes[0].removed_proofs, ("https://youtu.be/clip", "Silent Aim & ESP"))
+        self.assertEqual(changes[0].removed_proofs_omitted, 0)
+
+    def test_a_change_retains_only_the_proof_examples_the_report_can_show(self):
+        """Keep a bounded prefix while still counting every removed value."""
+        limit = policy.MAX_REMOVED_PROOF_EXAMPLES
+        proofs = [f"note {number}" for number in range(limit + 3)]
+        database, changes = self.demote([player("[U:1:200]", ["cheater", "racist"], proof=proofs)])
+
+        self.assertNotIn("proof", database["players"][0])
+        self.assertEqual(changes[0].removed_proofs, tuple(proofs[:limit]))
+        self.assertEqual(changes[0].removed_proofs_omitted, 3)
+
+    def test_a_long_removed_proof_is_shortened_before_it_is_retained(self):
+        limit = policy.MAX_REMOVED_PROOF_CHARS
+        long_proof = "x" * (limit + 100_000)
+        _, changes = self.demote([player("[U:1:200]", ["cheater", "racist"], proof=[long_proof])])
+
+        self.assertEqual(changes[0].removed_proofs, ("x" * limit + "…",))
+        self.assertLessEqual(len(changes[0].removed_proofs[0]), limit + 1)
+
+    def test_a_long_removed_proof_does_not_retain_a_split_credential(self):
+        limit = policy.MAX_REMOVED_PROOF_CHARS
+        secret = "REMOVED_PROOF_SECRET_" * 20
+        value = f"https://user:{secret}@example.invalid/proof"
+        self.assertGreater(len(value), limit)
+
+        _, changes = self.demote([player("[U:1:200]", ["cheater", "racist"], proof=[value])])
+
+        self.assertNotIn(secret, changes[0].removed_proofs[0])
+        self.assertEqual(changes[0].removed_proofs, ("[value omitted: unsafe to truncate]",))
 
     def test_nothing_is_counted_when_every_proof_value_survives(self):
         auto = "[auto] automatically marked: Racist | reason: slur"
@@ -594,7 +624,14 @@ class DemoteTests(unittest.TestCase):
 
     def test_a_non_string_proof_entry_is_still_named(self):
         _, changes = self.demote([player("[U:1:200]", ["cheater", "racist"], proof=[{"url": "x"}, 7])])
-        self.assertEqual(changes[0].removed_proofs, ("{'url': 'x'}", "7"))
+        self.assertEqual(changes[0].removed_proofs, ("<object with 1 key>", "7"))
+
+    def test_a_non_string_proof_preview_does_not_render_an_unbounded_object(self):
+        secret = "REMOVED_PROOF_OBJECT_SECRET"
+        value = {"nested": [secret] * 10_000}
+        _, changes = self.demote([player("[U:1:200]", ["cheater", "racist"], proof=[value])])
+        self.assertEqual(changes[0].removed_proofs, ("<object with 1 key>",))
+        self.assertNotIn(secret, changes[0].removed_proofs[0])
 
     def test_duplicate_proof_lines_are_each_accounted_for(self):
         """Two identical kept lines must not make the filter think a third

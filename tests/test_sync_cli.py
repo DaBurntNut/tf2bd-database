@@ -1464,6 +1464,38 @@ class CliTests(TempDirTestCase):
                 self.assertFalse((self.root / "snapshot.json").exists())
                 self.assertFalse(report.exists())
 
+    def test_github_step_summary_cannot_alias_a_run_file_or_step_output(self):
+        """The failure-summary append must not corrupt data or output metadata."""
+        report = self.root / "report.md"
+        output = self.root / "github-output"
+        cases = (
+            ("--database", self.database, (), output),
+            ("--snapshot", self.root / "snapshot.json", (), output),
+            ("--report", report, ("--report", str(report)), output),
+            ("--source", self.source, (), output),
+            ("GITHUB_OUTPUT", output, (), output),
+        )
+        for flag, target, extra, output_path in cases:
+            with self.subTest(alias=flag):
+                target_before = target.read_bytes() if target.exists() else None
+                database_before = self.database.read_bytes()
+                source_before = self.source.read_bytes()
+                code, _, stderr = self.run_cli(
+                    "--source",
+                    str(self.source),
+                    *extra,
+                    env={"GITHUB_STEP_SUMMARY": str(target), "GITHUB_OUTPUT": str(output_path)},
+                )
+                self.assertEqual(code, 2)
+                self.assertIn(f"GITHUB_STEP_SUMMARY must not be the same file as {flag}", stderr)
+                self.assertEqual(self.database.read_bytes(), database_before)
+                self.assertEqual(self.source.read_bytes(), source_before)
+                if target_before is None:
+                    self.assertFalse(target.exists())
+                else:
+                    self.assertEqual(target.read_bytes(), target_before)
+                self.assertFalse(report.exists())
+
     def test_upstream_proof_credentials_are_redacted_end_to_end(self):
         """Credentials on an evidence URL must not reach the public PR body."""
         evidence = (

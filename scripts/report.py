@@ -15,12 +15,13 @@ status line replaces the change tables and closing sentence.
 
 from __future__ import annotations
 
+import heapq
 import html
 import re
 import time
 import unicodedata
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -35,7 +36,13 @@ from playerlist import (
     steam_profile_url,
     steamid_sort_key,
 )
-from policy import MAX_EVIDENCE_LINK_CHARS, MAX_EVIDENCE_LINKS, Change
+from policy import (
+    MAX_EVIDENCE_LINK_CHARS,
+    MAX_EVIDENCE_LINKS,
+    MAX_REMOVED_PROOF_CHARS,
+    MAX_REMOVED_PROOF_EXAMPLES,
+    Change,
+)
 from sources import SOURCE_REPO_URL, redact_urls_in_text
 
 __all__ = [
@@ -74,9 +81,9 @@ _TRUNCATION_NOTE = "\n\n… report truncated to fit the pull request body limit.
 # Cap row counts and cell lengths so large values cannot crowd out closing details.
 MAX_NAME_CHARS = 80
 # Maximum rows in the "proof removed" table; larger lists get an overflow note.
-MAX_REMOVED_PROOF_ROWS = 100
+MAX_REMOVED_PROOF_ROWS = MAX_REMOVED_PROOF_EXAMPLES
 # Maximum source characters shown per removed proof value; a cut adds an ellipsis.
-MAX_PROOF_CHARS = 200
+MAX_PROOF_CHARS = MAX_REMOVED_PROOF_CHARS
 MAX_DATABASE_LABEL_CHARS = 80
 MAX_ATTRIBUTE_CHARS = 40
 MAX_ATTRIBUTE_CELLS = 8
@@ -552,9 +559,28 @@ def _table(header: Sequence[str], rows: Sequence[str], overflow_note: str | None
     return lines
 
 
-def _sorted_steamids(steamids: Sequence[str]) -> list[str]:
-    """Order SteamIDs numerically (unusable ones last, stably) for a stable diff."""
-    return sorted(steamids, key=steamid_sort_key)
+def _first_sorted_steamids(steamids: Iterable[str], limit: int) -> list[str]:
+    """Return the first ``limit`` report-ordered IDs without sorting every ID."""
+    if limit <= 0:
+        return []
+    return heapq.nsmallest(limit, steamids, key=steamid_sort_key)
+
+
+def _count_and_first_sorted_steamids(steamids: Iterable[str], limit: int) -> tuple[int, list[str]]:
+    """Count all IDs while retaining only the first ``limit`` in report order."""
+    if limit <= 0:
+        return sum(1 for _ in steamids), []
+
+    total = 0
+
+    def counted_ids() -> Iterable[str]:
+        nonlocal total
+        for steamid in steamids:
+            total += 1
+            yield steamid
+
+    first = _first_sorted_steamids(counted_ids(), limit)
+    return total, first
 
 
 def _safe_steamid(steamid: str) -> str:
@@ -566,12 +592,12 @@ def _safe_steamid(steamid: str) -> str:
     return steamid if _CANONICAL_STEAMID.fullmatch(steamid) else _text(steamid)
 
 
-def _steamid_list(steamids: Sequence[str]) -> str:
-    """Comma-separated SteamIDs, shortened with ``and N more`` past the cap."""
-    safe = [_safe_steamid(steamid) for steamid in steamids]
-    if len(safe) <= MAX_CLOSING_STEAMIDS:
-        return ", ".join(safe)
-    return ", ".join(safe[:MAX_CLOSING_STEAMIDS]) + f" and {_count(len(safe) - MAX_CLOSING_STEAMIDS)} more"
+def _steamid_list(steamids: Sequence[str], total: int) -> str:
+    """Comma-separated sorted examples, with a count of IDs not retained."""
+    shown = ", ".join(_safe_steamid(steamid) for steamid in steamids[:MAX_CLOSING_STEAMIDS])
+    if total <= MAX_CLOSING_STEAMIDS:
+        return shown
+    return shown + f" and {_count(total - len(steamids))} more"
 
 
 def _change_sort_key(change: Change) -> tuple[bool, int]:
@@ -616,11 +642,8 @@ def render_removed_table(steamids: Sequence[str], limit: int = MAX_REMOVED_TABLE
     if not steamids:
         return []
 
-    ordered = _sorted_steamids(steamids)
-    rows = [
-        _row((_steamid_cell(steamid), _profile_cell(steamid), _steam_history_cell(steamid)))
-        for steamid in ordered[:limit]
-    ]
+    ordered = _first_sorted_steamids(steamids, limit)
+    rows = [_row((_steamid_cell(steamid), _profile_cell(steamid), _steam_history_cell(steamid))) for steamid in ordered]
     headline = (
         f"**{_count(count)} {plural(count, 'SteamID', 'SteamIDs')} removed from the Vorobey hackerpolice list "
         "since the previous snapshot:**"
@@ -653,43 +676,49 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     With no changes, it returns ``Nothing has changed.`` or the prefixed
     equivalent for a non-empty label.
     """
-    # Keep the clause order consistent with the report tables.
-    changed_steamids = _sorted_steamids(
-        [change.steamid for change in changes if (change.kind == "promote") or change.after]
+    # Keep the clause order consistent with the report tables while retaining
+    # only the IDs the closing sentence can display.
+    changed_count, changed_steamids = _count_and_first_sorted_steamids(
+        (change.steamid for change in changes if (change.kind == "promote") or change.after),
+        MAX_CLOSING_STEAMIDS,
     )
     # Report proof removals separately from attribute changes because both
     # may occur during a surviving ``cheater`` + ``racist`` demotion.
-    proof_steamids = _sorted_steamids([change.steamid for change in changes if change.removed_proofs])
-    proof_count = sum(len(change.removed_proofs) for change in changes)
-    removed_steamids = _sorted_steamids(
-        [change.steamid for change in changes if (change.kind == "demote") and not change.after]
+    proof_steamids_count, proof_steamids = _count_and_first_sorted_steamids(
+        (change.steamid for change in changes if change.removed_proofs or change.removed_proofs_omitted),
+        MAX_CLOSING_STEAMIDS,
+    )
+    proof_count = sum(len(change.removed_proofs) + change.removed_proofs_omitted for change in changes)
+    removed_count, removed_steamids = _count_and_first_sorted_steamids(
+        (change.steamid for change in changes if (change.kind == "demote") and not change.after),
+        MAX_CLOSING_STEAMIDS,
     )
 
-    def clause(head: str, target: str, steamids: list[str]) -> str:
+    def clause(head: str, target: str, steamids: list[str], total: int) -> str:
         if database is None:
             # Capitalize standalone clauses only.
             head = head[:1].upper() + head[1:]
-        return f"{head} for {target}: " + _steamid_list(steamids)
+        return f"{head} for {target}: " + _steamid_list(steamids, total)
 
-    def these(steamids: list[str]) -> str:
-        return plural(len(steamids), "this SteamID", "these SteamIDs")
+    def these(total: int) -> str:
+        return plural(total, "this SteamID", "these SteamIDs")
 
     parts: list[str] = []
-    if changed_steamids:
-        head = plural(len(changed_steamids), "attribute is changed", "attributes are changed")
-        parts.append(clause(head, these(changed_steamids), changed_steamids))
-    if proof_steamids:
+    if changed_count:
+        head = plural(changed_count, "attribute is changed", "attributes are changed")
+        parts.append(clause(head, these(changed_count), changed_steamids, changed_count))
+    if proof_steamids_count:
         # The noun agrees with the number of proof values; the label agrees
         # with the number of SteamIDs. Those counts can differ (three values
         # removed from one player still reads "this SteamID"). The table above
         # lists values up to its row cap and reports any overflow.
         head = f"proof {plural(proof_count, 'value is', 'values are')} removed"
-        parts.append(clause(head, these(proof_steamids), proof_steamids))
-    if removed_steamids:
-        head = plural(len(removed_steamids), "entry is removed", "entries are removed")
+        parts.append(clause(head, these(proof_steamids_count), proof_steamids, proof_steamids_count))
+    if removed_count:
+        head = plural(removed_count, "entry is removed", "entries are removed")
         if database is None:
             head += " from the database"
-        parts.append(clause(head, these(removed_steamids), removed_steamids))
+        parts.append(clause(head, these(removed_count), removed_steamids, removed_count))
 
     if not parts:
         # Avoid an empty clause when there are no changes.
@@ -961,11 +990,11 @@ def _removed_proof_lines(
     authorship and meaning are not inferred. Each preview is paired with its
     SteamID to give reviewers context about the data being removed.
     """
-    count = sum(len(change.removed_proofs) for change in demotions)
+    count = sum(len(change.removed_proofs) + change.removed_proofs_omitted for change in demotions)
     overflow = _overflow_note(count, limit, "proof value", "proof values")
     if not count:
         return []
-    entries = len({change.steamid for change in demotions if change.removed_proofs})
+    entries = len({change.steamid for change in demotions if change.removed_proofs or change.removed_proofs_omitted})
     rows: list[str] = []
     for change in demotions:
         for value in change.removed_proofs:

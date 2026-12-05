@@ -1596,6 +1596,27 @@ class RepositoryDataTests(unittest.TestCase):
                 f"{title} would run without an upgrade to publish",
             )
 
+    def test_python_upgrade_applies_the_exact_decision_without_refetching(self):
+        """The pin tested and published must be the version the checker selected.
+
+        Re-running the network-backed checker in a later step could observe
+        different PyPI or runner-manifest data, producing a PR pin that was not
+        the target used by setup-python and the evidence steps. The one check
+        invocation therefore writes its own decision into the temporary
+        checkout; that checkout is published only after the evidence runs.
+        """
+        check = (self.ROOT / ".github/workflows/python-version-check.yml").read_text(encoding="utf-8")
+        steps = [step for step in check.split("\n      - ") if step.startswith("name: ")]
+        decision = next((step for step in steps if step.startswith("name: Check each pinned tool")), None)
+        self.assertIsNotNone(decision, "the version decision step is missing")
+        assert decision is not None
+        self.assertIn("id: check", decision)
+        self.assertIn("scripts/python_version_check.py", decision)
+        self.assertIn("--report", decision)
+        self.assertIn("--write", decision, "the workflow must apply this invocation's own checked target")
+        self.assertNotIn("name: Apply the upgrade", check, "a second network-backed decision can drift")
+        self.assertLess(check.index(decision), check.index("name: Run the real sync on the CURRENT version"))
+
     def test_python_upgrade_pr_carries_failed_evidence_before_the_run_fails(self):
         """Evidence can fail without suppressing the proposal; the run then goes red.
 
