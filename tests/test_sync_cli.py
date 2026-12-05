@@ -2463,11 +2463,11 @@ class CliTests(TempDirTestCase):
     def test_a_report_without_a_trailing_newline_gets_exactly_one(self):
         """Exercise the defensive branch that adds a missing final newline.
 
-        The real renderer currently always ends with one, so the CLI's
-        conditional normally takes its other path. Conditional expressions do
-        not create coverage branch arcs, so a direct assertion is needed to
-        pin this fallback. A missing final newline makes `git diff` print
-        "\\ No newline at end of file" on every bot commit.
+        The production renderer returns a report ending in a newline, so the
+        CLI's conditional normally takes its other path. Conditional
+        expressions do not create coverage branch arcs, so a direct assertion
+        pins this fallback. Without the newline, Git shows a
+        ``\\ No newline at end of file`` marker when the report is diffed.
         """
         report_path = self.root / "report.md"
         with mock.patch.object(sync_module, "render_report", return_value="no newline here"):
