@@ -266,10 +266,10 @@ class BadInputTests(unittest.TestCase):
     def test_gather_cannot_be_called_without_saying_how_to_fetch(self):
         """Require an explicit fetcher so tests cannot reach the live API accidentally.
 
-        ``gather()`` previously defaulted to the network fetcher. A test that
-        omitted its stub could therefore make a live request and pass or fail
-        depending on network access and rate limits. Production callers use
-        ``run()``, which supplies the default fetcher; tests pass a stub.
+        Without a required fetcher, a test that omitted its stub could make a
+        live request and pass or fail depending on network access and rate
+        limits. Production callers use ``run()``, which supplies the default
+        fetcher; tests pass a stub.
         """
         with self.assertRaises(TypeError):
             checker.gather(WORKFLOW, PINS)  # type: ignore[call-arg]
@@ -582,23 +582,22 @@ class ComparisonTests(unittest.TestCase):
         independently verify the selected values. The eight-tool ceiling keeps
         the sequential worst-case fetches under the version-check job timeout.
         """
-        # Dependency pins read out of pyproject before the checker gives up on
-        # a file that is clearly not a pin list, and lines of a report diff
-        # printed before the rest is cut off.
+        # Bound work and log output: at most eight tool pins are checked,
+        # and at most 200 report-diff lines are printed.
         self.assertEqual(checker.MAX_TOOLS, 8)
         self.assertEqual(checker.MAX_DIFF_LINES, 200)
 
     def test_a_difference_a_line_diff_cannot_show_is_still_reported(self):
-        """Regression. This check reported "identical" for differing files.
+        """Compare masked reports exactly before trusting an empty line diff.
 
         ``str.splitlines()`` drops the terminator it split on and treats
         U+2028, U+000B and U+000C as line breaks, so these pairs produced
         identical line lists and an empty diff -- which the caller read as
         agreement. The verdict now comes from the masked strings themselves.
 
-        U+2028 is not hypothetical here: names in the database are chosen by
-        players and reach the report, so a line separator inside one is a
-        character this must handle.
+        The comparator accepts report text directly; even characters the
+        current renderer normally neutralizes must not be treated as equal
+        when they differ in an input report.
         """
         cases = {
             "no trailing newline": self.REPORT.rstrip("\n"),
@@ -996,10 +995,10 @@ class FailureToWriteTests(_support.TempDirTestCase):
                 self.assertFalse((self.root / "out.md").exists())
 
     def test_a_dead_stdout_does_not_cost_a_finished_check_its_exit_code(self):
-        """The summary is already in --report, which is what the workflow reads.
+        """A closed stdout pipe must not change a completed check's exit status.
 
-        The sibling sync CLI suppresses exactly this; an unattended job should
-        not have two answers to the same question.
+        The workflow reads the summary from ``--report``, so the file remains
+        available even when stdout cannot accept the duplicate display.
         """
         dead = io.StringIO()
         dead.close()

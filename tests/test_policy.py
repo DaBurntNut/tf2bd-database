@@ -89,10 +89,10 @@ class MassDemotionGuardTests(unittest.TestCase):
     def test_the_database_floor_is_exact_at_five_entries(self):
         """Pin the inclusive five-entry floor of the database-relative threshold.
 
-        The four-candidate case above is below both the count floor and the
-        25% fraction threshold, so it cannot distinguish ``>=`` from ``>`` at
-        the count floor. Here both ratios are above 25%; the floor alone
-        determines whether four or five candidates trigger the guard.
+        The small-purge case uses four of 108 at-risk entries, below 25%, so
+        it cannot isolate the count floor. Here the 4/8 and 5/8 local-impact
+        ratios both exceed 25%, while the snapshot fraction stays below its
+        threshold; only the five-entry floor distinguishes these cases.
         """
         self.assertFalse(sync_module._looks_like_mass_removal(4, 5574, 4, 8))
         self.assertTrue(sync_module._looks_like_mass_removal(5, 5574, 5, 8))
@@ -1132,7 +1132,7 @@ class OwnerAcceptanceTests(TempDirTestCase):
         return matches[0] if matches else None
 
     def test_rule_1_suspicious_is_promoted_without_adding_any_proof(self):
-        """suspicious -> cheater, no proof added, existing proofs untouched."""
+        """Promotion replaces ``suspicious`` with ``cheater`` without changing proofs."""
         existing = "https://youtu.be/already-there"
         self.write(self.database, [player("[U:1:100]", ["suspicious"], proof=[existing])])
         self.write(self.upstream, [hackerpolice_entry("[U:1:100]", [HACKERPOLICE_PROOF])])

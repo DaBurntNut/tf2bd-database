@@ -126,14 +126,15 @@ written into the database.
 
 For the promoted entry, the policy changes `attributes` and never writes
 local `proof`. The policy orders attributes on entries it changes, and the sync
-sorts the player list by SteamID. Each promotion row displays up to 10 distinct,
-nonempty string values from the upstream `proof` list, after trimming and
-bounding each value to 501 characters for the change record; if a cut could
-expose a recognized credential, it stores a fixed omission marker instead.
-Blank and non-string values are skipped, as are duplicates already shown.
-After the 10-value cap, each further value not already shown increments the
-omitted count. The change record retains the shown values and that count, not
-the remaining values. Clickable URLs use the label `proof` when there is one
+sorts the player list by SteamID. Each promotion row retains up to 10 nonempty
+string values from the upstream `proof` list, after trimming and bounding each
+to 501 characters for the change record; if a cut could expose a recognized
+credential, it stores a fixed omission marker instead. Blank and non-string
+values are skipped. A value whose bounded prefix has already been retained is
+skipped as a duplicate. After the 10-value cap, each further value not already
+shown increments the omitted count. The change record retains the shown values
+and that count, not the remaining values. Clickable URLs use the label `proof`
+when there is one
 shown value, or `proof N` for their position when several values are shown,
 regardless of destination. A URL that passes the safety checks links to its
 upstream address; a recognized YouTube video link is normalized to the
@@ -368,5 +369,5 @@ output updated (including the report, or the database if the final snapshot
 write fails), but the snapshot can never advance before the database.
 A closed or broken stdout is suppressed so it cannot abort the file writes. In
 CI, `--report` carries the same summary independently of stdout.
-Keeping an old snapshot only re-evaluates removals next run; advancing it before
-the database write could lose them.
+Keeping the old snapshot lets pending removals be re-evaluated on the next run;
+advancing it before the database write could lose them.

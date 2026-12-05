@@ -293,7 +293,7 @@ class SourceFetchTests(unittest.TestCase):
         ):
             with self.subTest(candidate=bad):
                 self.assertFalse(sources._allowed_download_url(api, bad))
-        # The allowance runs one way only.
+        # Permit this exception only from the Contents API to the raw-content host.
         self.assertFalse(sources._allowed_download_url("https://raw.githubusercontent.com/a/b", api))
 
     def test_an_oversized_download_url_is_rejected_before_url_parsing(self):
@@ -313,7 +313,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(raw, self.BODY)
 
     def test_a_non_string_download_url_is_ignored(self):
-        """download_url is response data: it can be any JSON type, not just text."""
+        """The ``download_url`` field is response data and may be any JSON type, not just text."""
         for value in (42, None, {"url": "https://example.invalid/x"}, ["https://example.invalid/x"], True):
             envelope = json.dumps({"encoding": "none", "content": "", "download_url": value}).encode("utf-8")
             with (
@@ -366,7 +366,7 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertNotIn(character, shown)
 
     def test_redact_url_hides_a_token_carried_in_the_query_string(self):
-        """This URL is published in the pull request body: ?token=... must not be."""
+        """Do not expose a source URL token in the pull-request body."""
         redacted = sources.redact_url("https://example.invalid/list.json?token=ghp_SECRET&ref=main")
         self.assertIn("token=REDACTED", redacted)
         self.assertNotIn("ghp_SECRET", redacted)
@@ -422,11 +422,11 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotIn(
             "SOURCE_QUERY_SECRET", sources._redact_source("https://example.invalid/l.json?token=SOURCE_QUERY_SECRET")
         )
-        # Uppercase schemes are URLs too (RFC 3986), and so is one too long to parse.
+        # Recognize uppercase schemes and oversized HTTP(S) prefixes without parsing them.
         self.assertNotIn("UPPER_SECRET", sources._redact_source("HTTPS://example.invalid/l.json?token=UPPER_SECRET"))
         oversized = "https://example.invalid/" + "a" * (sources._MAX_URL_PARSE_CHARS + 1)
         self.assertEqual(sources._redact_source(oversized), "[URL omitted: too long to inspect safely]")
-        # A path that merely CONTAINS a URL keeps its surrounding text.
+        # A path that contains a URL keeps its surrounding text.
         self.assertIn("/tmp/", sources._redact_source("/tmp/see https://example.invalid/l.json"))
 
     def test_a_url_of_exactly_the_parse_limit_is_still_inspected(self):
@@ -620,7 +620,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("X-Amz-Signature=REDACTED", redacted)
 
     def test_every_credential_named_parameter_is_redacted_not_just_the_common_few(self):
-        """Redact credential markers in parameter names, not only exact common keys.
+        """Match credential markers in compound names as well as exact keys.
 
         A source URL can appear in the public pull-request body. The cases below
         cover names such as ``private_token``, ``refresh_token``, ``pass``, and
@@ -711,7 +711,7 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertIn(f"{name}=visible", sources.redact_url(url))
 
     def test_the_published_report_carries_no_credential_from_the_source_url(self):
-        """The report is the pull request body, so this is the line that matters."""
+        """The rendered report must not expose credentials from the source URL."""
         info = RunInfo(
             database_path=Path("db.json"),
             source="https://example.invalid/list.json?private_token=SUPERSECRET&ref=main",
@@ -762,11 +762,10 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("REDACTED", sources.redact_url("https://example.invalid/x?API_KEY=abc"))
 
     def test_redact_url_hides_a_credential_carried_in_the_fragment(self):
-        """OAuth's implicit flow puts tokens after the ``#``.
+        """Redact credential parameters in fragments as well as query strings.
 
-        The query string was handled and the fragment was not, so
-        ``https://host/callback#access_token=...`` published the token
-        verbatim in the pull request body.
+        OAuth responses can place an access token after ``#``; the URL
+        redactor must not publish that value in the pull-request body.
         """
         redacted = sources.redact_url("https://h/callback#access_token=s3cret&ref=xyz")
         self.assertNotIn("s3cret", redacted)
@@ -1168,7 +1167,7 @@ class SourceFetchTests(unittest.TestCase):
             ("https://%40host.invalid/x", "https://host.invalid/x"),
             # The host starts after the "@", never at it.
             ("https://%75%3A%53ECRETPW%40h.invalid/x", "https://h.invalid/x"),
-            # Declared username plus an encoded password: the port is unparseable and dropped.
+            # Declared username plus encoded password: an invalid port is dropped.
             ("https://u:%53ECRETPW@h.invalid:bad/x", "https://h.invalid/x"),
         ):
             with self.subTest(url=url):
@@ -1389,7 +1388,7 @@ class SourceFetchTests(unittest.TestCase):
         opener.assert_not_called()
 
     def test_redact_url_survives_a_malformed_port(self):
-        """redact_url runs on error paths: it must never raise there."""
+        """``redact_url()`` runs on error paths and must not raise there."""
         redacted = sources.redact_url("https://user:secret@example.invalid:notaport/list.json")
         self.assertNotIn("secret", redacted)
         self.assertIn("example.invalid", redacted)
@@ -1402,9 +1401,9 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotIn("QUERY_SECRET", shown)
 
     def test_redact_url_survives_an_undecodable_url(self):
-        """argv decodes invalid UTF-8 with surrogateescape.
+        """On POSIX, Python decodes invalid command-line bytes with ``surrogateescape``.
 
-        So ``--source $'https://h/?token=\xff'`` reaches this function holding
+        Thus ``--source $'https://h/?token=\xff'`` reaches this function holding
         a lone surrogate, which ``urlencode`` refuses to encode. Redaction runs
         on every error path, so raising there would replace a clean refusal
         with a traceback.
@@ -1465,7 +1464,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertFalse(sync_module._same_file(Path(bad), Path("x")))
 
     def test_redact_url_keeps_a_url_on_one_line(self):
-        """A --source can contain any byte; a printed URL must stay one line.
+        """Control characters in a source URL must not create additional report lines.
 
         A raw newline in a log line forges a second one, and U+2028 splits a
         table row. Both are percent-encoded instead of being printed raw. An
@@ -1904,7 +1903,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotIn("\n", message)
 
     def test_malformed_http_userinfo_is_not_echoed_from_path_or_nested_url_text(self):
-        """urlsplit treats a missing authority as a path, so userinfo can escape normal stripping."""
+        """``urlsplit()`` treats a URL with no authority as a path, so userinfo can evade normal stripping."""
         for url in (
             "https:user:PATH_PASSWORD@example.invalid/list.json",
             "https:/user:PATH_PASSWORD@example.invalid/list.json",
@@ -2399,8 +2398,11 @@ class SourceFetchTests(unittest.TestCase):
         )
 
     def test_non_ascii_content_length_is_ignored_instead_of_crashing(self):
-        """isdigit() accepts "²", int() does not: a malformed header must be
-        ignored (download, then the byte cap applies) rather than raise."""
+        """``str.isdigit()`` accepts ``"²"``, but ``int()`` rejects it.
+
+        Ignore the malformed header and apply the byte cap after downloading,
+        rather than raising an exception.
+        """
         response = _FakeResponse(self.BODY, {"Content-Length": "²"})
         with mock.patch("sources._OPENER.open", return_value=response), mock.patch("sources.time.sleep"):
             _, _, raw = load_first_available_raw([self.URL])
@@ -2533,7 +2535,7 @@ class SnapshotReadTests(unittest.TestCase):
         self.assertIn("File name too long", str(caught.exception))
 
     def test_a_snapshot_stat_failure_is_never_mistaken_for_a_missing_file(self):
-        """pathlib.exists() can return False on errors in newer Python versions."""
+        """Do not treat a failed ``stat()`` as a missing snapshot because ``Path.exists()`` returned ``False``."""
         path = Path("/tmp/restricted/snapshot.json")
         with (
             mock.patch.object(Path, "stat", side_effect=PermissionError(13, "Permission denied", str(path))),
@@ -2545,14 +2547,11 @@ class SnapshotReadTests(unittest.TestCase):
 
 
 class CredentialVocabularyTests(unittest.TestCase):
-    """The two redactors must agree on what a credential name looks like.
+    """Keep credential-name matching consistent across both redactors.
 
-    ``sources`` redacts credential-looking URL query names; ``playerlist``
-    redacts credential-looking fields in free-form diagnostic text. They used
-    to carry two hand-written copies of the same word list, and the copies
-    drifted: ``key``, ``pass``, ``passphrase``, ``appkey`` and ``ssh_key`` were
-    redacted inside a URL but printed in the clear in a diagnostic, which ends
-    up in a public Actions log and in the pull request body.
+    ``sources`` checks URL query names, while ``playerlist`` checks fields in
+    free-form diagnostic text. Both use the shared marker list so a credential
+    is not classified differently based on where it appears.
     """
 
     CREDENTIAL_NAMES = (

@@ -81,9 +81,9 @@ class WorkflowContractTests(unittest.TestCase):
     def workflow_files(self) -> list[Path]:
         """The bot-owned workflows subject to the full contract checks.
 
-        Deliberately NOT a glob of the directory. The SHA, permissions, and
-        shell-interpolation rules below are for workflows that run this bot,
-        not every workflow a maintainer may add. The separate ownership scan
+        This is an explicit list, not a directory glob. The SHA, permissions,
+        and shell-interpolation rules below apply to workflows that run this
+        bot, not every workflow a maintainer may add. The separate ownership scan
         examines workflow text for our entry-point paths, and the pull-request
         path filter includes the directory so a new or renamed bot workflow
         gets checked on the change that introduces it.
@@ -298,12 +298,10 @@ class WorkflowContractTests(unittest.TestCase):
         # report below carries the figures.
         self.assertNotIn("snapshot_removed", flag, "keep the snapshot-relative total out of the warning box")
         self.assertNotRegex(box, r"\d", f"no digits in the box; the report below has the figures: {box}")
-        # This box is written before anything is saved, so it cannot report a
-        # save as done. It once opened "Promotions applied as normal", which a
-        # failed commit turned into a lie in bold at the top of the page --
-        # retracted only by the CAUTION box far below. Claims about the
-        # database are only safe here when they are negative ("was demoted"),
-        # because a refusal stays a refusal whether or not the run saves.
+        # This callout runs before any publishing step. It must report the
+        # demotion refusal without claiming that other changes were published;
+        # a later write or publishing step can still fail. The final caution
+        # notice qualifies the report if a publishing step fails.
         saving = [
             index
             for index, name in enumerate(names)
@@ -317,12 +315,12 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertLess(
             names.index("Flag a demotion the brake refused to apply"),
             min(saving),
-            "the box is written before any save, so it must not describe one",
+            "the callout runs before publishing, so it must not claim publication",
         )
         self.assertNotRegex(
             box,
             r"\b(applied|saved|committed|published|written)\b",
-            f"the box cannot claim a save it runs too early to know about: {box}",
+            f"the callout cannot claim that later workflow steps succeeded: {box}",
         )
 
     def test_the_blocked_demotion_note_matches_the_manual_input_description(self):
@@ -395,10 +393,9 @@ class WorkflowContractTests(unittest.TestCase):
     def test_every_action_is_pinned_to_a_commit_and_says_which_release_it_is(self):
         """Scan every bot-owned workflow, not just the sync.
 
-        These rules were written for the sync because it was the only workflow.
-        The monthly version-check workflow is bot-owned too; an unpinned action
-        there would be just as exploitable, so both explicit entry points are
-        checked while maintainer-owned workflows remain outside this contract.
+        The sync and monthly version-check workflows both run bot code, so
+        third-party actions in either need the same pinning. Maintainer-owned
+        workflows remain outside this contract.
         """
         workflows = self.workflow_files()
         total = 0
@@ -585,30 +582,30 @@ class WorkflowContractTests(unittest.TestCase):
         return name, identifier
 
     # Maintainer-owned files that sync-focused tests should not hard-code.
-    # Spelled in halves so this tuple does not match itself in the source scan.
+    # Build their names from fragments so the source scan does not flag this allowlist.
     MAINTAINER_OWNED = (
         "READ" + "ME.md",
-        "pyproj" + "ect.toml",
+        "pyproj" + chr(101) + "ct.toml",
         "rules.garou" + "3299.json",
-        "depend" + "abot.yml",
+        "depend" + chr(97) + "bot.yml",
     )
 
     def test_tests_do_not_hardcode_maintainer_owned_file_names(self):
         """Catch literal dependencies on files the sync runtime does not need.
 
         This is a lexical guard, not a complete filesystem-I/O analyzer: it
-        keeps tests from hard-coding selected maintainer-owned paths, which
-        once made an unrelated file deletion stop the scheduled sync. The
+        keeps tests from hard-coding selected maintainer-owned paths, so
+        deleting an unrelated file does not stop the scheduled sync. The
         monthly version-check has one intentional integration exception: its
         test reads the real pins file through ``checker.DEFAULT_PYPROJECT``
         and skips when that file is absent. The pins file is separately
         included in the pull-request path filter because CI installs its tool
         group and the version check consumes those pins.
 
-        Prose is exempt, so the rule can be explained where it is enforced:
-        unparsing the tree drops comments, and the docstrings come off first.
-        Every test function is scanned, including nested helpers, because the
-        read that caused the earlier outage sat two helpers deep.
+        Prose is exempt so the rule can be explained where it is enforced:
+        ``ast.unparse()`` drops comments, and the test removes docstrings first.
+        The scan includes nested helpers because a file read can occur several
+        calls below a test function.
         """
         test_files = sorted((self.root / "tests").glob("*.py"))
         self.assertGreaterEqual(len(test_files), 5, "the test glob matched almost nothing; this scan is not running")
@@ -656,9 +653,9 @@ class WorkflowContractTests(unittest.TestCase):
         for name in (
             *workflows,
             ".github/workflows/future-bot-workflow.yml",
-            ".github/depend" + "abot.yml",
+            ".github/depend" + chr(97) + "bot.yml",
             "rules.garou" + "3299.json",
-            "pyproj" + "ect.toml",
+            "pyproj" + chr(101) + "ct.toml",
             ".gitattributes",
             ".gitignore",
             "playerlist.garou3299.json",
@@ -886,9 +883,8 @@ class WorkflowContractTests(unittest.TestCase):
     def test_the_workflow_raises_pip_before_asking_for_a_dependency_group(self):
         """``--group`` arrives in pip 25.1; setup-python can ship an older pip.
 
-        Without the upgrade the install dies with "no such option: --group" on
-        whichever leg happens to have the older pip -- a failure that looks
-        nothing like its cause.
+        Without the upgrade, an older pip fails with "no such option: --group"
+        instead of reporting why the required install option is unavailable.
         """
         install = self.workflow.split("--group ci", 1)[0]
         self.assertIn('--upgrade "pip>=25.1"', install)
@@ -966,7 +962,7 @@ _NEEDS_GIT = "needs a git checkout: this asks git what it would do with the ship
 
 
 class RepositoryDataTests(unittest.TestCase):
-    """The data files this repository ships must be exactly what the bot expects."""
+    """Check repository data and source-level contracts used by the sync."""
 
     ROOT = Path(__file__).resolve().parents[1]
 
@@ -1079,9 +1075,8 @@ class RepositoryDataTests(unittest.TestCase):
     # are also not read by tests. pyproject.toml is a separate, optional input
     # to the monthly version-check integration test described above.
 
-    # Text more than one place needs: redaction patterns, and the sentences the
-    # bot publishes when it refuses to show a value. Each must appear exactly
-    # ONCE in scripts/ -- in the named constant every user reads it from.
+    # Redaction patterns and public refusal messages are shared across
+    # modules. Define each once in scripts/ and read it through its constant.
     SHARED_SOURCE_LITERALS = (
         (
             "CREDENTIAL_NAME_MARKERS",

@@ -173,7 +173,7 @@ class UntouchedPathTests(TempDirTestCase):
 
     def test_redact_url_omits_a_url_it_cannot_parse(self):
         # A malformed IPv6 literal makes urlsplit() raise; redaction must not
-        # crash or expose credentials from the unparseable URL.
+        # crash or expose credentials from the malformed URL.
         broken = "https://user:secret@[::1/list.json"
         self.assertEqual(sources.redact_url(broken), "[malformed URL omitted]")
 
@@ -488,10 +488,11 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertTrue(sync_module._same_file(first, first))
 
     def test_same_file_treats_a_symlink_loop_as_different_files(self):
-        """pathlib raises RuntimeError -- not OSError -- when resolving a loop.
+        """Treat a symlink loop as non-aliasing instead of raising.
 
-        Both resolutions happen inside _same_file, so an uncaught RuntimeError
-        escaped as a traceback for every one of the four paths.
+        ``Path.resolve()`` can raise ``RuntimeError`` for a loop, not only
+        ``OSError``. Both resolutions happen inside ``_same_file``; the helper
+        must catch that failure and return ``False`` for each path pair.
         """
         loop = self.root / "loop.json"
         os.symlink(loop, loop)
@@ -1086,7 +1087,7 @@ class FailureSummaryTests(unittest.TestCase):
         self.assertIn(value, detail)
 
     def test_untrusted_upstream_json_cannot_inject_summary_markdown(self):
-        """A duplicate key in the remote file reaches failure details verbatim."""
+        """Keep duplicate-key details literal in the failure summary."""
         malformed = '{"players": [], "[spoof](https://example.invalid)": 1, "[spoof](https://example.invalid)": 2}'
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1587,10 +1588,7 @@ class CliTests(TempDirTestCase):
         self.assertNotIn("GITHUB_OUTPUT", os.environ)
 
     def test_the_log_says_would_update_on_a_dry_run_and_updated_for_real(self):
-        """Two different words for the same run, and nothing pinned which one
-        appears. The bot could announce "Updated" having written nothing, or
-        claim a dry run while rewriting the database, with the suite green.
-        """
+        """Distinguish proposed writes from writes completed by the run."""
         code, _, dry = self.run_cli("--source", str(self.source), "--dry-run")
         self.assertEqual(code, 0)
         self.assertIn("Dry run: would update 2 entries in", dry)
@@ -1602,9 +1600,7 @@ class CliTests(TempDirTestCase):
         self.assertNotIn("Dry run", real)
 
     def test_a_normalizing_run_says_rewrote_and_a_dry_one_says_would_rewrite(self):
-        """The same distinction on the no-tag-changes path, which has its own
-        wording and so needs its own case.
-        """
+        """Use distinct wording for proposed and completed normalization."""
         unsorted_database = dumps(
             {
                 "$schema": "x",
@@ -2359,7 +2355,7 @@ class CliTests(TempDirTestCase):
         self.assertNotIn("Traceback", stderr)
 
     def test_an_uppercase_http_source_is_refused_as_non_https_not_as_a_missing_path(self):
-        """It used to be mistaken for a local path, giving "cannot read"."""
+        """Recognize uppercase HTTP(S) schemes instead of treating them as paths."""
         code, _, stderr = self.run_cli("--source", "HTTP://example.invalid/list.json")
         self.assertEqual(code, 2)
         self.assertIn("refusing to fetch a non-HTTPS URL", stderr)
@@ -2883,8 +2879,8 @@ class DocumentedLimitsTests(unittest.TestCase):
         The behavioral tests build inputs from these constants, so changing a
         limit can move both the generated output and its assertion together.
         These checks pin the configured values so changes to visible output
-        receive review. They are presentation limits, not safety limits;
-        changing one affects how many details readers see.
+        receive review. They set how many details are shown; some also bound
+        output work, so changes affect both presentation and resource limits.
         """
         # SteamIDs named in one contradiction warning, and problems listed in
         # the report's warning callout, before the rest become a count.

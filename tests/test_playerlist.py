@@ -54,9 +54,8 @@ class NormalizeSteamIdTests(unittest.TestCase):
     def test_account_id_one_is_the_lowest_usable_steamid(self):
         """Pin the lowest accepted account ID in each supported notation.
 
-        The test above covers the value below the valid range. This test
-        detects an accidental change from ``account >= 1`` to ``account > 1``,
-        which would reject the valid account ID 1.
+        Paired with the zero-ID rejection case, this pins the valid lower
+        bound at 1 and catches a change from ``account >= 1`` to ``account > 1``.
         """
         for probe in (
             1,
@@ -963,11 +962,10 @@ class DisplayPathTests(unittest.TestCase):
                     self.assertNotIn(secret, shown)
 
     def test_a_credential_name_spelled_as_character_references_is_still_matched(self):
-        """``&#116;&#111;&#107;&#101;&#110;`` is ``token``, and matched no field name.
+        """Decode HTML character references before matching credential field names.
 
-        Percent-encoding of the same trick was already decoded before matching.
-        A database value carrying this reached the console -- and so a public
-        job log -- with the secret intact.
+        The reference sequence ``&#116;&#111;&#107;&#101;&#110;`` spells
+        ``token`` and must be treated like the literal field name.
         """
         secret = "ENTITY_NAME_SECRET"
         for value in (
@@ -987,22 +985,20 @@ class DisplayPathTests(unittest.TestCase):
                 self.assertEqual(redact_diagnostic_text(value), value)
 
     def test_decoding_stops_at_the_depth_limit_without_rewriting_harmless_text(self):
-        """``&amp;amp;...`` peels one layer per pass and never reveals a secret.
+        """A deeply nested entity exhausts the decoder without containing a credential.
 
-        The decode loop has to end somewhere; when it ends by exhausting the
-        limit rather than by settling, the text the author wrote is what gets
-        printed -- there is no credential here to justify a different spelling.
+        The loop peels one layer per pass. When it reaches the depth limit
+        before decoding settles, preserve this harmless text's written spelling
+        rather than rewriting it.
         """
         nested = "&" + "amp;" * (playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH + 4) + "x"
         self.assertEqual(redact_diagnostic_text(nested), nested)
 
     def test_percent_encoded_credentials_are_decoded_and_redacted(self):
-        """A spelled-out scheme matches no scheme pattern, so the literal pass kept it.
+        """Redact credentials inside nested URLs after bounded percent-decoding.
 
-        The URL redactor decodes while inspecting nested values and dropped
-        these; the diagnostic redactor -- used on the same untrusted strings to
-        build previews -- left them verbatim until the decode loop learned to
-        percent-decode. Both redactors must agree on what a decoded layer hides.
+        Each case hides URL userinfo in query or fragment text. The diagnostic
+        preview must not expose the encoded credential.
         """
         secret = "PERCENT_ENCODED_SECRET"
         encoded_secret = "".join(f"%{byte:02x}" for byte in secret.encode())
@@ -1080,10 +1076,10 @@ class ValidateTests(unittest.TestCase):
     def test_an_ordinary_bad_integer_steamid_is_named_in_the_message(self):
         """Keep ordinary invalid integers visible in validation messages.
 
-        The schema accepts integer ``steamid`` values, so invalid integers
-        below the preview threshold should remain identifiable. The huge-value
-        test above covers the opposite boundary and would not detect a guard
-        that rejects ordinary values too early.
+        ``normalize_steamid()`` accepts integers as input, so ordinary
+        out-of-range values should remain identifiable in the error. The
+        huge-value test above covers the opposite boundary and would not detect
+        a guard that rejects ordinary values too early.
         """
         for steamid in (-5, 2**64, 99999999999999999999):
             with self.subTest(steamid=steamid):
@@ -1203,7 +1199,7 @@ class ValidateTests(unittest.TestCase):
         self.assertTrue(any("non-string attribute" in error for error in result.errors))
 
     def test_a_players_value_that_is_not_an_array_is_one_error_not_a_crash(self):
-        """Deleting the early return makes this a TypeError (or a cascade)."""
+        """Stop after one error when ``players`` is not an array."""
         for players in (42, "players", {"steamid": "[U:1:1]"}, None, True):
             with self.subTest(players=players):
                 result = validate({"players": players})
@@ -1232,12 +1228,11 @@ class ValidateTests(unittest.TestCase):
 
 
 class ContradictoryAttributeTests(unittest.TestCase):
-    """``cheater`` and ``suspicious`` on one SteamID is a hand-edit mistake.
+    """Report a contradictory pair that promotion does not introduce or rewrite.
 
-    The sync cannot produce the pair -- promotion always drops ``suspicious``
-    as it adds ``cheater`` -- and nothing downstream clears it, because
-    promotion skips an entry that already carries ``cheater``. Without this
-    check the contradiction sits in the file indefinitely.
+    Promotion removes ``suspicious`` when adding ``cheater`` and skips an
+    entry already tagged ``cheater``. Validation reports an existing pair
+    instead of silently changing its tags.
     """
 
     def test_cheater_and_suspicious_warns(self):
@@ -1252,7 +1247,7 @@ class ContradictoryAttributeTests(unittest.TestCase):
         )
 
     def test_the_warning_survives_the_other_tags(self):
-        """racist and exploiter are legal with either one, so they must not mask it."""
+        """The ``racist`` and ``exploiter`` tags are legal with either status and must not mask the warning."""
         result = validate(
             {"players": [{"steamid": "[U:1:1]", "attributes": ["cheater", "suspicious", "racist", "exploiter"]}]}
         )
@@ -1470,7 +1465,7 @@ class DeclaredSchemaTests(unittest.TestCase):
         self.assertTrue(any("unexpected 'last_seen' key: 'zz'" in w for w in warnings), warnings)
 
     def test_a_stray_key_outside_the_entries_is_named(self):
-        """additionalProperties:false applies to the file, not only to an entry.
+        """The schema rejects unexpected keys at the file level as well as within entries.
 
         One unexpected key beside "players", or one inside "file_info", makes
         the entire document fail schema validation, not just the entry that
@@ -1593,7 +1588,7 @@ class DeclaredSchemaTests(unittest.TestCase):
                 self.assertEqual(result.warnings, [], name)
 
     def test_a_missing_last_seen_is_fine(self):
-        """It is optional in the schema, and most of a hand-built list omits it."""
+        """Omitting optional ``last_seen`` must not produce a schema warning."""
         self.assertEqual(self._only_warnings({"steamid": "[U:1:1]", "attributes": ["cheater"]}), [])
 
     def test_a_malformed_last_seen_does_not_also_crash_the_name_lookup(self):
@@ -1614,8 +1609,8 @@ class ShippedDatabaseSchemaShapeTests(unittest.TestCase):
     """
 
     ROOT = Path(__file__).resolve().parent.parent
-    # Only the file the bot actually syncs. The other lists in this repository
-    # are the maintainer's to edit freely; nothing here may fail because of one.
+    # Check only the database owned by this sync. Other repository lists are
+    # maintainer-managed and fall outside this bot's write contract.
     DATABASE = "playerlist.garou3299.json"
     SCHEMA_URL = "https://raw.githubusercontent.com/PazerOP/tf2_bot_detector/master/schemas/v3/playerlist.schema.json"
     # The v3 playerlist schema sets additionalProperties:false at the top level.
@@ -1625,12 +1620,12 @@ class ShippedDatabaseSchemaShapeTests(unittest.TestCase):
         return json.loads((self.ROOT / self.DATABASE).read_text(encoding="utf-8"))
 
     def test_the_database_declares_the_schema_it_is_written_against(self):
-        """``$schema`` is required, and it is what makes the file self-describing.
+        """The maintained database must name the schema it is written against.
 
-        ``validate()`` cannot own this rule: nearly every fixture in this suite
-        is a bare ``{"players": [...]}``, and warning there would be noise in
-        every test in this suite to catch one edit to one real file. Guard the
-        real file.
+        The external playerlist schema requires ``$schema``, but ``validate()``
+        deliberately tolerates its absence in partial in-memory objects. Keep
+        the real file self-describing by checking its declared URL here rather
+        than warning on nearly every fixture.
         """
         self.assertEqual(self._load().get("$schema"), self.SCHEMA_URL)
 

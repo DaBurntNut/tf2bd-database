@@ -205,8 +205,9 @@ def _write_failure_summary(message: str, details: Sequence[str] = (), *, protect
     Other failures happen after earlier outputs were written, so the note does
     not claim that nothing was written.
 
-    Never raises. This runs while the process is already failing, and a
-    second failure here would replace a precise diagnostic with a worse one.
+    Suppress expected output-path and write errors: this runs while the
+    process is already failing, and a second I/O failure must not replace the
+    original diagnostic with a worse one.
     """
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not path:
@@ -454,7 +455,7 @@ def _same_file(first: Path, second: Path) -> bool:
 
 
 def _local_source_paths(args: argparse.Namespace) -> list[Path]:
-    """The ``--source`` values that name a file on disk rather than a URL."""
+    """Return ``--source`` values not classified as HTTP(S), for path guards."""
     return [Path(source) for source in args.source or [] if not http_scheme(source)]
 
 
@@ -906,7 +907,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         _write_failure_summary(reason, protected_paths=summary_protected_paths)
         return 2
     except KeyboardInterrupt:
-        # Return 128 + SIGINT for Ctrl-C; atomic writes clean up temporary files.
+        # Return 128 + SIGINT for Ctrl-C; atomic writes attempt to remove temporary files.
         LOGGER.warning("interrupted.")
         return 130
 

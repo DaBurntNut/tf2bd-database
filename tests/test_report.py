@@ -62,10 +62,11 @@ class PluralTests(unittest.TestCase):
 
 
 def _code_span_ranges(text):
-    """(start, end) of every Markdown code span, delimited by a run of exactly N.
+    """Return ranges for exact-length backtick pairs in generated report text.
 
-    A proper scan (not a regex): a two-backtick fence may contain single
-    backticks, which is exactly what a naive non-greedy pattern gets wrong.
+    The scan ignores shorter or longer runs between a candidate pair, so a
+    two-backtick fence may contain single backticks; a naive non-greedy regex
+    would mistake one for the closing delimiter.
     """
     ranges = []
     position = 0
@@ -171,17 +172,17 @@ class ReportTests(unittest.TestCase):
         # hold a pipe, but the cell does not get to assume its input was clean.
         self.assertEqual(report_module._steamid_cell("a|b"), "`a\\|b`")
 
-    def test_the_body_prepares_whichever_change_list_it_was_not_given(self):
-        """``_render_body`` takes both lists or neither; one alone is a caller bug.
+    def test_the_body_rebuilds_both_change_lists_if_either_is_missing(self):
+        """If either prepared list is missing, rebuild both from ``info``.
 
-        ``render_report`` passes both because it renders repeatedly, so the
-        ``None`` path is only reached by other callers -- and a guard that
-        checked both at once would hand the table a ``None`` to iterate.
+        ``render_report`` supplies both sorted lists while shrinking the body
+        to reuse their ordering. With an incomplete pair, do not mix a caller's
+        one-list subset with a newly prepared list.
         """
         change = Change("[U:1:100]", "solo", ("suspicious",), ("cheater",))
         info = self.info([change])
 
-        for promotions, demotions in (([change], None), (None, [])):
+        for promotions, demotions in (([], None), (None, [])):
             with self.subTest(promotions=promotions is not None):
                 body = report_module._render_body(
                     info,
@@ -277,11 +278,11 @@ class ReportTests(unittest.TestCase):
         self.assertIn("\ufffd", report)
 
     def test_invisible_format_characters_cannot_make_two_names_look_alike(self):
-        """A zero-width space, a word joiner or a tag character hides itself.
+        """Neutralize invisible format characters that can conceal or alter names.
 
-        Two different names would then render identically in the review table,
-        and Unicode tag characters are a known way to hide text outright. Only
-        the bidi set was neutralized, so these sailed into the pull request body.
+        Such characters can make distinct names render identically or hide
+        text in the review table. Meaningful zero-width joiners are tested
+        separately and remain preserved.
         """
         for character in (
             "\u200b",  # Zero-width space.
@@ -301,8 +302,8 @@ class ReportTests(unittest.TestCase):
                 self.assertNotIn(character, report)
                 self.assertIn("\ufffd", report)
 
-    def test_joiners_that_carry_meaning_are_kept(self):
-        """ZWNJ and ZWJ are invisible but real: Persian/Indic text, emoji family."""
+    def test_zero_width_non_joiner_in_persian_text_is_kept(self):
+        """Preserve the zero-width non-joiner that affects word formation in Persian."""
         change = Change("[U:1:100]", "می\u200cخواهم", ("suspicious",), ("cheater",))
         report = render_report(self.info([change]))
         self.assertIn("\u200c", report)
@@ -380,7 +381,7 @@ class ReportTests(unittest.TestCase):
         self.assertIn("nothing else is modified.", report)
 
     def test_a_proof_link_too_long_to_show_is_text_not_a_broken_link(self):
-        """A cut link would look clickable and go somewhere else."""
+        """Do not make a clipped URL clickable with an incomplete target."""
         long_url = "https://example.invalid/" + "a" * 6000
         report = render_report(
             self.info([Change("[U:1:100]", "n", ("suspicious",), ("cheater",), evidence=(long_url,))])
@@ -2896,7 +2897,7 @@ class UnreadableRowTests(unittest.TestCase):
 
 
 class DatabaseWarningTests(unittest.TestCase):
-    """validate() warnings are part of the report shown to the reader.
+    """The report includes ``validate()`` warnings for readers.
 
     The workflow includes this report in the job summary and uses it as the
     pull-request body when one is opened, so warnings remain visible on runs
@@ -2954,7 +2955,7 @@ class DatabaseWarningTests(unittest.TestCase):
         self.assertIn("[U:1:2002] is marked", body)
 
     def test_a_backtick_cannot_escape_the_code_span(self):
-        """A warning quotes the database, so it can contain anything."""
+        """The database label may contain Markdown metacharacters."""
         body = render_report(self.info(database_warnings=("a ` b ** c",)))
         self.assertIn("``a ` b ** c``", body)
 
@@ -3020,12 +3021,11 @@ class DatabaseWarningTests(unittest.TestCase):
         self.assertIn("**2 problems found in", body)
 
     def test_the_box_makes_no_claim_about_the_rest_of_the_run(self):
-        """A run can publish while refusing part of its work.
+        """Keep the warning callout limited to the demotion refusal.
 
-        The box announced "The sync still ran and nothing was blocked" four
-        lines under "Demotion: **skipped - ...**", in the same pull request
-        body. It knows what it is listing; it does not know what the run did,
-        and the header already says that once.
+        It must not claim whether unrelated changes were applied or published.
+        The report describes computed changes; later workflow steps control
+        publication and qualify the result if one fails.
         """
         skipped = "skipped - today's Vorobey hackerpolice list has 1 entry with an unusable SteamID"
         body = render_report(self.info(database_warnings=("one", "two"), demotion_note=skipped))

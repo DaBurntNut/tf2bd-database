@@ -81,11 +81,11 @@ _PROFILE_URL_RE = re.compile(
 
 # Bound untrusted values included in validation messages.
 MAX_SHOWN_VALUE_CHARS = 120
-# Bound integer formatting before building diagnostic previews: converting a
-# very large int to decimal costs quadratic time, so one is described rather
-# than rendered. Four bits per decimal character exceed the approximately 3.32
-# bits needed per digit, leaving a margin while allowing every integer that
-# could fit the preview.
+# Bound integer formatting before building diagnostic previews. Four bits per
+# decimal digit is a conservative bound (the exact ratio is about 3.322), so
+# the cutoff allows every integer whose decimal representation fits the
+# preview. Integers above the cutoff use a fixed placeholder instead of being
+# formatted by ``repr()``.
 _MAX_SHOWN_INT_BITS = MAX_SHOWN_VALUE_CHARS * 4
 MAX_VALIDATION_MESSAGES = 100
 # Bound how many unexpected key names one warning spells out. Anything past
@@ -747,10 +747,11 @@ def _canonical_from_steam2(match: re.Match[str]) -> str | None:
 def normalize_steamid(value: Any) -> str | None:
     """Return canonical ``[U:1:<account id>]`` form, or ``None`` if unusable.
 
-    Accepts canonical ``[U:1:x]``, bare ``U:1:x``, ``[U:1:x:instance]``,
-    public/legacy ``STEAM_0:y:z`` or ``STEAM_1:y:z``, SteamID64 integers/strings,
-    and complete Steam Community
-    ``/profiles/<SteamID64>`` permalinks (optionally with scheme/``www``/slash).
+    Accepts bare account IDs as integers or decimal strings; canonical
+    ``[U:1:x]``, bare ``U:1:x``, and ``[U:1:x:instance]`` forms; public/legacy
+    ``STEAM_0:y:z`` or ``STEAM_1:y:z``; SteamID64 integers/strings; and complete
+    Steam Community ``/profiles/<SteamID64>`` permalinks (optionally with
+    scheme/``www``/slash).
     """
     if isinstance(value, bool):  # bool is an int subclass, but not a SteamID.
         return None
@@ -907,10 +908,9 @@ def _reject_out_of_range_float(text: str) -> float:
     """Refuse a number that overflows a double into infinity.
 
     ``1e999`` is valid JSON *syntax*, but ``json`` converts it to ``inf``
-    -- which this tool's ``dumps(..., allow_nan=False)`` refuses to write. Such
-    a file could not be round-tripped through this tool, and the failure used
-    to surface as an uncaught ``ValueError`` deep inside the writer, i.e. as a
-    traceback. Refusing it here names the file instead. The literal is quoted
+    -- which this tool's ``dumps(..., allow_nan=False)`` refuses to write.
+    Reject it during parsing so the input error names the file instead of
+    surfacing during serialization. The literal is quoted
     through ``_shown``: it can be as long as the file, and this message goes to
     a terminal.
     """

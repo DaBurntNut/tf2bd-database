@@ -550,7 +550,7 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
     if args.compare:
         return run_comparison(args)
     _reject_path_aliases(args)
-    # Fail before network or file work if Actions cannot accept the result.
+    # Fail before fetching metadata or reading input contents if Actions cannot accept the result.
     sync._check_github_output()
     workflow_text = _read(args.workflow)
     decision = gather(workflow_text, _read(args.pins), fetch)

@@ -315,7 +315,7 @@ class HackerpoliceIndex:
 
 
 def added_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) -> set[str]:
-    """SteamIDs that are in the current list but were not in the previous snapshot."""
+    """Usable canonical SteamIDs in the current index but not the previous one."""
     return current.by_steamid.keys() - previous.by_steamid.keys()
 
 
@@ -514,9 +514,10 @@ def _query_pairs(value: str) -> list[tuple[str, str]]:
 def _redact_nested_url(value: str, depth: int) -> str:
     """Redact credentials inside a URL nested in a query/fragment value.
 
-    Query parsers decode one percent-encoding layer. Inspect a few more layers
-    too, because an encoded nested URL can otherwise hide its delimiters until
-    a downstream consumer decodes it again.
+    Query parsers decode one percent-encoding layer. Inspect additional
+    percent-encoding and HTML-entity layers, bounded by
+    ``_MAX_NESTED_URL_DEPTH``, so nested URL delimiters cannot remain hidden
+    until a downstream consumer decodes the value again.
     """
     candidate = value
 
@@ -697,7 +698,7 @@ def _redact_url(url: str, depth: int) -> str:
     try:
         parts = urllib.parse.urlsplit(decoded_url)
     except ValueError:
-        # Omit unparseable URLs rather than risk echoing credentials.
+        # Omit URLs that cannot be parsed rather than risk echoing credentials.
         return _MALFORMED_URL
 
     if _path_hides_userinfo(parts):
@@ -798,7 +799,7 @@ def _redacted_entity_view(text: str, depth: int) -> str | None:
 
 
 def _is_one_bare_url(text: str) -> bool:
-    """True when the whole string is a single URL, not prose that contains a colon."""
+    """Treat an unspaced URL-shaped value as a URL, not prose with a colon."""
     stripped = text.strip()
     if any(char.isspace() for char in stripped):
         return False

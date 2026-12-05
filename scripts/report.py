@@ -301,8 +301,10 @@ def _data_text(value: str, *, in_table: bool) -> str:
     GitHub auto-links URI schemes and bare ``www.`` text even when ordinary
     Markdown punctuation is escaped. Fence those substrings as code rather than
     weakening the visible text: a database label or player name can contain a
-    URL without becoming a link of its own. The intentional fetch URL uses
-    ``_text(..., allow_autolinks=True)`` instead.
+    URL without becoming a link of its own. Only the explicitly selected
+    fetch URL is left as raw clickable text through
+    ``_text(..., allow_autolinks=True)``; validated proof and profile links are
+    constructed separately.
     """
     escaped = _CELL_ESCAPES if in_table else _TEXT_ESCAPES
     value = _neutralize(value)
@@ -459,7 +461,7 @@ _MAX_EVIDENCE_STATUS_CACHE = 20_000
 
 
 def _evidence_link_status_cached(link: str) -> tuple[str, bool]:
-    """``_evidence_link_status`` with a bounded per-run memo."""
+    """Cache link status in the bounded report-render memo."""
     cached = _EVIDENCE_STATUS_CACHE.get(link)
     if cached is not None:
         return cached
@@ -514,8 +516,8 @@ def plural(count: int, singular: str, plural_form: str) -> str:
 def _count(value: int) -> str:
     """Render a count with thousands separators (``123456`` -> ``123,456``).
 
-    The Vorobey list is thousands of entries long, so an unseparated
-    "5798 entries" is needlessly hard to read and misread at a glance.
+    Separators make large values easier to scan and reduce the chance of
+    misreading a run of digits.
     """
     return f"{value:,}"
 
@@ -631,11 +633,10 @@ def render_removed_table(steamids: Sequence[str], limit: int = MAX_REMOVED_TABLE
     ``| SteamID | Profile Link | SteamHistory |``: the supplied ID (normally
     canonical ``[U:1:x]`` from the index), the Steam Community profile
     *permalink* and the SteamHistory URL, both built from SteamID64 rather than
-    a player-selected name. The default limit is 300
-    rows; callers may pass a smaller limit when shrinking the body, and an
-    overflow note counts
-    the rows omitted by that table cap. A final report-level cut is separate
-    and can omit later content, marked by a truncation note.
+    a player-selected name. The default row limit is 300. Callers may choose
+    a smaller limit while shrinking the report; the overflow note counts rows
+    omitted by the table cap. A separate report-level cut can omit later
+    content and adds a truncation note.
     """
     count = len(steamids)
     overflow = _overflow_note(count, limit, "SteamID", "SteamIDs")
@@ -669,10 +670,11 @@ def _with_removed_table(lines: list[str], steamids: Sequence[str], limit: int) -
 def render_closing(changes: Sequence[Change], database: str | None = None) -> str:
     """Summarize changed attributes, proof values removed from surviving entries, and deleted entries.
 
-    Clauses appear in that order, with SteamIDs sorted numerically. A surviving
-    ``cheater`` + ``racist`` entry may appear in both the attribute and proof
-    clauses because both can change during demotion. A non-empty ``database``
-    label prefixes the sentence once; without it, the clauses stand alone.
+    Clauses appear in that order, with SteamIDs sorted numerically. An entry
+    carrying both ``cheater`` and ``racist`` may survive demotion and appear in
+    both the attribute and proof clauses if the run removes both its tag and
+    some proof values. A non-empty ``database`` label prefixes the sentence
+    once; without it, the clauses stand alone.
     With no changes, it returns ``Nothing has changed.`` or the prefixed
     equivalent for a non-empty label.
     """
@@ -1053,11 +1055,10 @@ def _fit_body(text: str) -> str:
 def _prepare_changes(info: RunInfo) -> tuple[list[Change], list[Change]]:
     """Split the changes into promotions and demotions, in numeric SteamID order.
 
-    Numeric order means the same run always renders the same table, and the
-    reader can find an ID at a glance (changes arrive in database order).
-    The body may be rendered repeatedly with smaller row limits while it
-    shrinks to fit, so prepare the ordering once rather than sorting the same
-    changes on each pass.
+    Numeric order makes distinct IDs easy to scan; equal sort keys retain
+    their input order. The body may be rendered repeatedly with smaller row
+    limits while it shrinks to fit, so prepare the ordering once rather than
+    sorting the same changes on each pass.
     """
     return (
         sorted((change for change in info.changes if change.kind == "promote"), key=_change_sort_key),
