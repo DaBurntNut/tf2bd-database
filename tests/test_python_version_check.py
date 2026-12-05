@@ -582,7 +582,7 @@ class ComparisonTests(unittest.TestCase):
         independently verify the selected values. With eight tools plus the
         manifest, the nominal timeout/backoff budget is 14m24s if every 30-second
         attempt times out; urllib's timeout applies per blocking operation,
-        while the workflow's 20-minute timeout is the hard job cap.
+        while the workflow's 30-minute timeout is the hard job cap.
         """
         # Bound work and log output: at most eight tool pins are checked,
         # and at most 200 report-diff lines are printed.
