@@ -1071,10 +1071,12 @@ class ValidateTests(unittest.TestCase):
                 self.assertEqual(result.errors, ["'players' is not an array"])
 
     def test_a_malformed_attributes_value_is_one_error_not_a_cascade(self):
-        """A string is iterable and a list of characters "has duplicates".
+        """Report one clear error for malformed or empty attribute values.
 
-        Falling through the guard would report a second, nonsensical problem
-        for the same field, so pin the count -- one problem per field.
+        Strings are iterable, so without the list guard ``"cheater"`` would
+        be treated as seven attributes and falsely trigger a duplicate-
+        attribute error. Keep each bad value to one ``has no attributes``
+        diagnostic instead of cascading into follow-up checks.
         """
         for attributes in ("cheater", [], None, 7, {"cheater": True}):
             with self.subTest(attributes=attributes):

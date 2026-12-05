@@ -398,12 +398,12 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotIn("NESTED_ENCODED_PASSWORD", sources.redact_url(nested))
 
     def test_source_naming_a_url_is_redacted_as_one_url(self):
-        """A ``--source`` that *is* a URL must be redacted whole, then bounded.
+        """Standalone source URLs and prose containing URLs need different redaction paths.
 
-        The two paths are not interchangeable. Redacting a URL as if it were prose
-        leaves the surrounding text intact; redacting it whole drops userinfo. An
-        oversized URL must also still report that it was omitted *as a URL*, since
-        the operator is looking for a link, not a paragraph.
+        ``_redact_source`` sends HTTP(S) inputs to ``redact_url`` so userinfo
+        is stripped and overlong URLs receive a URL-specific omission marker.
+        Paths and messages use prose redaction, which preserves their
+        surrounding text while sanitizing embedded URLs.
         """
         self.assertEqual(sources._redact_source("/tmp/plain.json"), "/tmp/plain.json")
         self.assertEqual(
