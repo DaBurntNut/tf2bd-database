@@ -125,8 +125,12 @@ class HackerpoliceIndexTests(unittest.TestCase):
         self.assertEqual(index.skipped_examples, ("[U:1:-836357311]", "not a dict"))
 
     def test_a_value_that_is_not_plain_text_keeps_its_escaped_preview(self):
-        """A readable SteamID is shown as written; anything else is not text
-        a reader can search for, and the escaped form is the honest one."""
+        """Preserve readable previews while escaping controls and bounding long values.
+
+        The fixtures cover an integer, a string containing a bidi control, and
+        an overlong string. Keep the integer searchable, escape the control,
+        and shorten the long value.
+        """
         index = index_of(
             {"steamid": -5, "attributes": ["cheater"]},
             {"steamid": "[U:1:1]\u202e[U:1:2]", "attributes": ["cheater"]},
@@ -137,13 +141,13 @@ class HackerpoliceIndexTests(unittest.TestCase):
         self.assertLess(len(index.skipped_examples[2]), 200, "an over-long value is bounded")
 
     def test_the_examples_are_capped_but_the_count_is_not(self):
-        """A wholly broken file must not reprint itself into the report."""
+        """Limit skipped-row previews while retaining the exact skipped count."""
         index = index_of(*[hackerpolice_entry(f"bad{n}") for n in range(MAX_SKIPPED_EXAMPLES + 7)])
         self.assertEqual(index.skipped, MAX_SKIPPED_EXAMPLES + 7)
         self.assertEqual(len(index.skipped_examples), MAX_SKIPPED_EXAMPLES)
 
     def test_a_huge_unreadable_value_is_bounded_before_it_is_kept(self):
-        """The value is untrusted text that may be as long as the file allows."""
+        """Bound a preview of an untrusted value before storing it."""
         index = index_of(hackerpolice_entry("x" * 100_000))
         self.assertLess(len(index.skipped_examples[0]), 200)
 
@@ -479,13 +483,12 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("omitted", sources.redact_url(malformed_authority))
 
     def test_a_blank_in_userinfo_cannot_smuggle_a_password_past_the_prose_scan(self):
-        """A blank splits the token, so no single-URL pattern ever parses the authority.
+        """Detect split userinfo even when a blank breaks the URL token.
 
-        ``_SPLIT_USERINFO_IN_TEXT`` is the only scan that still sees the span, so it
-        must not insist on the two shapes a well-formed URL happens to have: the
-        ``//`` after the scheme, and a literal ``@``. Both were optional for an
-        attacker and mandatory for the pattern, and every case below rode through
-        into the pull request body and the console log.
+        The prose scan must handle HTTP(S) forms without ``//`` and userinfo
+        whose ``@`` is percent-encoded. Otherwise a blank can keep the
+        single-URL parser from recognizing the authority while leaving a
+        password in the text to redact.
         """
         secret = "BLANK_SPLIT_USERINFO_SECRET"
         hosts = (
@@ -508,11 +511,11 @@ class SourceFetchTests(unittest.TestCase):
                     self.assertNotEqual(shown, text)
 
     def test_prose_that_merely_looks_like_userinfo_is_left_readable(self):
-        """Dropping the ``//`` requirement must not swallow ordinary sentences.
+        """Leave prose addresses readable when they are not HTTP(S) URLs.
 
-        Only ``http``/``https`` may omit the slashes. A prose colon followed by an
-        address is far more common than a credential, and redacting it would hide
-        the diagnostic the reader came for.
+        HTTP(S) URLs can omit the slashes after the scheme, but ordinary prose
+        such as a colon followed by an address should not be mistaken for
+        credentials and redacted.
         """
         for text in (
             "note: jane doe@example.invalid",
@@ -1155,13 +1158,12 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertEqual("Proof: https://host.invalid/x", shown)
 
     def test_an_encoded_at_sign_is_stripped_wherever_it_decodes(self):
-        """The authority is rebuilt from the text after the LAST decoded ``@``.
+        """Rebuild the authority after the last decoded ``@``.
 
-        Three edges of that rule had no test. An ``@`` decoding to position
-        zero still delimits an (empty) userinfo; the host begins one character
-        past it, not at it; and a URL that already declares a username takes
-        the parsed-authority path even when the rest is percent-encoded. Each
-        case below fails if any of those three is altered.
+        Cover an encoded delimiter at the start of the authority, encoded
+        username/password characters before it, and a declared username with
+        an invalid port. In each case, redaction must preserve the host and
+        path without retaining credentials.
         """
         for url, expected in (
             # The decoded "@" lands at index 0 -- an empty userinfo still delimits.
@@ -1177,9 +1179,11 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertNotIn("SECRETPW", shown)
 
     def test_prose_exactly_at_the_inspection_limit_is_still_inspected(self):
-        """The limit is a maximum, not a threshold: text OF that length is
-        inspected, and only text past it is dropped unread. An off-by-one here
-        would throw away a redactable message that is exactly at the edge.
+        """Inspect text at the configured maximum; omit only longer text.
+
+        This checks one character below, exactly at, and one character beyond
+        the limit, including a credential that must be redacted whenever the
+        text is within the inspected range.
         """
         limit = sources._MAX_URL_PARSE_CHARS
         for length, inspected in ((limit - 1, True), (limit, True), (limit + 1, False)):
@@ -1194,10 +1198,10 @@ class SourceFetchTests(unittest.TestCase):
                     self.assertEqual(shown, "[text omitted: too long to inspect safely]")
 
     def test_one_bare_url_is_told_apart_from_prose_that_merely_has_punctuation(self):
-        """Prose is not parsed as a URL just because it contains a colon, and a
-        lone URL is not left unparsed just because it has no scheme. The HTML
-        reference case is the subtle one: ``a#b&#64;c`` is prose whose ``#``
-        introduces an entity, not a fragment.
+        """Classify a lone URL without mistaking punctuated prose for one.
+
+        Cover scheme-bearing URLs, bare URL-like values, ordinary colon text,
+        and a string in which an HTML character reference follows ``#``.
         """
         for text, expected in (
             ("http://x.test/a", True),

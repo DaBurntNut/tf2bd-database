@@ -1694,14 +1694,11 @@ class CliTests(TempDirTestCase):
         self.assertEqual(set(re.findall(r"\[U:1:\d+\]", closing)), really_changed)
 
     def test_an_entry_written_as_a_steamid64_is_still_matched(self):
-        """Someone pasting from a Steam profile writes 76561197960265828, not [U:1:100].
+        """Accept SteamID64 values in both string and JSON-integer forms.
 
-        Both name the same account and the schema allows either, so an
-        upstream list naming the short form has to reach this entry.
-        Matching on the text as written would miss it in silence: the person
-        stays suspicious run after run, no table says why, and nothing fails.
-        A bare number is checked beside the string because JSON allows both
-        and a pasted ID arrives unquoted as often as not.
+        Both values represent account ID 100 and normalize to the same
+        canonical SteamID. Matching the supplied text literally would miss
+        this local entry when the upstream list contains the short form.
         """
         for written in ("76561197960265828", 76561197960265828):
             with self.subTest(written=written):

@@ -304,9 +304,10 @@ Or without coverage, the suite alone:
 python3 -X warn_default_encoding -W error::EncodingWarning -m unittest discover -s tests
 ```
 
-The current workflow pin is CPython 3.14 with SSL support; the project minimum
-is Python 3.14. The `test_malformed_url_errors_do_not_echo_raw_credentials`
-test in `tests/test_sources.py` relies on urllib's HTTPS handler rejecting a
+The current workflow pin is CPython 3.14 with SSL support. The sync script
+requires Python 3.14 or newer. The
+`test_malformed_url_errors_do_not_echo_raw_credentials` test in
+`tests/test_sources.py` relies on urllib's HTTPS handler rejecting a
 newline in a URL before any network request. A Python build without SSL has no
 HTTPS handler and reports a generic network error instead, so this test fails
 without SSL; the same test is on the unmodified default branch. With SSL
@@ -316,9 +317,8 @@ and formatting use the pinned `ruff` in the `ci` group; the commands are
 
 The sync workflow currently pins Python 3.14 as `PYTHON_VERSION` for both the
 checks and sync jobs in `.github/workflows/sync-vorobey-hackerpolice.yml`. The
-project's declared minimum is Python 3.14; the scripts can also be run locally
-as shown above. Nothing here is published as a library; the file people
-download is `playerlist.garou3299.json`.
+sync script can also be run locally as shown above. Nothing here is published
+as a library; the file people download is `playerlist.garou3299.json`.
 
 The monthly upgrade check is automated: `.github/workflows/python-version-check.yml`
 reads the stable series available to the workflow's Python installer and checks

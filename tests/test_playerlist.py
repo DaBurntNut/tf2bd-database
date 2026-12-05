@@ -337,7 +337,7 @@ class SerializationTests(unittest.TestCase):
 
 
 class StrictJsonTests(unittest.TestCase):
-    """What the standard library accepts but standard JSON does not."""
+    """Test strict JSON parsing and numeric-safety limits."""
 
     def test_nan_and_infinity_are_refused(self):
         for body in ('{"t": NaN}', '{"t": Infinity}', '{"t": -Infinity}', '{"t": [1, NaN]}'):

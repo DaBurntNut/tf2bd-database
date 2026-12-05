@@ -236,20 +236,24 @@ class ReportTests(unittest.TestCase):
                 self.assertIn(link, cell)
                 self.assertNotIn("youtu.be", cell)
 
-    def test_ansi_escapes_cannot_repaint_the_job_log(self):
-        """The workflow `cat`s this report into the job log: ESC must not survive."""
+    def test_ansi_escapes_cannot_repaint_the_job_summary(self):
+        """A raw ESC byte must not reach the job summary or pull-request body.
+
+        The sync workflow appends this report to ``GITHUB_STEP_SUMMARY`` and
+        also uses it as a pull-request body. Neither destination should carry
+        a terminal escape sequence.
+        """
         change = Change("[U:1:100]", "\x1b[31mRED\x1b[0m", ("suspicious",), ("cheater",))
         report = render_report(self.info([change]))
         self.assertNotIn("\x1b", report)
         self.assertIn("RED", report)  # The name remains readable.
 
     def test_a_directory_name_cannot_forge_a_link_in_the_demotion_note(self):
-        """The demotion note embeds the snapshot PATH -- data, not code.
+        """Treat the snapshot path in the demotion note as untrusted data.
 
-        A directory called "a[x](https://evil.example)" used to render as a live,
-        clickable link inside the bot's own pull request: the escaping applied to
-        the tables never reached the header notes, which are built in another
-        module and carry a path.
+        A path containing ``a[x](https://evil.example)`` must not create a live
+        link in the pull request. Table escaping does not protect header notes,
+        which are built in another module and include the snapshot path.
         """
         note = "skipped - no snapshot at /tmp/a[x](https://evil.example)/s.json yet"
         report = render_report(self.info(demotion_note=note))
@@ -258,10 +262,10 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("[x](https://evil.example)", line)  # It must not become a link.
 
     def test_the_snapshot_note_keeps_its_own_markdown(self):
-        """Unlike the demotion note, this one is authored in code.
+        """Preserve Markdown formatting in application-authored snapshot notes.
 
-        It says "**not refreshed**" and names `--demote` in a code span; those
-        markers must render, so the note must NOT be escaped as data.
+        The note uses bold text and a code span for ``--demote``. These fixed
+        markers should render as formatting rather than being escaped as data.
         """
         note = "**not refreshed** - demotion is disabled (`--demote`) so removals stay candidates"
         report = render_report(self.info(snapshot_note=note))
@@ -613,15 +617,11 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("net +1 distinct SteamIDs", report)
 
     def test_every_count_in_the_header_agrees_with_its_own_noun(self):
-        """Randomized invariant testing found four counts bolted to a fixed noun.
+        """Check singular and plural nouns for row and SteamID counts.
 
-        Each one is a number the upstream file decides, so each one can be 1 on
-        a real day: a list that still holds a single row, a baseline captured
-        when it did, a list that collapsed to one usable SteamID, and a row
-        whose evidence overflowed by exactly one. All four published "1 ...s"
-        in the pull request body. They are checked together because they are
-        one defect in four places, and a test per site would have let the next
-        site be added without one.
+        The current list can contain one raw row, the baseline one entry, and
+        the usable-ID set one SteamID. Use singular nouns for those counts;
+        grouping the header cases here helps keep each count covered.
         """
         singular = render_report(
             self.info(
@@ -707,13 +707,12 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("@octocat", report)
 
     def test_a_name_cannot_reference_or_close_an_issue(self):
-        """A player picks their own name, and it reaches the bot's PR body.
+        """Prevent a player name from creating or closing an issue reference.
 
-        GitHub reads ``#12`` in a pull request body as a reference and posts a
-        backlink on that issue; ``Fixes #12`` is a closing keyword that shuts
-        the issue when the pull request merges. Either one lets a stranger
-        reach into this repository's issue tracker through the bot, so ``#``
-        becomes an entity: it renders as a plain ``#`` and matches no parser.
+        GitHub renders ``#12`` in a pull request body as an issue reference
+        and treats ``Fixes #12`` as a closing keyword when the pull request
+        merges. Because player names reach the report, encode ``#`` as an
+        entity so it displays literally without creating either reference.
         """
         for name in ("Fixes #1", "see #42", "# Fake heading"):
             with self.subTest(name=name):
@@ -834,11 +833,11 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("[auto] automatically marked", report)
 
     def test_line_terminators_cannot_split_a_table_row(self):
-        """U+2028/U+2029/U+0085 break lines in CSS and in str.splitlines().
+        """U+2028, U+2029, and U+0085 split lines in ``str.splitlines()``.
 
-        A player name is attacker-controlled, so one containing a line
-        terminator must not be able to end a table row early and start a new
-        one. Everything that ends a line is neutralized, not just \n and \r.
+        A player name is untrusted text and must not create a new table row.
+        The renderer neutralizes these separators along with ASCII line
+        controls such as ``\\n``, ``\\r``, vertical tab, and form feed.
         """
         name = "evil\u2028name\u2029other\x85nel\nlf\rcr\x0bvt\x0cff"
         change = Change("[U:1:1]", name, ("suspicious",), ("cheater",))
@@ -851,11 +850,11 @@ class ReportTests(unittest.TestCase):
         self.assertIn("evil name other nel lf cr vt ff", row)
 
     def test_a_backslash_cannot_neutralize_the_escape_that_follows_it(self):
-        """``_text`` must escape the backslash before anything else.
+        """Escape backslashes so they cannot suppress Markdown escapes.
 
-        "a\\`b" used to become "a\\\\`b": the doubled backslash is a literal
-        backslash, so the backtick after it opened a code span that ran on
-        into the next line of the report.
+        A backslash immediately before a backtick must not leave the backtick
+        active. If it does, the backtick can open a code span that continues
+        into the next report line.
         """
         report = render_report(self.info(source="https://host/a\\`b"))
         spans = _code_span_ranges(report)
@@ -877,12 +876,12 @@ class ReportTests(unittest.TestCase):
         self.assertIn("https://e/x%60y", report)
 
     def test_a_stray_backtick_cannot_swallow_the_rest_of_a_row(self):
-        """Outside a code span a backtick OPENS one.
+        """Escape a backtick in a player name so it cannot open a code span.
 
-        A player name such as "tick` here" left the report with an odd number
-        of backticks: the span opened inside the name cell ran on to the next
-        backtick, so the profile link stopped being a link and the rest of the
-        row was rendered as code.
+        A name such as ``tick` here`` must not leave an unmatched backtick in
+        the table cell. Otherwise a code span can continue into later cells,
+        preventing the profile link from rendering and formatting the rest of
+        the row as code.
         """
         change = Change("[U:1:1]", "tick` here", ("suspicious",), ("cheater",), ("proof`text",))
         report = render_report(self.info([change]))
@@ -1172,12 +1171,12 @@ class ReportTests(unittest.TestCase):
         self.assertIn("&lt;b&gt;this&lt;/b&gt;", report)  # Render it literally, not as HTML.
 
     def test_the_table_and_the_running_text_share_one_escape_policy(self):
-        """Two hand-maintained lists is how a hole gets missed.
+        """Use one escape map for table cells and running text.
 
-        The entity spelling of a character got past BOTH the table escaping and
-        the running-text escaping, because each was a separate list; the fix
-        needed two edits, and missing either would have left the hole open.
-        They are now derived from one map, and this pins that they stay so.
+        Separate hand-maintained maps can diverge, leaving one display context
+        vulnerable to an entity reference that the other context escapes.
+        Both policies are now derived from the same map; this test pins that
+        shared source of escaping rules.
         """
         for character, replacement in report_module._ESCAPES.items():
             with self.subTest(character=character):
@@ -1194,13 +1193,11 @@ class ReportTests(unittest.TestCase):
         self.assertNotEqual(report_module._cell("|"), report_module._text("|"))
 
     def test_a_name_cannot_render_emphasis_in_the_pull_request(self):
-        """The report is markdown that a human APPROVES.
+        """Escape player names so they cannot add emphasis to the report.
 
-        A player name is data from the database (and, upstream, from whoever
-        wrote it). Unescaped, "**Approved by admin**" rendered as bold text, and
-        "~~cheater~~ trusted" as struck-through text, inside the bot's own pull
-        request -- formatting the reviewer never asked for, in the one column a
-        reader takes at face value.
+        Player names are untrusted database data. Without Markdown escaping,
+        values such as ``**Approved by admin**`` or ``~~cheater~~ trusted``
+        could appear as bold or struck-through text in a pull request.
         """
         for name, marker in (
             ("**Approved by admin**", "\\*\\*Approved by admin\\*\\*"),
@@ -1214,22 +1211,18 @@ class ReportTests(unittest.TestCase):
                 self.assertEqual(report_module._cell("a_b_c"), "a\\_b\\_c")
 
     def test_a_name_cannot_smuggle_an_html_entity_past_the_guards(self):
-        """The entity SPELLING defeated every character-level defense.
+        """HTML character references can bypass checks if ampersands are unescaped.
 
-        ``&#x202E;`` is not a bidi character, so the bidi scrub let it through,
-        and the renderer turned it into U+202E -- a right-to-left override in
-        the review table. ``&#8203;`` did the same with a zero-width space, and
-        ``&#64;admin`` rendered ``@admin``: a mention ping from the bot's own
-        pull request, which the ``@`` -> ``&#64;`` escape exists to prevent.
+        ``&#x202E;`` is not a bidi control before rendering, but a Markdown
+        renderer resolves it to U+202E, a right-to-left override. Similarly,
+        ``&#8203;`` becomes a zero-width space, and ``&#64;admin`` becomes a
+        mention. The report must escape the reference introducer before these
+        references reach GitHub's renderer.
 
-        Assert on what a reader SEES -- the cell with entity references
-        resolved once, as a renderer resolves them -- not on the exact escape
-        spelling, which changes whenever a character joins ``_ESCAPES``.
-
-        Cover NAMED entities too, not just numeric ones. Escaping ``#`` already
-        defuses every ``&#...;`` spelling on its own, so numeric cases alone
-        stop proving that ``&`` is escaped -- and ``&lt;script&gt;`` needs no
-        ``#`` at all.
+        Assert on the rendered meaning by resolving references once, rather
+        than pinning the exact escaped spelling. Include named references as
+        well as numeric ones: escaping ``#`` can mask numeric references, but
+        does not protect a value such as ``&lt;script&gt;``.
         """
         for name in ("&#x202E;evil", "&#8203;hidden", "&#64;admin", "&lt;script&gt;", "&amp;"):
             with self.subTest(name=name):
@@ -1309,15 +1302,13 @@ class ReportTests(unittest.TestCase):
         self.assertIn("; nothing else is modified.", report)
         self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
 
-    def test_the_removed_proof_table_shrinks_with_every_other_table(self):
-        """Proof rows must give ground too, or they hold the body over budget.
+    def test_the_removed_proof_table_shrinks_with_the_change_tables(self):
+        """Reduce the proof-row limit with the change tables to protect the report tail.
 
-        The proof table used to keep its own fixed 100-row cap while the
-        change and removed tables shrank around it. A hundred rows of
-        escape-heavy proof text (every ``&`` costs five bytes once escaped)
-        then kept the body over the limit after the other tables had given up
-        everything they had, and the last-resort cut took the closing sentence
-        and the removed-SteamID table off the end with it.
+        At a fixed 100-row cap, escape-heavy proof values can keep the report
+        over budget after the other tables shrink, forcing a final cut that
+        removes the closing sentence and later sections. The proof-row limit
+        must decrease as the change-table limit decreases.
         """
         line = "&" * 300
         changes = [
@@ -1357,13 +1348,11 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(report.count("a short hand-written note"), MAX_REMOVED_PROOF_ROWS)
 
     def test_a_single_enormous_row_is_shortened_instead_of_truncated(self):
-        """An absurd URL is shortened, so the body never needs the last resort.
+        """Shorten a very long URL so one cell cannot force a body truncation.
 
-        This used to be the ONE unshortenable cell: a URL had to stay whole to
-        remain clickable, so the whole body was hard-truncated -- header, table
-        header and a truncation note, with the closing sentence and the removed
-        SteamIDs gone. A link that long is not usable anyway, so it is now
-        shown as shortened text and everything else survives.
+        An oversized URL is no longer clickable, so render a shortened preview
+        rather than letting one cell force the report-level cut to remove its
+        closing sentence and later tables.
         """
         change = Change("[U:1:1]", "x", ("suspicious",), ("cheater",), ("https://example.invalid/" + "y" * 70_000,))
         report = render_report(self.info([change], removed_upstream=("[U:1:2]",)))
@@ -1754,21 +1743,19 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
         change_rows = [line for line in report.splitlines() if line.startswith("| `[U:1:5")]
         removed_rows = [line for line in report.splitlines() if line.startswith("| `[U:1:7")]
         self.assertEqual(len(change_rows), MAX_CHANGE_TABLE_ROWS, "the change table must survive intact")
-        # The removed list gave ground, but is still worth reading.
+        # The removed-ID table was reduced but still contains reviewable entries.
         self.assertLess(len(removed_rows), MAX_REMOVED_TABLE_ROWS)
         self.assertGreaterEqual(len(removed_rows), 100)
         self.assertIn("more SteamIDs not shown here", report)
         self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
 
-    def test_the_shrink_ladder_never_makes_a_bigger_table_print_fewer_names(self):
-        """A rung the report can actually reach, for every table size on the way down.
+    def test_removed_table_shrink_rungs_avoid_coarse_gaps(self):
+        """Keep the removed-table row caps in small, descending steps.
 
-        The ladder is a descending list of row caps, so a coarse rung silently
-        punishes the larger table: with a 200 -> 100 jump, 200 removals beside a
-        full change table overflow at 200 rows and land on 100, while a 150-row
-        table renders first time. The bigger limit then prints FIFTY FEWER names
-        than the smaller one -- the opposite of what a limit means. Each rung
-        must therefore be reachable from the one above it.
+        With a coarse 200-to-100 step, 200 removals beside a full change table
+        could fall to a 100-row cap while a smaller, 150-row table fits on the
+        first render. The larger input would then display fewer IDs. Capping
+        each step at 50 rows avoids that large gap down to the floor.
         """
         removed_rungs = [removed for _, removed in report_module._SHRINK_STEPS]
         self.assertEqual(removed_rungs, sorted(removed_rungs, reverse=True), "rungs must descend")

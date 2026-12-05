@@ -1,11 +1,11 @@
-"""Vorobey hackerpolice list loading and indexing.
+"""Load, fetch, and index the Vorobey hackerpolice list.
 
-Downloads the cheater list from GitHub (with fallbacks), builds a SteamID
-index, and exposes it to the sync policy.
+The source loader accepts local files and HTTPS sources, with fallbacks, then
+builds a SteamID index for the sync policy.
 
-The fetch and snapshot paths retain the original **bytes**, so the snapshot
-can be an exact replica of the upstream file (including CRLF, escapes, and a
-BOM). Parsing decodes a separate UTF-8 view of those bytes; the parsed
+Source loading and snapshot handling retain the original **bytes**, so the
+snapshot can be an exact replica of the upstream file (including CRLF, escapes,
+and a BOM). Parsing decodes a separate UTF-8 view of those bytes; the parsed
 structure is never serialized back to create the snapshot.
 """
 

@@ -689,7 +689,7 @@ def _plan_demotion(
 
 
 def run(args: argparse.Namespace) -> int:
-    """Do the work; returns the process exit code."""
+    """Run the synchronization and return its process exit code."""
     database_path, snapshot_path = _guard_paths(args)
     _check_github_output()
     database, original = load_database(database_path)
