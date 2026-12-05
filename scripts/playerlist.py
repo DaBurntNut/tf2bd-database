@@ -247,11 +247,11 @@ def _is_secret_field_name(name: str) -> bool:
 
 
 def _names_a_secret_before(value: str, separator: int) -> bool:
-    """True when the field name ending at ``separator`` is a credential name.
+    """Return whether the field name ending at ``separator`` is a credential name.
 
-    Reads backward over any blanks, one optional quote, then the run of
-    characters a field name may use, so ``"api_key" : x`` is recognized as
-    readily as ``api_key=x``.
+    Reads backward over whitespace, an optional quote, and the recognized
+    ASCII field-name characters, so ``"api_key" : x`` is recognized as readily
+    as ``api_key=x``.
     """
     key_end = separator
     while key_end and value[key_end - 1].isspace():
@@ -366,17 +366,20 @@ def _redact_encoded_query_pairs(value: str) -> str:
 
 
 def _looks_like_credential(token: str, separator: str) -> bool:
-    """True when the word after ``Bearer``/``Basic`` is a token, not English.
+    """Return whether the word after ``Bearer`` or ``Basic`` resembles a credential.
 
     Both words are ordinary English (``Bearer of bad news``, ``Basic
     Instinct``), and this redactor runs over player names on their way into the
     published report, so redacting unconditionally would rename innocent
     players in the output. A credential is recognized by its shape instead:
 
-    - an explicit separator (``Bearer = ...``, ``Bearer: ...``) always wins,
-      because prose does not write one there;
-    - otherwise the token must contain a digit or credential punctuation, or
-      be a mixed-case token at least ``MIN_OPAQUE_CREDENTIAL_CHARS`` long.
+    - a nonblank explicit ``=`` or ``:`` separator forces redaction, even for
+      a word-shaped value; otherwise, the token must contain a digit or
+      credential punctuation, or be mixed-case and at least
+      ``MIN_OPAQUE_CREDENTIAL_CHARS`` characters long.
+
+    This is a shape-based display heuristic, not proof that a value is a
+    credential; explicit separators can also occur in ordinary text.
     """
     if separator.strip():
         return True
@@ -416,9 +419,10 @@ def redact_diagnostic_text(value: str) -> str:
     Handles authorization headers, bearer/basic credentials, sensitive
     key-value pairs, and URL userinfo. Field names are matched directly and
     after up to ``_MAX_DIAGNOSTIC_DECODE_DEPTH`` rounds of percent-decoding and
-    HTML entity decoding. A credential found in a decoded view returns in its
-    redacted decoded spelling. Otherwise, literal-level redactions preserve the
-    original encoding; unrecognized text is not rewritten.
+    HTML entity decoding. If a decoded view reveals a credential, this
+    function returns that view with the credential redacted. Otherwise,
+    literal-level redactions preserve the original encoding, and unrecognized
+    text is not rewritten.
 
     Decoding is limited to the configured number of layers. This pattern-based
     redactor does not identify arbitrary unlabelled secrets or values encoded
@@ -507,12 +511,13 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
 
 
 def _can_truncate_without_exposing_credentials(value: str, limit: int) -> bool:
-    """True when showing the first ``limit`` characters cannot split a recognized credential.
+    """Return whether the bounded preview passes the credential-redaction check.
 
-    Compare the redaction-aware preview with the original prefix. A mismatch
-    means a credential was redacted, an encoded value could not be inspected,
-    or the display boundary cut through a credential-bearing URL; callers
-    should omit the value rather than publish a partial secret.
+    The redaction-aware preview must match the original text through one
+    character past ``limit``. A mismatch means a credential was redacted, an
+    encoded value could not be inspected, or the display boundary cut through
+    a credential-bearing URL; callers should omit it rather than publish a
+    partial secret.
     """
     return _redact_diagnostic_preview(value, limit) == value[: limit + 1]
 
@@ -1063,9 +1068,9 @@ def _check_declared_schema(result: ValidationResult, shown: str, player: Player)
     """
     steamid = player.get("steamid")
     canonical = normalize_steamid(steamid)
-    # Only a *resolvable* id stored in the wrong spelling is worth saying. An
-    # unresolvable one already produced an error naming the same field, and one
-    # problem per field is the rule everywhere else in here.
+    # Only a *resolvable* id stored in the wrong spelling is worth reporting.
+    # An unusable id already produced an error in validate(); a second schema-
+    # spelling warning would repeat the finding for the same field.
     if canonical is not None and isinstance(steamid, str) and not SCHEMA_STEAMID.fullmatch(steamid):
         # Show the stored spelling rather than ``shown``, which is canonical.
         # Repeating the canonical ID would not tell the maintainer what to change.

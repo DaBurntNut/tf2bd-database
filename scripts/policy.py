@@ -177,7 +177,15 @@ class Change:
 
 
 def _evidence_links(entry: dict[str, Any]) -> tuple[tuple[str, ...], int]:
-    """Return bounded, de-duplicated proof display values and their omitted count."""
+    """Return bounded evidence values and count values omitted by the link cap.
+
+    Non-string and blank items are ignored. Other values are stripped and
+    deduplicated by their first ``_EVIDENCE_LINK_KEEP_CHARS`` characters while
+    display slots remain. Unsafe-to-truncate long values use a fixed marker.
+    After the cap, keys matching a selected display slot are skipped; every
+    other eligible item is counted, including repeats of omitted values, and
+    is not retained.
+    """
     proofs = entry.get("proof")
     if not isinstance(proofs, list):
         return (), 0

@@ -31,9 +31,9 @@ on the first run, all current usable IDs count as added. The
 ``| SteamID | Profile Link | SteamHistory |`` table lists up to 300 removed IDs,
 or fewer when the body budget requires; an overflow note counts rows omitted
 by the table cap. If the report still exceeds the byte budget, a final
-line-boundary cut can omit later content and add a truncation note. The upstream
-list stores no player names, so listed IDs have a Steam profile
-permalink and a SteamHistory page.
+line-boundary cut can omit later content and add a truncation note. The
+removed-ID table lists SteamIDs rather than player names; each row includes a
+Steam profile permalink and a SteamHistory page.
 
 Usage:
     python3 scripts/sync_vorobey_hackerpolice.py --dry-run
@@ -451,7 +451,7 @@ def _log_outcome(changes: list[Change], path: Path, *, modified: bool, dry_run: 
 
 
 def _same_file(first: Path, second: Path) -> bool:
-    """True if two paths name the same file (via symlink, hardlink, or ``..``)."""
+    """Return whether two paths resolve to the same location or existing file."""
     try:
         if first.resolve() == second.resolve():
             return True
@@ -487,7 +487,7 @@ def _reject_empty_paths(args: argparse.Namespace) -> None:
 
 
 def _reject_report_aliases(args: argparse.Namespace, database_path: Path, snapshot_path: Path) -> None:
-    """The report is written first, so an aliased report path would destroy its own input."""
+    """Reject a report path that aliases an input, because the report is written first."""
     if not args.report:
         return
     report_path = Path(args.report)

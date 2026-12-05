@@ -2256,12 +2256,11 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotEqual(sources._unusable_preview(one_longer), one_longer)
 
     def test_classifying_a_scheme_parses_up_to_the_limit_and_guesses_after_it(self):
-        """At the limit the value is parsed; past it only the prefix is read.
+        """Parse values up to the limit and use the prefix shortcut beyond it.
 
-        The prefix shortcut exists so an oversized, untrusted value is never
-        scanned, and it necessarily answers more loosely than a real parse: a
-        malformed URL is still "https" to it. The boundary is what keeps the
-        loose answer for the inputs it was meant for.
+        The shortcut avoids parsing oversized input, but can classify a
+        malformed URL as HTTP(S). This test pins that intentional difference
+        at the length boundary.
         """
         head = "https://["  # An unclosed IPv6 bracket: not a parsable URL.
         at_limit = head + "y" * (sources._MAX_URL_PARSE_CHARS - len(head))

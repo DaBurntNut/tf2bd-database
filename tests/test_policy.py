@@ -352,7 +352,7 @@ class PromoteTests(unittest.TestCase):
         self.assertEqual(changes[0].after, ("cheater",))
 
     def test_the_three_rules(self):
-        """The policy, exactly as specified:
+        """Map each promotable attribute combination to its expected tags.
 
         suspicious              -> cheater
         racist                  -> cheater + racist

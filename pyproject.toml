@@ -31,17 +31,16 @@ line-length = 120
 # using PEP 758's ``except A, B:`` syntax, which Python versions below 3.14
 # cannot parse. This syntax is intentional while the workflow targets Python
 # 3.14 or newer. The monthly check only proposes newer series and does not
-# change this setting. Lowering the runtime pin below 3.14 requires
-# parenthesizing each affected handler first. Search for ``except `` rather
-# than relying on a count; an earlier count became stale.
+# change this setting. Before lowering the runtime below 3.14, parenthesize
+# every bare comma-separated exception handler. Search the source for these
+# handlers instead of relying on a count, which can become outdated.
 target-version = "py314"
 
 [tool.ruff.lint]
 select = [
     "E", "F", "W", "I", "UP", "B", "C4", "SIM", "RET", "PIE", "RUF",
-    # These rules address recurring dead-code, unused-argument, performance,
-    # duplication, and import-placement findings from manual reviews. Each was
-    # clean when enabled and now helps prevent those findings from returning.
+    # Additional checks for commented-out code, unused arguments, performance,
+    # common idiom simplification, and imports inside functions.
     "ERA",     # commented-out code left behind
     "ARG",     # unused function and lambda arguments
     "PERF",    # performance-related patterns

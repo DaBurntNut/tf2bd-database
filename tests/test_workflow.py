@@ -1820,11 +1820,10 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertIsNotNone(snapshot)
         index = snapshot[0] if snapshot is not None else None
         self.assertGreater(len(index.by_steamid), 1000)  # type: ignore[union-attr]
-        # The snapshot is a byte-exact copy of the upstream file and may include
-        # malformed rows, such as a negative account ID. These rows are skipped
-        # and reported, but an isolated malformed row must not fail the build.
-        # Require skipped rows to remain below 1% of the total row count so a
-        # larger upstream format change is detected.
+        # The byte-exact snapshot can include malformed rows, such as negative
+        # account IDs. The index skips and reports them while retaining usable
+        # entries. Keep the skipped share below 1% as a coarse guard against
+        # broader upstream-format drift.
         self.assertLess(index.skipped * 100, index.total)  # type: ignore[union-attr]
 
 

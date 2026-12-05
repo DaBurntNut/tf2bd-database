@@ -202,10 +202,11 @@ class NormalizeSteamIdTests(unittest.TestCase):
         self.assertIsNone(steam_profile_url(None))
 
     def test_absurdly_long_steamid_is_refused_without_parsing_it(self):
-        """Thousands of digits would trip Python's int-parsing limit and crash.
+        """Reject enormous SteamID inputs without hitting Python's integer digit limit.
 
-        The ASCII + 10-digit guard rejects them before int() is ever called, so
-        a corrupted or hostile file cannot take the run down.
+        String spellings are checked for ASCII digits and length before
+        ``int()``; integer inputs are range-checked arithmetically without
+        formatting them. A corrupted or hostile file cannot take the run down.
         """
         self.assertIsNone(normalize_steamid("[U:1:" + "9" * 5_000 + "]"))
         self.assertIsNone(normalize_steamid("9" * 5_000))
@@ -229,11 +230,12 @@ class AttributeTests(unittest.TestCase):
         self.assertEqual(order_attributes(["zeta", "racist", "cheater"]), ["cheater", "racist", "zeta"])
 
     def test_the_canonical_attribute_order_is_pinned(self):
-        """Pin the attribute order used when serializing the playerlist.
+        """Pin the canonical order used when the policy normalizes attributes.
 
         The assertions cover the complete declared order, the order of
         recognized attributes, and alphabetical placement of unknown tags.
-        This order affects the serialized output even when the data is equal.
+        This order affects the serialized array even when the tags are equal
+        as a set.
         """
         self.assertEqual(ATTRIBUTE_ORDER, ("cheater", "suspicious", "exploiter", "racist"))
         self.assertEqual(order_attributes(list(reversed(ATTRIBUTE_ORDER))), list(ATTRIBUTE_ORDER))
@@ -914,11 +916,8 @@ class DisplayPathTests(unittest.TestCase):
             ("Basic dXNlcjpwYXNz", "dXNlcjpwYXNz"),
             ("Bearer eyJhbGciOi.eyJzdWIi.SflK", "eyJhbGciOi"),
             ("Bearer HUNTER2", "HUNTER2"),
-            # Word-shaped secrets: no digit, no punctuation, one case, short.
-            # An explicit separator is what redacts these -- prose never writes
-            # "Basic:" before a word -- and every case above carries a digit,
-            # so the shape rule redacts them whether the separator counts or
-            # not. Without one of these, dropping the separator rule leaks.
+            # These short, single-case words do not meet the token-shape
+            # heuristic, so the explicit separator is their only signal.
             ("Basic: letmein", "letmein"),
             ("Bearer: password", "password"),
             ("Bearer = hunter", "hunter"),
@@ -1346,10 +1345,10 @@ class ContradictoryAttributeTests(unittest.TestCase):
 class DeclaredSchemaTests(unittest.TestCase):
     """Warn about schema-shape mismatches that the sync can still handle.
 
-    ``normalize_steamid`` reads legacy and SteamID64 spellings on purpose, so
-    an upstream list in any format can be matched. A database that *stores*
-    one of those spellings still loads here but fails validation in an editor
-    pointed at the schema the file itself declares. Those compatibility
+    ``normalize_steamid`` accepts supported legacy and SteamID64 string forms,
+    so upstream entries using those spellings can be matched. A database that
+    *stores* one of those strings still loads here but fails validation in an
+    editor pointed at the schema the file itself declares. Those compatibility
     warnings do not stop a sync; unusable SteamIDs and core structural
     invariants remain hard errors, as some tests below pin explicitly.
     """
@@ -1409,10 +1408,7 @@ class DeclaredSchemaTests(unittest.TestCase):
                 self.assertIn("unusable steamid", result.errors[0])
 
     def test_an_unusable_steamid_is_one_complaint_not_two(self):
-        """The error already names the field; a spelling warning adds nothing.
-
-        One problem per field is the rule the rest of the validator follows.
-        """
+        """An unusable SteamID error makes a schema-spelling warning redundant."""
         for spelling in ("not-a-steamid", "", "-5", "[G:1:123]", 0, {"a": 1}, []):
             with self.subTest(steamid=spelling):
                 result = validate({"players": [{"steamid": spelling, "attributes": ["cheater"]}]})

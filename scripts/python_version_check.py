@@ -128,7 +128,7 @@ class Decision:
 
     @property
     def upgrade(self) -> bool:
-        """True when a newer series is available and every tool backs it."""
+        """Return whether the check selected a target Python series."""
         return self.target is not None
 
 

@@ -157,7 +157,10 @@ _CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie
 
 
 def _same_host(first: str, second: str) -> bool:
-    """Whether two URLs address the same host and port (both HTTPS at the call site)."""
+    """Return whether two URLs have the same hostname and effective port.
+
+    The redirect handler calls this only after restricting both URLs to HTTPS.
+    """
     one, two = urllib.parse.urlparse(first), urllib.parse.urlparse(second)
     try:
         # A malformed port raises rather than comparing unequal.
@@ -579,7 +582,7 @@ def _sanitized_pairs(items: list[tuple[str, str]], depth: int) -> tuple[list[tup
 
 
 def _path_hides_userinfo(parts: urllib.parse.SplitResult) -> bool:
-    """True when a malformed HTTP URL left credentials in its path.
+    """Return whether a malformed HTTP URL may conceal userinfo in its path.
 
     ``urlsplit`` only fills ``netloc`` when the URL has a ``//``, so
     ``https:user@host`` parses with an empty authority and the userinfo sits
@@ -686,9 +689,9 @@ def _redact_url(url: str, depth: int) -> str:
     no sanitization and fit the display bound keep their original spelling.
     Otherwise, parsed components may be rebuilt, and unaffected casing,
     escaping or parameter formatting can be normalized. Oversized URLs are
-    omitted before parsing: even a giant path need not be scanned to display a
-    truncated link, and a giant query could
-    make ``parse_qsl`` allocate millions of pairs.
+    replaced by a fixed omission marker before parsing, so even a giant path
+    need not be scanned and a giant query cannot make ``parse_qsl`` allocate
+    millions of pairs.
 
     URL forms the parser cannot safely inspect, or values beyond the inspection
     bounds, fail closed rather than being guessed at. This is pattern-based
@@ -905,7 +908,7 @@ def _redact_source(value: str) -> str:
 
 
 def _too_large(source: str) -> SyncError:
-    """The one error used wherever a source exceeds the download budget."""
+    """Return the standard error for a source that exceeds the download limit."""
     return SyncError(size_limit_message(_redact_source(source), MAX_SOURCE_BYTES))
 
 
@@ -939,7 +942,7 @@ SERVER_ERRORS = range(500, 600)
 
 
 def _is_retryable_status(code: int) -> bool:
-    """True when another attempt at the same URL could plausibly succeed."""
+    """Return whether ``code`` is 429 or in the 5xx range."""
     return code == TOO_MANY_REQUESTS or code in SERVER_ERRORS
 
 
@@ -1035,7 +1038,7 @@ _RESERVED_URL_SCHEMES = frozenset(
 
 
 def _looks_like_url(value: str) -> bool:
-    """True for a recognized non-HTTP(S) URL scheme, not a local path.
+    """Return whether ``value`` uses a recognized non-HTTP(S) URI scheme.
 
     Only HTTPS is fetched. Plain HTTP is rejected by ``_fetch_bytes``; the
     recognized non-HTTP(S) schemes such as ``ftp://`` are refused here instead
@@ -1218,7 +1221,7 @@ def _resolve_indirect_document(document: dict[str, Any], source: str) -> tuple[d
 
 
 def _has_usable_steamids(document: dict[str, Any]) -> bool:
-    """True when at least one entry carries a SteamID this tool can normalize."""
+    """Return whether at least one entry has a normalizable SteamID."""
     players = document.get("players")
     if not isinstance(players, list):
         return False
@@ -1264,12 +1267,9 @@ def load_first_available_raw(sources: Iterable[str]) -> tuple[dict[str, Any], st
             LOGGER.warning("Fell back to source %s.", _redact_source(source))
         return document, source, raw
 
-    # One line per source tried, carried as details rather than newlines inside
-    # the message. The summary page flattens a message to a single line on
-    # purpose -- a raw newline there could start a line outside the callout --
-    # so embedding them left a literal "\n" mid-sentence on the one page a
-    # maintainer reads after a failed run. Details are already rendered as a
-    # list, which is what these are.
+    # Keep one failed-source message per detail instead of joining them into
+    # the primary error. The failure-summary writer flattens that error to one
+    # line and renders details as separate bullets.
     for failure in failures:
         LOGGER.error("  %s", failure)
     raise SyncError("cannot load the Vorobey hackerpolice list", details=failures)

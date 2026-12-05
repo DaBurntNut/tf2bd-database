@@ -110,7 +110,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
     def assertShrankWithoutLosingItsTail(self, report):
         """Assert that pathological reports fit without the final truncation cut.
 
-        The five callers cover large name lists, long evidence links, oversized
+        The callers cover large name lists, long evidence links, oversized
         paths and names, and many links in one row. This helper checks the byte
         budget, absence of the production truncation note, and presence of the
         closing sentence's final clause, ``; nothing else is modified.``
@@ -1565,11 +1565,11 @@ class RemovedFromVorobeyTableTests(_ReportInfoMixin, unittest.TestCase):
     """A capped report table makes removed IDs reviewable without bloating the PR.
 
     The table starts at 300 rows and may be reduced to fit the body budget.
-    The Vorobey list stores no player names, so each row is
-    ``| SteamID | Profile Link | SteamHistory |`` and displayed links are
-    SteamID64 permalinks, never vanity URLs or last-seen names. An overflow
-    note counts rows omitted by the cap; a final report-level cut can omit
-    later content and is marked separately.
+    The table receives removed IDs rather than source entries, so it has no
+    player-name column: each row is ``| SteamID | Profile Link | SteamHistory |``.
+    Both links derive from SteamID64 rather than a vanity URL or stored name.
+    An overflow note counts rows omitted by the cap; a final report-level cut
+    can omit later content and is marked separately.
     """
 
     def test_table_lists_the_steamid_and_its_permalink(self):
@@ -1605,12 +1605,10 @@ class RemovedFromVorobeyTableTests(_ReportInfoMixin, unittest.TestCase):
             with self.subTest(steamids=steamids), self.assertRaisesRegex(ValueError, "row limit must be nonnegative"):
                 report_module.render_removed_table(steamids, limit=-1)
 
-    def test_no_names_are_used_because_vorobey_stores_none(self):
+    def test_removed_id_rows_do_not_render_player_names(self):
         report = render_report(self.info(removed_upstream=("[U:1:2]",)))
         self.assertNotIn("Last known name", report)
         self.assertNotIn("UNKNOWN", report)
-        # No filler appears between the heading and table.
-        self.assertNotIn("stores no player names", report)
         self.assertLess(
             report.index("removed from the Vorobey hackerpolice list"),
             report.index("| SteamID | Profile Link | SteamHistory |"),
@@ -2538,7 +2536,7 @@ class CapBoundaryTests(unittest.TestCase):
                 self.assertEqual(report_module._youtube_short_url(link), expected)
 
     def test_no_timestamp_is_ever_invented(self):
-        # The rule is "carry it only if the long form had one".
+        # Carry a timestamp only when the input URL supplies a valid one.
         for link in (
             "https://www.youtube.com/watch?v=DXQ5gEDIhzE",
             "https://www.youtube.com/watch?v=DXQ5gEDIhzE&si=share-tag",

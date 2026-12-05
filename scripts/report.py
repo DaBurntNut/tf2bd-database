@@ -318,7 +318,7 @@ def _data_text(value: str, *, in_table: bool) -> str:
 
 
 def _is_url(text: str) -> bool:
-    """True only for an unambiguous absolute HTTP(S) URL.
+    """Return whether ``text`` is an unambiguous absolute HTTP(S) URL.
 
     ``urlsplit`` is intentionally permissive: it accepts ``https:relative``,
     empty authorities and invalid ports. Markdown/browser URL parsers also
@@ -522,7 +522,7 @@ def _count(value: int) -> str:
 
 
 def _overflow_note(total: int, limit: int, singular: str, plural_form: str) -> str | None:
-    """The "and N more" note for a table whose body was cut to ``limit`` rows.
+    """Return an omission note when a table exceeds ``limit`` rows.
 
     Table builders render only the requested prefix, then use this helper to
     describe omitted rows. Hidden rows therefore do not need report-row text;
@@ -540,12 +540,12 @@ def _overflow_note(total: int, limit: int, singular: str, plural_form: str) -> s
 
 
 def _row(cells: Sequence[str]) -> str:
-    """Render one table row from already-escaped cells (one string per column)."""
+    """Render one table row from pre-escaped cells, one per column."""
     return "| " + " | ".join(cells) + " |"
 
 
 def _table(header: Sequence[str], rows: Sequence[str], overflow_note: str | None) -> list[str]:
-    """Render a Markdown table and, when provided, its overflow note.
+    """Render a Markdown table and an optional overflow note.
 
     Callers pass ``None`` when no rows were omitted, so table completeness is
     decided alongside the row limit rather than inferred here.
@@ -598,7 +598,7 @@ def _safe_steamid(steamid: str) -> str:
 
 
 def _steamid_list(steamids: Sequence[str], total: int) -> str:
-    """Comma-separated sorted examples, with a count of IDs not retained."""
+    """Render the supplied SteamID prefix, adding an omitted-ID count when needed."""
     shown = ", ".join(_safe_steamid(steamid) for steamid in steamids[:MAX_CLOSING_STEAMIDS])
     if total <= MAX_CLOSING_STEAMIDS:
         return shown
@@ -606,17 +606,17 @@ def _steamid_list(steamids: Sequence[str], total: int) -> str:
 
 
 def _change_sort_key(change: Change) -> tuple[bool, int]:
-    """Order report rows by numeric SteamID."""
+    """Return the key used to order report rows by numeric SteamID."""
     return steamid_sort_key(change.steamid)
 
 
 def _permalink_cell(url: str | None, label: str) -> str:
-    """A Markdown link to ``url``, or ``-`` when it cannot be built."""
+    """Render a Markdown link to ``url``, or ``-`` when ``url`` is ``None``."""
     return "-" if url is None else _markdown_link(url, label)
 
 
 def _profile_cell(steamid: str) -> str:
-    """Steam profile permalink for one SteamID, or ``-`` if it cannot be built."""
+    """Render a Steam profile link for ``steamid``, or ``-`` if unusable."""
     return _permalink_cell(steam_profile_url(steamid), "Profile")
 
 
@@ -632,14 +632,14 @@ def _steam_history_cell(steamid: str) -> str:
 def render_removed_table(steamids: Sequence[str], limit: int = MAX_REMOVED_TABLE_ROWS) -> list[str]:
     """Render the capped "removed from the Vorobey list" table as Markdown.
 
-    Vorobey's list records no player names, so the table is
-    ``| SteamID | Profile Link | SteamHistory |``: the supplied ID (normally
-    canonical ``[U:1:x]`` from the index), the Steam Community profile
-    *permalink* and the SteamHistory URL, both built from SteamID64 rather than
-    a player-selected name. The default row limit is 300. Callers may choose
-    a smaller limit while shrinking the report; the overflow note counts rows
-    omitted by the table cap. A separate report-level cut can omit later
-    content and adds a truncation note.
+    The table receives removed IDs rather than source entries, so it has no
+    player-name column: ``| SteamID | Profile Link | SteamHistory |``. Each row
+    contains the supplied ID (normally canonical ``[U:1:x]`` from the index),
+    plus a Steam Community *permalink* and a SteamHistory URL, both built from
+    SteamID64 rather than a player-selected name. The default row limit is 300.
+    Callers may choose a smaller limit while shrinking the report; the overflow
+    note counts rows omitted by the table cap. A separate report-level cut can
+    omit later content and adds a truncation note.
     """
     return _render_removed_table(steamids, limit, sorted_prefix=None)
 
@@ -826,7 +826,7 @@ def _net_change_text(added: int, removed: int) -> str:
 
 
 def _header_lines(info: RunInfo) -> list[str]:
-    """The ``- Key: value`` bullet block at the top of the report."""
+    """Render the report header as ``- Key: value`` bullets."""
     source_note = f"{_count(info.source_total)} {plural(info.source_total, 'entry', 'entries')}"
     if info.source_skipped:
         source_note += f", {_count(info.source_skipped)} unusable"
