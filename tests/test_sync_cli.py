@@ -781,18 +781,17 @@ class UnusableStdoutTests(TempDirTestCase):
         (self.root / "db.json").write_text(dumps({"players": [player("[U:1:1]", ["suspicious"])]}), encoding="utf-8")
 
     def test_the_parser_is_built_without_consulting_stdout(self):
-        """Python 3.14 reads stdout inside ArgumentParser.__init__.
+        """Set argparse's color policy before parser construction.
 
-        It colorizes help and error text, and decides whether to by calling
-        ``os.isatty(sys.stdout.fileno())``. A stdout that cannot answer raises
-        there -- in ``build_parser()``, upstream of the suppressed ``print``
-        that is supposed to make a dead stdout survivable, and upstream of
-        every write. The guard sets PYTHON_COLORS, which is checked before the
-        stream is, so the question is never asked.
+        Python 3.14 may inspect ``sys.stdout.fileno()`` while deciding whether
+        to colorize help and error text. A redirected stream without a usable
+        file descriptor can fail during ``ArgumentParser`` construction,
+        before the CLI's output handling or file writes. The guard sets the
+        default ``PYTHON_COLORS=0`` before ``build_parser()``, preventing that
+        terminal check when no caller override is present.
 
-        Pinned as an ordering test because that is the part a refactor breaks:
-        moving the guard below ``build_parser()`` restores the crash on 3.14
-        and changes nothing anywhere else.
+        This test pins the ordering: moving the guard below parser construction
+        restores the failure.
         """
         source = Path(sync_module.__file__).read_text(encoding="utf-8")
         body = source[source.index("\ndef main(") :]
