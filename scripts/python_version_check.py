@@ -39,6 +39,7 @@ import sources
 import sync_vorobey_hackerpolice as sync
 from playerlist import (
     display_path,
+    display_raw,
     error_reason,
     no_surrogates,
     read_error_message,
@@ -60,13 +61,25 @@ DEFAULT_PYPROJECT = Path("pyproject.toml")
 # A classifier names the series a release claims to run on.
 _CLASSIFIER_PREFIX = "Programming Language :: Python :: "
 
-_SERIES = re.compile(r"\d+\.\d+")
-_RELEASE = re.compile(r"\d+\.\d+\.\d+")
+# Version components come from remote manifests/classifiers. Keep them short,
+# ASCII-only, and canonical before converting them to integers for sorting.
+MAX_VERSION_COMPONENT_DIGITS = 9
+_VERSION_COMPONENT = re.compile(rf"(?:0|[1-9][0-9]{{0,{MAX_VERSION_COMPONENT_DIGITS - 1}}})", re.ASCII)
+_VERSION_COMPONENT_PATTERN = _VERSION_COMPONENT.pattern
+_VERSION_SERIES_PATTERN = rf"{_VERSION_COMPONENT_PATTERN}\.{_VERSION_COMPONENT_PATTERN}"
+_SERIES = re.compile(_VERSION_SERIES_PATTERN, re.ASCII)
+_RELEASE = re.compile(
+    rf"{_VERSION_COMPONENT_PATTERN}\.{_VERSION_COMPONENT_PATTERN}\.{_VERSION_COMPONENT_PATTERN}", re.ASCII
+)
 # The pinned version lives in exactly one line of the workflow; capture its
 # halves so a rewrite cannot disturb the quoting or indentation around it.
-_PINNED_VERSION = re.compile(r'^(?P<head>  PYTHON_VERSION: ")(?P<series>\d+\.\d+)(?P<tail>")$', re.MULTILINE)
+_PINNED_VERSION = re.compile(
+    rf'^(?P<head>  PYTHON_VERSION: ")(?P<series>{_VERSION_SERIES_PATTERN})(?P<tail>")$',
+    re.MULTILINE,
+)
 # Anchored with fullmatch, so anything it cannot read is reported, not skipped.
 _TOOL_PIN = re.compile(r"(?P<name>[A-Za-z][\w.-]*)==(?P<version>[\w.]+)")
+_PACKAGE_NAME_SEPARATORS = re.compile(r"[-_.]+")
 
 # Reject an unexpectedly large tool group before making one metadata request per tool.
 MAX_TOOLS = 50
@@ -107,8 +120,11 @@ class Decision:
 
 
 def _series_key(series: str) -> tuple[int, ...]:
-    """Return a numeric sort key that orders series such as ``3.9`` and ``3.10`` correctly."""
-    return tuple(int(part) for part in series.split("."))
+    """Return a bounded numeric key for a Python series or release version."""
+    parts = series.split(".")
+    if len(parts) not in {2, 3} or any(_VERSION_COMPONENT.fullmatch(part) is None for part in parts):
+        raise SyncError("cannot compare a malformed or oversized Python version")
+    return tuple(int(part) for part in parts)
 
 
 def newest_releases(manifest: object) -> dict[str, str]:
@@ -165,8 +181,8 @@ def pinned_tools(config_text: str) -> dict[str, str]:
     """Return exact ``name==version`` pins from ``dependency-groups.ci``.
 
     TOML parsing handles quoted strings and comments. The checker rejects
-    non-string entries, repeated names as written, and entries that are not
-    simple exact pins rather than silently omitting them from the verdict.
+    non-string entries, names that canonicalize to the same PyPI project, and
+    entries that are not simple exact pins rather than silently omitting them.
     """
     try:
         config = tomllib.loads(config_text)
@@ -185,6 +201,7 @@ def pinned_tools(config_text: str) -> dict[str, str]:
         raise SyncError(f"the ci dependency group pins more than {MAX_TOOLS} tools")
 
     tools: dict[str, str] = {}
+    canonical_names: set[str] = set()
     for entry in entries:
         if not isinstance(entry, str):
             raise SyncError(f"the ci dependency group contains a non-string entry: {entry!r}")
@@ -192,8 +209,10 @@ def pinned_tools(config_text: str) -> dict[str, str]:
         if pin is None:
             raise SyncError(f"cannot read {entry!r} as an exact name==version pin; the support check needs one")
         name, version = pin["name"], pin["version"]
-        if name in tools:
-            raise SyncError(f"{name} is pinned twice in the ci dependency group")
+        canonical_name = _PACKAGE_NAME_SEPARATORS.sub("-", name).lower()
+        if canonical_name in canonical_names:
+            raise SyncError(f"{name} duplicates a package name in the ci dependency group")
+        canonical_names.add(canonical_name)
         tools[name] = version
     return tools
 
@@ -250,11 +269,14 @@ def fetch_manifest(fetch: Fetch) -> object:
         unwrapped = sources._unwrap_github_contents_envelope(document)
         if unwrapped is None:
             detail = document.get("message") if isinstance(document.get("message"), str) else None
-            raise SyncError(
-                f"the Python version manifest endpoint returned an object, not the manifest: {detail}"
-                if detail
-                else "the Python version manifest endpoint returned an object this check cannot read"
-            )
+            if detail:
+                # The API message is remote input: redact credentials and bound
+                # it to one printable line before including it in the workflow log.
+                detail = display_raw(sources.redact_urls_in_text(detail))
+                reason = f"the Python version manifest endpoint returned an object, not the manifest: {detail}"
+            else:
+                reason = "the Python version manifest endpoint returned an object this check cannot read"
+            raise SyncError(reason)
         document = _decode_json(unwrapped, MANIFEST_URL)
     return document
 

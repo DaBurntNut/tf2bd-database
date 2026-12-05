@@ -209,6 +209,34 @@ class BadInputTests(unittest.TestCase):
             {"3.14": "3.14.2"},
         )
 
+    def test_malformed_remote_version_components_are_ignored_safely(self):
+        """Untrusted version strings must not reach int() with arbitrary digit counts."""
+        oversized = "9" * 5_000
+        manifest = [
+            {"version": "3.14.10", "stable": True},
+            {"version": f"3.{oversized}.0", "stable": True},
+            {"version": "03.14.1", "stable": True},
+            {"version": "٣.14.1", "stable": True},
+        ]
+        self.assertEqual(checker.newest_releases(manifest), {"3.14": "3.14.10"})
+        with self.assertRaises(SyncError):
+            checker._series_key(f"3.{oversized}")
+        self.assertEqual(
+            checker.supported_series(
+                {
+                    "info": {
+                        "classifiers": [
+                            "Programming Language :: Python :: 3.14",
+                            f"Programming Language :: Python :: 3.{oversized}",
+                            "Programming Language :: Python :: ٣.14",
+                        ]
+                    }
+                },
+                "example",
+            ),
+            frozenset({"3.14"}),
+        )
+
     def test_unreadable_json_names_the_source(self):
         with self.assertRaises(SyncError) as caught:
             checker.gather(WORKFLOW, PINS, lambda _url: b"<html>not json</html>")
@@ -361,6 +389,11 @@ class BadInputTests(unittest.TestCase):
         with self.assertRaises(SyncError):
             checker.pinned_tools('[dependency-groups]\nci = [\n    "ruff==0.17.6",\n    "ruff==0.18.0",\n]\n')
 
+    def test_equivalent_package_name_spellings_cannot_bypass_duplicate_check(self):
+        pins = '[dependency-groups]\nci = [\n    "tool_name==1.0",\n    "Tool-Name==2.0",\n]\n'
+        with self.assertRaisesRegex(SyncError, "duplicates a package name"):
+            checker.pinned_tools(pins)
+
     def test_a_comment_is_not_mistaken_for_a_requirement(self):
         pins = '[dependency-groups]\nci = [\n    "ruff==0.17.6",  # the "fast" one\n    "mypy==2.4.1",\n]\n'
         self.assertEqual(checker.pinned_tools(pins), {"ruff": "0.17.6", "mypy": "2.4.1"})
@@ -392,6 +425,24 @@ class BadInputTests(unittest.TestCase):
         with self.assertRaises(SyncError) as caught:
             checker.fetch_manifest(lambda _url: b'{"message": "Not Found"}')
         self.assertIn("Not Found", str(caught.exception))
+
+    def test_a_remote_error_message_is_redacted_bounded_and_single_line(self):
+        message = (
+            "Not Found" + chr(10) + "::warning:: https://example.invalid/?access_token=manifest-secret " + "x" * 500
+        )
+        body = json.dumps({"message": message}).encode("utf-8")
+
+        with self.assertRaises(SyncError) as caught:
+            checker.fetch_manifest(lambda _url: body)
+
+        detail = str(caught.exception)
+        self.assertIn("Not Found", detail)
+        self.assertIn("REDACTED", detail)
+        self.assertNotIn("manifest-secret", detail)
+        self.assertNotIn(chr(10), detail)
+        self.assertLessEqual(
+            len(detail), len("the Python version manifest endpoint returned an object, not the manifest: ") + 200
+        )
 
     def test_a_base64_envelope_is_unwrapped(self):
         payload = base64.b64encode(manifest("3.14.10")).decode()
