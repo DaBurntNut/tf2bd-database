@@ -1374,6 +1374,7 @@ class SourceFetchTests(unittest.TestCase):
         values = (
             ("HTTPS://" + "x" * 5_000, "https"),
             ("HTTP://" + "x" * 5_000, "http"),
+            ("http\u017f://" + "x" * 5_000, ""),  # Unicode long s is not an ASCII URL-scheme letter.
             ("x" * 5_000, ""),
         )
         with mock.patch("sources.urllib.parse.urlsplit", side_effect=AssertionError("must use the prefix")):
@@ -1501,9 +1502,31 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(sources.http_scheme("playerlist.garou3299.json"), "")
         self.assertEqual(sources.http_scheme("https://[::1/x"), "")  # Malformed IPv6 returns an empty scheme.
 
+    def test_http_scheme_rejects_non_ascii_schemes_even_if_the_parser_accepts_them(self):
+        """Keep the URI grammar ASCII if a future parser becomes more permissive."""
+        parsed = urllib.parse.SplitResult("http\u017f", "", "", "", "")
+        with mock.patch("sources.urllib.parse.urlsplit", return_value=parsed):
+            self.assertEqual(sources.http_scheme("http\u017f://example.invalid/x"), "")
+
     def test_an_uppercase_https_source_is_fetched_instead_of_treated_as_a_path(self):
         with mock.patch("sources._OPENER.open", return_value=_FakeResponse(b'{"players": []}')):
             self.assertEqual(sources._read_bytes("HTTPS://example.invalid/list.json"), b'{"players": []}')
+
+    def test_a_unicode_scheme_lookalike_is_not_misclassified_as_https(self):
+        """Only ASCII URI schemes may select the HTTPS fetch or redaction path."""
+        head = "http\u017f://example.invalid/"
+        sources_to_check = (
+            head + "list.json",
+            head + "x" * (sources._MAX_URL_PARSE_CHARS + 1),
+        )
+        for source in sources_to_check:
+            with self.subTest(length=len(source)):
+                self.assertEqual(sources.http_scheme(source), "")
+                self.assertFalse(sources._looks_like_url(source))
+                self.assertFalse(sources._is_one_bare_url(source))
+                with mock.patch("sources.read_bounded_regular_file", return_value=b"local bytes") as reader:
+                    self.assertEqual(sources._read_bytes(source), b"local bytes")
+                reader.assert_called_once_with(Path(source), sources.MAX_SOURCE_BYTES)
 
     def test_parse_errors_redact_credentials(self):
         """A --source may carry a token; a bad document must not print it."""
@@ -2250,6 +2273,12 @@ class SourceFetchTests(unittest.TestCase):
         good = good_head + "y" * (sources._MAX_URL_PARSE_CHARS - len(good_head))
         self.assertEqual(sources.http_scheme(good), "https")
         self.assertEqual(sources.http_scheme(good + "y"), "https")
+
+        # A non-ASCII scheme lookalike stays invalid both before and after the shortcut.
+        unicode_head = "http\u017f://ok.invalid/"
+        unicode_at_limit = unicode_head + "y" * (sources._MAX_URL_PARSE_CHARS - len(unicode_head))
+        self.assertEqual(sources.http_scheme(unicode_at_limit), "")
+        self.assertEqual(sources.http_scheme(unicode_at_limit + "y"), "")
 
     def test_a_source_url_of_exactly_the_parse_limit_is_still_fetched(self):
         """The redactor stops at this length; the fetch gate must agree.

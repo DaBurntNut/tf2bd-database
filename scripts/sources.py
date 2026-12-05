@@ -131,16 +131,22 @@ def http_scheme(value: str) -> str:
     it also answers ``""``.
     """
     if len(value) > _MAX_URL_PARSE_CHARS:
-        # Classify oversized URLs from the prefix without scanning untrusted input.
-        if value[:8].casefold() == "https://":
+        # Schemes are ASCII: Unicode case-folding can turn an ``http`` prefix with a long s into ``https``.
+        # Classify oversized URLs from their exact ASCII prefix without parsing the input.
+        https_prefix = value[:8]
+        if https_prefix.isascii() and https_prefix.lower() == "https://":
             return "https"
-        if value[:7].casefold() == "http://":
+        http_prefix = value[:7]
+        if http_prefix.isascii() and http_prefix.lower() == "http://":
             return "http"
         return ""
     try:
-        scheme = urllib.parse.urlsplit(value).scheme.lower()
+        scheme = urllib.parse.urlsplit(value).scheme
     except ValueError:  # Invalid URLs have no usable HTTP scheme.
         return ""
+    if not scheme.isascii():
+        return ""
+    scheme = scheme.lower()
     return scheme if scheme in {"http", "https"} else ""
 
 
@@ -804,7 +810,11 @@ def _is_one_bare_url(text: str) -> bool:
     if any(char.isspace() for char in stripped):
         return False
     has_html_reference = html.unescape(stripped) != stripped
-    looks_like_http_url = stripped[:5].casefold() == "http:" or stripped[:6].casefold() == "https:"
+    http_prefix = stripped[:5]
+    https_prefix = stripped[:6]
+    looks_like_http_url = (http_prefix.isascii() and http_prefix.lower() == "http:") or (
+        https_prefix.isascii() and https_prefix.lower() == "https:"
+    )
     return looks_like_http_url or "?" in stripped or ("#" in stripped and not has_html_reference)
 
 
@@ -1037,7 +1047,8 @@ def _looks_like_url(value: str) -> bool:
     scheme = value.partition(":")[0]
     if not scheme or len(scheme) == 1 or http_scheme(value):
         return False
-    return scheme.casefold() in _RESERVED_URL_SCHEMES
+    # URI schemes are ASCII; Unicode case-folding can alias a long-s ``http`` prefix to ``https``.
+    return scheme.isascii() and scheme.lower() in _RESERVED_URL_SCHEMES
 
 
 def _read_bytes(source: str) -> bytes:
@@ -1051,7 +1062,7 @@ def _read_bytes(source: str) -> bytes:
     """
     if _looks_like_url(source):
         # Name the unsupported scheme instead of reporting a missing local file.
-        scheme = source.partition(":")[0].casefold()
+        scheme = source.partition(":")[0].lower()
         raise SyncError(f"unsupported source URL scheme {scheme!r} (use https:// or a local path)")
     if http_scheme(source):
         return _fetch_bytes(source)
