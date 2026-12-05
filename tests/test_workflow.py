@@ -1677,6 +1677,29 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertNotIn("The suite passes on it", commit_message)
         self.assertNotIn("byte-for-byte identical", commit_message)
 
+    def test_python_pr_fallback_keeps_the_evidence_in_the_run_summary(self):
+        """Preserve a copy-ready review body when the automatic PR action fails.
+
+        The fallback only pushes a branch and compare link; there is no PR body
+        to carry the CI and sync-comparison results. Put the prepared evidence
+        in the job summary before the push so it survives even a push failure.
+        """
+        check = (self.ROOT / ".github/workflows/python-version-check.yml").read_text(encoding="utf-8")
+        steps = [step for step in check.split("\n      - ") if step.startswith("name: ")]
+        fallback = next(
+            (step for step in steps if step.startswith("name: Push the branch and link a manual pull request")), None
+        )
+        self.assertIsNotNone(fallback, "the failed PR path must keep its manual recovery step")
+        assert fallback is not None
+        self.assertIn("steps.pr.outcome == 'failure'", fallback)
+        self.assertIn('cat "$RUNNER_TEMP/pull-request-body.md"', fallback)
+        self.assertIn('} >> "$GITHUB_STEP_SUMMARY"', fallback)
+        self.assertLess(
+            fallback.index('cat "$RUNNER_TEMP/pull-request-body.md"'),
+            fallback.index("git push"),
+            "record the evidence even if the fallback push fails",
+        )
+
     def test_shipped_snapshot_is_a_usable_hackerpolice_list(self):
         snapshot = load_snapshot(self.ROOT / "snapshot" / "playerlist.vorobey-hackerpolice.json")
         self.assertIsNotNone(snapshot)

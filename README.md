@@ -334,7 +334,8 @@ in dry-run mode) with the full CI checks and real-sync comparison results. The
 write-capable check job runs only when the workflow ref is the default branch;
 a manual dispatch targeting another ref is skipped. If the automatic
 pull-request step fails, the fallback tries to push the upgrade branch and
-provides a compare link if that push succeeds. The PR step is not gated on the
+provides a compare link if that push succeeds; the run summary retains the
+recorded evidence for a manual pull request. The PR step is not gated on the
 evidence checks: a pull request can still be opened when the full CI check
 suite, proposed-version sync, or comparison fails; its body flags the failure,
 and the workflow run ends red. Review and resolve that evidence before treating

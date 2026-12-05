@@ -321,6 +321,18 @@ jobs:
         run: |
           set -euo pipefail
 
+          # If the PR action could not open the proposal, keep the exact review
+          # evidence beside the manual compare link. Append it before the push
+          # so it remains visible even if the fallback cannot publish the branch.
+          if [ -f "$RUNNER_TEMP/pull-request-body.md" ]; then
+            {
+              echo "## Proposed Python upgrade evidence"
+              echo
+              cat "$RUNNER_TEMP/pull-request-body.md"
+              echo
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
