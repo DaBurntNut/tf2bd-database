@@ -233,6 +233,8 @@ def current_series(workflow_text: str) -> str:
 def rewrite_version(workflow_text: str, target: str) -> str:
     """Return the workflow with its pinned series replaced by ``target``."""
     current_series(workflow_text)  # Refuse to edit a file with 0 or 2+ pins.
+    if _SERIES.fullmatch(target) is None:
+        raise SyncError("the target Python version must be an ASCII major.minor series")
     return _PINNED_VERSION.sub(lambda match: f"{match['head']}{target}{match['tail']}", workflow_text, count=1)
 
 

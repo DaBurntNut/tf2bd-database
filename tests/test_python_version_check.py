@@ -487,6 +487,12 @@ class WorkflowEditTests(unittest.TestCase):
         with self.assertRaises(SyncError):
             checker.rewrite_version("nothing here\n", "3.14")
 
+    def test_the_rewrite_rejects_targets_that_are_not_python_series(self):
+        """A future caller must not be able to inject YAML through the target."""
+        for target in ("3.14.1", "03.14", "٣.14", '3.14"\n  OTHER: "value'):
+            with self.subTest(target=target), self.assertRaisesRegex(SyncError, "ASCII major.minor series"):
+                checker.rewrite_version(WORKFLOW, target)
+
     def test_a_decision_cannot_be_edited_after_it_is_made(self):
         """These records are passed to the renderer and to the comparison.
 

@@ -517,8 +517,11 @@ def _overflow_note(total: int, limit: int, singular: str, plural_form: str) -> s
     """The "and N more" note for a table whose body was cut to ``limit`` rows.
 
     Table builders render only the requested prefix, then use this helper to
-    describe omitted rows. Hidden rows therefore do not need report-row text.
+    describe omitted rows. Hidden rows therefore do not need report-row text;
+    negative limits are rejected instead of inheriting Python slice semantics.
     """
+    if limit < 0:
+        raise ValueError("table row limit must be nonnegative")
     if total <= limit:
         return None
     hidden = total - limit
@@ -608,16 +611,16 @@ def render_removed_table(steamids: Sequence[str], limit: int = MAX_REMOVED_TABLE
     the rows omitted by that table cap. A final report-level cut is separate
     and can omit later content, marked by a truncation note.
     """
+    count = len(steamids)
+    overflow = _overflow_note(count, limit, "SteamID", "SteamIDs")
     if not steamids:
         return []
 
     ordered = _sorted_steamids(steamids)
-    count = len(ordered)
     rows = [
         _row((_steamid_cell(steamid), _profile_cell(steamid), _steam_history_cell(steamid)))
         for steamid in ordered[:limit]
     ]
-    overflow = _overflow_note(count, limit, "SteamID", "SteamIDs")
     headline = (
         f"**{_count(count)} {plural(count, 'SteamID', 'SteamIDs')} removed from the Vorobey hackerpolice list "
         "since the previous snapshot:**"
@@ -921,8 +924,8 @@ def _promotion_lines(promotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE
     in the report.
     """
     count = len(promotions)
-    rows = [_promotion_row(change) for change in promotions[:limit]]
     overflow = _overflow_note(count, limit, "entry", "entries")
+    rows = [_promotion_row(change) for change in promotions[:limit]]
     entries = plural(count, "entry", "entries")
     headline = f"**{_count(count)} {entries} promoted to `cheater` in the {_text(database)} database:**"
     return [headline, "", *_table(PROMOTION_HEADER, rows, overflow), ""]
@@ -931,8 +934,8 @@ def _promotion_lines(promotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE
 def _demotion_lines(demotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE_ROWS, *, database: str) -> list[str]:
     """Render the "demoted" table block."""
     count = len(demotions)
-    rows = [_demotion_row(change) for change in demotions[:limit]]
     overflow = _overflow_note(count, limit, "entry", "entries")
+    rows = [_demotion_row(change) for change in demotions[:limit]]
     headline = (
         f"**{_count(count)} {plural(count, 'entry', 'entries')} demoted (present in the previous snapshot, "
         f"absent from the current Vorobey hackerpolice list) in the {_text(database)} database:**"
@@ -951,18 +954,26 @@ def _removed_proof_lines(
     """Render one row per shown value in the "proof removed" table.
 
     The row limit may be lower than the default 100 when shrinking the body;
-    an overflow note counts values omitted by the table cap. Demoting
-    cheater+racist retains only single-line values matching the exact prefix
-    rule. Removed values may be links, notes or other records; their authorship
-    and meaning are not inferred. Each preview is paired with its SteamID to
-    give reviewers context about the data being removed.
+    an overflow note counts values omitted by the table cap. Only visible rows
+    are rendered; hidden values contribute to counts without a temporary row
+    list. Demoting cheater+racist retains only single-line values matching the
+    exact prefix rule. Removed values may be links, notes or other records; their
+    authorship and meaning are not inferred. Each preview is paired with its
+    SteamID to give reviewers context about the data being removed.
     """
-    pairs = [(change.steamid, line) for change in demotions for line in change.removed_proofs]
-    if not pairs:
+    count = sum(len(change.removed_proofs) for change in demotions)
+    overflow = _overflow_note(count, limit, "proof value", "proof values")
+    if not count:
         return []
-    count = len(pairs)
-    entries = len({steamid for steamid, _ in pairs})
-    rows = [_row((_steamid_cell(steamid), _cell(_shorten(line, MAX_PROOF_CHARS)))) for steamid, line in pairs[:limit]]
+    entries = len({change.steamid for change in demotions if change.removed_proofs})
+    rows: list[str] = []
+    for change in demotions:
+        for value in change.removed_proofs:
+            if len(rows) == limit:
+                break
+            rows.append(_row((_steamid_cell(change.steamid), _cell(_shorten(value, MAX_PROOF_CHARS)))))
+        if len(rows) == limit:
+            break
     headline = (
         f"**{_count(count)} proof {plural(count, 'value', 'values')} removed from "
         f"{_count(entries)} demoted {plural(entries, 'entry', 'entries')} in the {_text(database)} database.** "
@@ -972,7 +983,7 @@ def _removed_proof_lines(
     return [
         headline,
         "",
-        *_table(REMOVED_PROOF_HEADER, rows, _overflow_note(count, limit, "proof value", "proof values")),
+        *_table(REMOVED_PROOF_HEADER, rows, overflow),
         "",
     ]
 

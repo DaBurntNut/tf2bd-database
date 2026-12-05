@@ -1614,6 +1614,11 @@ class RemovedFromVorobeyTableTests(unittest.TestCase):
         # The report ends with the removed-ID table; no closing summary follows.
         self.assertTrue(report.rstrip().endswith("|"), report[-200:])
 
+    def test_a_negative_row_limit_is_rejected_even_when_the_table_is_empty(self):
+        for steamids in ((), ("[U:1:2]",)):
+            with self.subTest(steamids=steamids), self.assertRaisesRegex(ValueError, "row limit must be nonnegative"):
+                report_module.render_removed_table(steamids, limit=-1)
+
     def test_no_names_are_used_because_vorobey_stores_none(self):
         report = render_report(self.info(removed_upstream=("[U:1:2]",)))
         self.assertNotIn("Last known name", report)
@@ -1887,8 +1892,10 @@ class RemovedProofTableTests(unittest.TestCase):
         self.assertNotIn("z" * (MAX_PROOF_CHARS + 1), report)
 
     def test_too_many_deleted_values_are_capped_with_a_note(self):
-        lines = tuple(f"line {n}" for n in range(MAX_REMOVED_PROOF_ROWS + 5))
+        total = MAX_REMOVED_PROOF_ROWS + 5
+        lines = tuple(f"line {n}" for n in range(total))
         report = render_report(self.info([self.demotion(removed=lines)]))
+        self.assertIn(f"**{total} proof values removed from 1 demoted entry", report)
         self.assertIn(f"line {MAX_REMOVED_PROOF_ROWS - 1}", report)
         self.assertNotIn(f"line {MAX_REMOVED_PROOF_ROWS}", report)
         self.assertIn("5 more", report)
