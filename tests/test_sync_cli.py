@@ -397,6 +397,32 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertTrue(stat.S_ISFIFO(fifo.stat().st_mode))
         self.assertEqual(list(self.root.iterdir()), [fifo])
 
+    def test_a_failed_fdopen_closes_the_temporary_file_descriptor(self):
+        target = self.root / "list.json"
+        real_close = os.close
+        with (
+            mock.patch.object(sync_module.os, "fdopen", side_effect=OSError("fdopen failed")),
+            mock.patch.object(sync_module.os, "close", wraps=real_close) as close,
+            self.assertRaisesRegex(OSError, "fdopen failed"),
+        ):
+            sync_module._atomic_write_bytes(target, b"new")
+        close.assert_called_once()
+        self.assertFalse(target.exists())
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_cleanup_failure_does_not_mask_the_original_write_error(self):
+        target = self.root / "list.json"
+        target.write_bytes(b"original")
+        with (
+            mock.patch.object(Path, "replace", side_effect=OSError("disk full")),
+            mock.patch.object(Path, "unlink", side_effect=OSError("cleanup failed")) as unlink,
+            self.assertRaisesRegex(OSError, "disk full"),
+        ):
+            sync_module._atomic_write_bytes(target, b"new")
+        unlink.assert_called_once_with(missing_ok=True)
+        self.assertEqual(target.read_bytes(), b"original")
+        self.assertEqual(len(list(self.root.glob(".tf2bd-sync-*.tmp"))), 1)
+
     def test_a_failed_write_names_the_file_the_operator_asked_for(self):
         """The raw OSError names a temporary file, which explains nothing."""
         target = self.root / "list.json"

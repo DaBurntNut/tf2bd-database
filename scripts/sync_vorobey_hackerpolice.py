@@ -360,7 +360,9 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".tf2bd-sync-", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "wb") as handle:
+        handle = os.fdopen(fd, "wb")
+        fd = -1  # The file handle now owns the descriptor.
+        with handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())  # Fsync file contents before publishing the rename.
@@ -383,8 +385,13 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
         tmp.replace(target)
         _fsync_directory(target.parent)  # Best-effort flush of the rename metadata.
     finally:
-        # Attempt cleanup on exit; after a successful rename this is a no-op.
-        tmp.unlink(missing_ok=True)
+        if fd >= 0:
+            # fdopen() can fail before taking ownership; do not leak mkstemp's descriptor.
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        # Cleanup is best-effort so it cannot mask the write error or interruption.
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
 
 
 def write_database(path: Path, rendered: str, *, modified: bool, dry_run: bool) -> None:
