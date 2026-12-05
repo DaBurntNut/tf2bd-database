@@ -39,11 +39,14 @@ from pathlib import Path
 import sources
 import sync_vorobey_hackerpolice as sync
 from playerlist import (
+    MAX_FILE_BYTES,
     display_path,
     display_raw,
     error_reason,
     no_surrogates,
+    read_bounded_regular_file,
     read_error_message,
+    size_limit_message,
     strict_json_loads,
     write_error_message,
 )
@@ -453,21 +456,33 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _read(path: Path) -> str:
-    """Read a UTF-8 input file, reporting the path rather than a traceback."""
+def _read_bounded_bytes(path: Path) -> bytes:
+    """Read a bounded regular input file, refusing FIFOs and other special files."""
     try:
-        return path.read_text(encoding="utf-8")
+        raw = read_bounded_regular_file(path, MAX_FILE_BYTES)
     except (OSError, ValueError) as exc:
-        # ValueError can represent invalid UTF-8 or a path the OS cannot encode;
-        # report either with the same bounded, path-aware message as other read errors.
         raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
+    if len(raw) > MAX_FILE_BYTES:
+        raise SyncError(size_limit_message(display_path(path), MAX_FILE_BYTES))
+    return raw
+
+
+def _read(path: Path) -> str:
+    """Read a bounded UTF-8 input, preserving the text reader's newline normalization."""
+    raw = _read_bounded_bytes(path)
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
+    # Path.read_text() uses universal-newline mode; keep that behavior for YAML/TOML.
+    return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _read_report(path: Path) -> str:
-    """Read a UTF-8 report without normalizing line endings before comparison."""
+    """Read a bounded UTF-8 report without normalizing line endings before comparison."""
     try:
-        return path.read_bytes().decode("utf-8")
-    except (OSError, ValueError) as exc:
+        return _read_bounded_bytes(path).decode("utf-8")
+    except UnicodeDecodeError as exc:
         raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
 
 

@@ -826,6 +826,27 @@ class FailureToWriteTests(_support.TempDirTestCase):
             checker.run(self.args(), self.fetch)
         self.assertIn("w.yml", str(caught.exception))
 
+    def test_input_fifos_are_refused_without_blocking(self):
+        fifo = self.root / "input-fifo"
+        os.mkfifo(fifo)
+        for read in (checker._read, checker._read_report):
+            with self.subTest(reader=read.__name__), self.assertRaisesRegex(SyncError, "not a regular file"):
+                read(fifo)
+
+    def test_both_input_readers_enforce_the_shared_file_size_limit(self):
+        path = self.root / "too-large.txt"
+        path.write_bytes(b"four")
+        with mock.patch.object(checker, "MAX_FILE_BYTES", 3):
+            for read in (checker._read, checker._read_report):
+                with self.subTest(reader=read.__name__), self.assertRaisesRegex(SyncError, "safety limit"):
+                    read(path)
+
+    def test_text_inputs_keep_universal_newline_normalization(self):
+        for newline in ("\r\n", "\r"):
+            with self.subTest(newline=repr(newline)):
+                self.workflow.write_bytes(WORKFLOW.replace("\n", newline).encode("utf-8"))
+                self.assertEqual(checker._read(self.workflow), WORKFLOW)
+
     def test_a_workflow_that_cannot_be_written_is_an_error(self):
         with (
             mock.patch.object(checker.sync, "_atomic_write_bytes", side_effect=OSError(28, "No space left on device")),
