@@ -11,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from _support import (
+    observe_name_check_lengths,
     player,
 )
 
@@ -907,13 +908,7 @@ class DisplayPathTests(unittest.TestCase):
 
     def test_long_colon_joined_names_are_scanned_incrementally(self):
         """Do not recheck an ever-growing field prefix at every colon."""
-        original = playerlist_module._is_secret_field_name
-        checked_lengths = []
-
-        def record_length(name):
-            checked_lengths.append(len(name))
-            return original(name)
-
+        checked_lengths, record_length = observe_name_check_lengths(playerlist_module._is_secret_field_name)
         values = (
             (("a:" * 2_000) + "to:ken:COLON_JOINED_SECRET", "COLON_JOINED_SECRET"),
             (("a':" * 2_000) + "to:ken' :TRIMMED_LONG_COLON_SECRET", "TRIMMED_LONG_COLON_SECRET"),

@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time as _time
 import unittest
+from collections.abc import Callable
 from pathlib import Path
 from unittest import mock
 
@@ -122,6 +123,17 @@ def operator_error_text(exc):
     ``details``. Including both ensures tests cover each part of the failure.
     """
     return "\n".join([str(exc), *getattr(exc, "details", ())])
+
+
+def observe_name_check_lengths(checker: Callable[[str], bool]) -> tuple[list[int], Callable[[str], bool]]:
+    """Wrap a field-name checker and record the length of every candidate."""
+    lengths: list[int] = []
+
+    def record_length(name: str) -> bool:
+        lengths.append(len(name))
+        return checker(name)
+
+    return lengths, record_length
 
 
 class _FakeResponse:

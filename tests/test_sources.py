@@ -26,6 +26,7 @@ from _support import (
     _FakeResponse,
     hackerpolice_entry,
     index_of,
+    observe_name_check_lengths,
     operator_error_text,
 )
 
@@ -392,13 +393,7 @@ class SourceFetchTests(unittest.TestCase):
 
     def test_redact_url_scans_benign_colon_queries_incrementally(self):
         """A long harmless query must not trigger repeated scans of its prefix."""
-        original = playerlist_module._is_secret_field_name
-        checked_lengths = []
-
-        def record_length(name):
-            checked_lengths.append(len(name))
-            return original(name)
-
+        checked_lengths, record_length = observe_name_check_lengths(playerlist_module._is_secret_field_name)
         url = "https://example.invalid/?q=" + "a:" * 2_000
         with mock.patch.object(playerlist_module, "_is_secret_field_name", side_effect=record_length):
             shown = sources.redact_url(url)
