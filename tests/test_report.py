@@ -515,7 +515,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         for name, snapshot_path in cases:
             with self.subTest(path=name):
                 report = render_report(self.info(snapshot_changed=True, snapshot_path=snapshot_path))
-                self.assertIn("snapshot refresh only", report)
+                self.assertIn("**No database changes** (snapshot refresh only).", report)
                 self.assertIn(f"- Snapshot: `{snapshot_path}` updated to an exact copy", report)
                 self.assertNotIn("**No changes.**", report)
                 if snapshot_path != default_path:
@@ -540,10 +540,6 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         self.assertIn("would be normalized", dry)
         self.assertIn("the snapshot would be refreshed too", dry)
         self.assertNotIn("was normalized", dry)
-
-        # Snapshot-only runs retain their existing wording.
-        snapshot_only = render_report(self.info(snapshot_changed=True))
-        self.assertIn("**No database changes** (snapshot refresh only).", snapshot_only)
 
     def test_snapshot_diff_shows_added_removed_and_net(self):
         report = render_report(

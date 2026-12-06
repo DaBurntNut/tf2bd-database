@@ -80,17 +80,21 @@ class MassDemotionGuardTests(unittest.TestCase):
                 self.assertEqual(len(removed), 0 if expected_veto else removed_count)
 
     def test_below_threshold_removals_are_not_vetoed(self):
-        """A tiny local impact and a 10% large-snapshot change are both allowed."""
+        """Allow a small change and cases below each count-based safeguard."""
         cases = (
-            ("below the local count floor", 4, 5574, (4, 108), 4),
-            ("above the count floor but below 20%", 100, 1000, (0, 0), 100),
+            ("one candidate from a small snapshot", 1, 10, (0, 0), {"[U:1:1000]"}),
+            ("below the local count floor", 4, 5574, (4, 108), None),
+            ("above the count floor but below 20%", 100, 1000, (0, 0), None),
         )
-        for name, count, baseline, impact, expected_kept in cases:
+        for name, count, baseline, impact, expected_ids in cases:
             with self.subTest(case=name):
-                removed, update_snapshot, note, _ = self.plan(count, baseline, impact=impact)
-                self.assertEqual(len(removed), expected_kept)
+                removed, update_snapshot, note, snapshot_note = self.plan(count, baseline, impact=impact)
+                self.assertEqual(len(removed), count)
+                if expected_ids is not None:
+                    self.assertEqual(removed, expected_ids)
                 self.assertTrue(update_snapshot)
                 self.assertIsNone(note)
+                self.assertIsNone(snapshot_note)
 
     def test_the_database_floor_is_exact_at_five_entries(self):
         """Pin the inclusive five-entry floor of the database-relative threshold.
@@ -279,26 +283,6 @@ class MassDemotionGuardTests(unittest.TestCase):
         self.assertEqual(removed, set())
         self.assertTrue(update_snapshot)
         self.assertIn("no snapshot at snapshot.json", note)
-
-    def test_a_small_snapshot_difference_is_eligible_below_guard_thresholds(self):
-        """The count safeguards do not veto a small candidate set.
-
-        The planner receives the difference between the previous snapshot and
-        the current usable-ID index; it has no separate skipped-row veto. The
-        CLI test covers a malformed upstream row end to end. This unit fixture
-        supplies one candidate below the safeguards and does not diagnose why
-        any other source value might be unusable.
-        """
-        args = SimpleNamespace(demote=True, allow_mass_demotion=False, no_update_snapshot=False)
-        previous = index_of(*[hackerpolice_entry(f"[U:1:{1000 + n}]") for n in range(10)])
-        with self.quiet():
-            removed, update_snapshot, note, snapshot_note = sync_module._plan_demotion(
-                args, previous, {"[U:1:1000]"}, Path("snapshot.json")
-            )
-        self.assertEqual(removed, {"[U:1:1000]"})
-        self.assertTrue(update_snapshot, "the below-threshold candidate can be applied, so the baseline may advance")
-        self.assertIsNone(note)
-        self.assertIsNone(snapshot_note)
 
     def test_demotion_disabled_keeps_the_baseline(self):
         removed, update_snapshot, note, snapshot_note = self.plan(3, 10, demote=False)
