@@ -79,12 +79,18 @@ class MassDemotionGuardTests(unittest.TestCase):
                 self.assertEqual(bool(note), expected_veto)
                 self.assertEqual(len(removed), 0 if expected_veto else removed_count)
 
-    def test_a_tiny_purge_does_not_trip_the_database_guard(self):
-        # Four is below the local count floor, even though the test fixture supplies four candidates.
-        removed, update_snapshot, note, _ = self.plan(4, 5574, impact=(4, 108))
-        self.assertEqual(len(removed), 4)
-        self.assertTrue(update_snapshot)
-        self.assertIsNone(note)
+    def test_below_threshold_removals_are_not_vetoed(self):
+        """A tiny local impact and a 10% large-snapshot change are both allowed."""
+        cases = (
+            ("below the local count floor", 4, 5574, (4, 108), 4),
+            ("above the count floor but below 20%", 100, 1000, (0, 0), 100),
+        )
+        for name, count, baseline, impact, expected_kept in cases:
+            with self.subTest(case=name):
+                removed, update_snapshot, note, _ = self.plan(count, baseline, impact=impact)
+                self.assertEqual(len(removed), expected_kept)
+                self.assertTrue(update_snapshot)
+                self.assertIsNone(note)
 
     def test_the_database_floor_is_exact_at_five_entries(self):
         """Pin the inclusive five-entry floor of the database-relative threshold.
@@ -182,19 +188,19 @@ class MassDemotionGuardTests(unittest.TestCase):
         previous = index_of(*[hackerpolice_entry(f"[U:1:{n}]") for n in (1, 2, 3, 4)])
         self.assertEqual(sync_module._demotion_impact(database, {"[U:1:1]", "[U:1:4]"}, previous), (2, 4))
 
-    def test_exactly_fifty_removals_are_not_a_mass_removal(self):
-        # Exactly 50 stays below the guard; the count must exceed 50.
-        removed, update_snapshot, note, _ = self.plan(50, 100)
-        self.assertEqual(len(removed), 50)
-        self.assertTrue(update_snapshot)
-        self.assertIsNone(note)
-
-    def test_fifty_one_removals_trip_the_guard(self):
-        removed, update_snapshot, note, snapshot_note = self.plan(51, 100)
-        self.assertEqual(removed, set())
-        self.assertFalse(update_snapshot)
-        self.assertIn("candidate removals exceed the mass-demotion safety thresholds", note)
-        self.assertIn("not refreshed", snapshot_note)
+    def test_the_absolute_snapshot_count_floor_is_exact(self):
+        """Fifty candidates pass; the fifty-first trips the absolute floor."""
+        cases = (("at the floor", 50, 50, True), ("above the floor", 51, 0, False))
+        for name, count, expected_kept, expected_update in cases:
+            with self.subTest(boundary=name):
+                removed, update_snapshot, note, snapshot_note = self.plan(count, 100)
+                self.assertEqual(len(removed), expected_kept)
+                self.assertEqual(update_snapshot, expected_update)
+                if expected_update:
+                    self.assertIsNone(note)
+                else:
+                    self.assertIn("candidate removals exceed the mass-demotion safety thresholds", note)
+                    self.assertIn("not refreshed", snapshot_note)
 
     def test_the_guard_counts_snapshot_steamids_not_raw_entries(self):
         """Use distinct snapshot SteamIDs, not raw rows, as the denominator.
@@ -253,25 +259,18 @@ class MassDemotionGuardTests(unittest.TestCase):
         self.assertNotIn("()", snapshot_note)
         self.assertNotIn("None", snapshot_note)
 
-    def test_many_removals_from_a_large_snapshot_are_normal(self):
-        # 100 exceeds the count floor but is only 10% of this snapshot.
-        removed, update_snapshot, note, _ = self.plan(100, 1000)
-        self.assertEqual(len(removed), 100)
-        self.assertTrue(update_snapshot)
-        self.assertIsNone(note)
-
-    def test_the_fraction_threshold_alone_can_trip_the_guard(self):
-        # 201 of 1,000 exceeds the 20% threshold.
-        removed, update_snapshot, note, _ = self.plan(201, 1000)
-        self.assertEqual(removed, set())
-        self.assertFalse(update_snapshot)
-        self.assertIn("candidate removals exceed the mass-demotion safety thresholds", note)
-
-    def test_exactly_twenty_percent_does_not_trip_the_guard(self):
-        removed, update_snapshot, _, note = self.plan(200, 1000)
-        self.assertEqual(len(removed), 200)
-        self.assertTrue(update_snapshot)
-        self.assertIsNone(note)
+    def test_the_snapshot_fraction_threshold_is_exact(self):
+        """Exactly 20% is allowed; the next removal trips the fraction guard."""
+        cases = (("exactly 20%", 200, 200, True), ("just over 20%", 201, 0, False))
+        for name, count, expected_kept, expected_update in cases:
+            with self.subTest(boundary=name):
+                removed, update_snapshot, note, _ = self.plan(count, 1000)
+                self.assertEqual(len(removed), expected_kept)
+                self.assertEqual(update_snapshot, expected_update)
+                if expected_update:
+                    self.assertIsNone(note)
+                else:
+                    self.assertIn("candidate removals exceed the mass-demotion safety thresholds", note)
 
     def test_the_override_forces_a_mass_removal_through(self):
         removed, update_snapshot, note, _ = self.plan(51, 100, allow=True)

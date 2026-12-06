@@ -84,19 +84,22 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(decision.target, "3.14")
         self.assertTrue(decision.upgrade)
 
-    def test_it_skips_a_version_rather_than_stepping_through_every_one(self):
-        """The selector may skip an intermediate series when every tool supports a newer one."""
-        decision = self.gather(["3.12.16", "3.13.9", "3.14.10"], ["3.12", "3.14"], ["3.12", "3.14"])
-        self.assertEqual(decision.target, "3.14")
-
     def test_one_unsupported_tool_blocks_the_upgrade(self):
         decision = self.gather(["3.12.16", "3.14.10"], ["3.12", "3.14"], ["3.12"])
         self.assertIsNone(decision.target)
         self.assertFalse(decision.upgrade)
 
-    def test_it_falls_back_to_the_newest_version_all_tools_do_support(self):
-        decision = self.gather(["3.12.16", "3.13.9", "3.14.10"], ["3.13", "3.14"], ["3.13"])
-        self.assertEqual(decision.target, "3.13")
+    def test_target_selection_skips_unsupported_series_and_falls_back_to_common_support(self):
+        """Choose the newest common target, whether that means skipping or falling back."""
+        releases = ["3.12.16", "3.13.9", "3.14.10"]
+        cases = (
+            ("skip unsupported intermediate series", ["3.12", "3.14"], ["3.12", "3.14"], "3.14"),
+            ("fall back when one tool lacks newest", ["3.13", "3.14"], ["3.13"], "3.13"),
+        )
+        for name, ruff, mypy, expected in cases:
+            with self.subTest(case=name):
+                decision = self.gather(releases, ruff, mypy)
+                self.assertEqual(decision.target, expected)
 
     def test_each_verdict_says_what_that_tool_claimed_about_the_measured_series(self):
         """Verify per-tool verdicts separately from the selected target.

@@ -1217,19 +1217,26 @@ class FailureSummaryTests(unittest.TestCase):
 class GithubOutputTests(unittest.TestCase):
     """Step outputs stay one line each, so a value can never add an output."""
 
-    def test_bools_are_lowercased_and_ints_are_kept(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "output"
-            with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(target)}):
-                sync_module._write_github_outputs(changed=True, count=3, modified=False)
-            self.assertEqual(target.read_text(encoding="utf-8"), "changed=true\ncount=3\nmodified=false\n")
-
-    def test_a_multiline_value_cannot_inject_an_extra_output(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "output"
-            with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(target)}):
-                sync_module._write_github_outputs(changed=True, count="a\ninjected=true")
-            self.assertEqual(target.read_text(encoding="utf-8"), "changed=true\ncount=a injected=true\n")
+    def test_step_outputs_are_normalized_and_kept_single_line(self):
+        """Preserve boolean/integer formatting and prevent newline injection."""
+        cases = (
+            (
+                "typed values",
+                {"changed": True, "count": 3, "modified": False},
+                "changed=true\ncount=3\nmodified=false\n",
+            ),
+            (
+                "multiline value",
+                {"changed": True, "count": "a\ninjected=true"},
+                "changed=true\ncount=a injected=true\n",
+            ),
+        )
+        for name, values, expected in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / "output"
+                with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(target)}):
+                    sync_module._write_github_outputs(**values)
+                self.assertEqual(target.read_text(encoding="utf-8"), expected)
 
     def test_an_unwritable_output_path_is_a_named_refusal(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2290,24 +2297,17 @@ class CliTests(TempDirTestCase):
             sync_module._load_index(SimpleNamespace(source=["x"]))
         self.assertIn("no usable SteamIDs", str(caught.exception))
 
-    def test_a_canceled_write_leaves_no_temp_file(self):
-        """Interrupting a write must preserve the target and remove its temporary file."""
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "playerlist.json"
-            target.write_text("original\n", encoding="utf-8")
-            with mock.patch("os.fsync", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-                sync_module._atomic_write_bytes(target, b"new\n")
-            self.assertEqual(target.read_text(encoding="utf-8"), "original\n")
-            self.assertEqual(os.listdir(tmp), ["playerlist.json"])
-
-    def test_a_failed_write_leaves_no_temp_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "playerlist.json"
-            target.write_text("original\n", encoding="utf-8")
-            with mock.patch("os.fsync", side_effect=OSError("disk full")), self.assertRaises(OSError):
-                sync_module._atomic_write_bytes(target, b"new\n")
-            self.assertEqual(target.read_text(encoding="utf-8"), "original\n")
-            self.assertEqual(os.listdir(tmp), ["playerlist.json"])
+    def test_failed_or_interrupted_writes_leave_no_temp_file(self):
+        """Both ordinary I/O errors and cancellation preserve the original file."""
+        cases = (("interrupted", KeyboardInterrupt()), ("disk error", OSError("disk full")))
+        for name, failure in cases:
+            with self.subTest(kind=name), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / "playerlist.json"
+                target.write_text("original\n", encoding="utf-8")
+                with mock.patch("os.fsync", side_effect=failure), self.assertRaises(type(failure)):
+                    sync_module._atomic_write_bytes(target, b"new\n")
+                self.assertEqual(target.read_text(encoding="utf-8"), "original\n")
+                self.assertEqual(os.listdir(tmp), ["playerlist.json"])
 
     def test_http_source_schemes_are_refused_as_clean_errors(self):
         """Reject HTTP case-insensitively instead of treating uppercase as a path."""

@@ -309,12 +309,23 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
                 self.assertNotIn(character, report)
                 self.assertIn("\ufffd", report)
 
-    def test_zero_width_non_joiner_in_persian_text_is_kept(self):
-        """Preserve the zero-width non-joiner that affects word formation in Persian."""
-        change = Change("[U:1:100]", "می\u200cخواهم", ("suspicious",), ("cheater",))
-        report = render_report(self.info([change]))
-        self.assertIn("\u200c", report)
-        self.assertNotIn("\ufffd", report)
+    def test_valid_dash_and_persian_joiner_remain_readable(self):
+        """Preserve a dash name and the zero-width non-joiner used in Persian."""
+        cases = (
+            (
+                "literal dash",
+                "-",
+                "[-](https://steamcommunity.com/profiles/76561197960265729)",
+                "[UNKNOWN]",
+            ),
+            ("Persian ZWNJ", "می\u200cخواهم", "\u200c", "\ufffd"),
+        )
+        for name, player_name, visible, absent in cases:
+            with self.subTest(name=name):
+                change = Change("[U:1:1]", player_name, ("suspicious",), ("cheater",))
+                report = render_report(self.info([change]))
+                self.assertIn(visible, report)
+                self.assertNotIn(absent, report)
 
     def test_legitimate_unicode_is_left_alone(self):
         """Hardening must not mangle real names: Cyrillic, emoji, ZWJ sequences."""
@@ -762,12 +773,6 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         self.assertIn("[KNNU](https://steamcommunity.com/profiles/76561198229593388)", report)
         # An unnamed player remains linked as UNKNOWN.
         self.assertIn("| `[U:1:2]` | [UNKNOWN](https://steamcommunity.com/profiles/76561197960265730) |", report)
-
-    def test_a_player_literally_named_dash_keeps_their_name(self):
-        change = Change("[U:1:1]", "-", ("suspicious",), ("cheater",))
-        report = render_report(self.info([change]))
-        self.assertIn("[-](https://steamcommunity.com/profiles/76561197960265729)", report)
-        self.assertNotIn("[UNKNOWN]", report)
 
     def test_brackets_in_names_cannot_break_the_profile_link(self):
         change = Change("[U:1:1]", "a [b] c", ("suspicious",), ("cheater",))
