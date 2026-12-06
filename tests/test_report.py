@@ -508,10 +508,18 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
                 report = render_report(self.info(changes, dry_run=True))
                 self.assertIn("**dry run** (no database or snapshot written)", report)
 
-    def test_custom_snapshot_path_is_reported_verbatim(self):
-        report = render_report(self.info(snapshot_changed=True, snapshot_path=Path("mirror/vorobey.json")))
-        self.assertIn("- Snapshot: `mirror/vorobey.json` updated to an exact copy", report)
-        self.assertNotIn("snapshot/playerlist.vorobey-hackerpolice.json", report)
+    def test_snapshot_only_change_reports_the_selected_snapshot_path(self):
+        """Snapshot-only wording stays accurate for both default and custom paths."""
+        default_path = Path("snapshot/playerlist.vorobey-hackerpolice.json")
+        cases = (("default path", default_path), ("custom path", Path("mirror/vorobey.json")))
+        for name, snapshot_path in cases:
+            with self.subTest(path=name):
+                report = render_report(self.info(snapshot_changed=True, snapshot_path=snapshot_path))
+                self.assertIn("snapshot refresh only", report)
+                self.assertIn(f"- Snapshot: `{snapshot_path}` updated to an exact copy", report)
+                self.assertNotIn("**No changes.**", report)
+                if snapshot_path != default_path:
+                    self.assertNotIn(str(default_path), report)
 
     def test_normalized_file_is_reported_instead_of_no_changes(self):
         """The sync serializes database writes in its canonical JSON format.
@@ -736,12 +744,6 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         self.assertNotIn("HTML_QUERY_SECRET", report)
         self.assertIn("token=REDACTED", report)
         self.assertIn("ref=main", report)
-
-    def test_snapshot_only_change_is_reported_as_such(self):
-        report = render_report(self.info(snapshot_changed=True))
-        self.assertIn("snapshot refresh only", report)
-        self.assertIn("Snapshot:", report)
-        self.assertNotIn("**No changes.**", report)
 
     def test_table_lists_changes_and_evidence(self):
         change = Change(

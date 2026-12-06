@@ -2476,38 +2476,29 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(raw, self.BODY)
         self.assertEqual(response.read_count, 1)
 
-    def test_oversized_declared_length_is_rejected_without_downloading(self):
-        response = _FakeResponse(self.BODY, {"Content-Length": str(10 * 1024 * 1024)})
-        with (
-            mock.patch("sources._OPENER.open", return_value=response),
-            mock.patch("sources.MAX_SOURCE_BYTES", 1024),
-            mock.patch("sources.time.sleep"),
-            self.assertRaises(SyncError),
-        ):
-            load_first_available_raw([self.URL])
-        self.assertEqual(response.read_count, 0)  # Reject an oversized response before downloading its body.
+    def test_oversized_content_lengths_are_rejected_before_reading_the_body(self):
+        """Reject both valid over-limit lengths and hostile digit strings before download."""
+        cases = (
+            ("above configured byte limit", str(10 * 1024 * 1024), 1024),
+            ("excessive significant digits", "9" * 5_000, sources.MAX_SOURCE_BYTES),
+        )
+        for name, content_length, max_bytes in cases:
+            with self.subTest(header=name):
+                response = _FakeResponse(self.BODY, {"Content-Length": content_length})
+                with (
+                    mock.patch("sources._OPENER.open", return_value=response),
+                    mock.patch("sources.MAX_SOURCE_BYTES", max_bytes),
+                    mock.patch("sources.time.sleep"),
+                    self.assertRaises(SyncError),
+                ):
+                    load_first_available_raw([self.URL])
+                self.assertEqual(response.read_count, 0, "reject the header before downloading its body")
 
     def test_transient_http_error_is_retried_until_success(self):
         error = urllib.error.HTTPError(self.URL, 503, "unavailable", Message(), None)
         (_, _, raw), calls = self.fetch([error, error, _FakeResponse(self.BODY)])
         self.assertEqual(raw, self.BODY)
         self.assertEqual(calls, 3)
-
-    def test_a_hostile_content_length_cannot_crash_the_fetch(self):
-        """Treat a header with thousands of significant digits as over the limit.
-
-        The header is server-controlled and must not trigger an integer
-        conversion traceback. The over-limit sentinel rejects it before the
-        response body is read.
-        """
-        response = _FakeResponse(self.BODY, {"Content-Length": "9" * 5_000})
-        with (
-            mock.patch("sources._OPENER.open", return_value=response),
-            mock.patch("sources.time.sleep"),
-            self.assertRaises(SyncError),
-        ):
-            load_first_available_raw([self.URL])
-        self.assertEqual(response.read_count, 0)
 
     def test_a_non_utf8_source_is_reported_as_an_encoding_problem(self):
         """'not valid JSON' would send the operator hunting for a syntax error."""

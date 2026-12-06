@@ -188,12 +188,17 @@ class MassDemotionGuardTests(unittest.TestCase):
         previous = index_of(*[hackerpolice_entry(f"[U:1:{n}]") for n in (1, 2, 3, 4)])
         self.assertEqual(sync_module._demotion_impact(database, {"[U:1:1]", "[U:1:4]"}, previous), (2, 4))
 
-    def test_the_absolute_snapshot_count_floor_is_exact(self):
-        """Fifty candidates pass; the fifty-first trips the absolute floor."""
-        cases = (("at the floor", 50, 50, True), ("above the floor", 51, 0, False))
-        for name, count, expected_kept, expected_update in cases:
-            with self.subTest(boundary=name):
-                removed, update_snapshot, note, snapshot_note = self.plan(count, 100)
+    def test_absolute_and_fractional_threshold_boundaries_are_exact(self):
+        """Keep the count floor and 20% fraction inclusive, then veto above each."""
+        cases = (
+            ("at the absolute count floor", 50, 100, 50, True),
+            ("above the absolute count floor", 51, 100, 0, False),
+            ("exactly 20% of the snapshot", 200, 1000, 200, True),
+            ("just over 20% of the snapshot", 201, 1000, 0, False),
+        )
+        for boundary, count, baseline, expected_kept, expected_update in cases:
+            with self.subTest(boundary=boundary):
+                removed, update_snapshot, note, snapshot_note = self.plan(count, baseline)
                 self.assertEqual(len(removed), expected_kept)
                 self.assertEqual(update_snapshot, expected_update)
                 if expected_update:
@@ -258,19 +263,6 @@ class MassDemotionGuardTests(unittest.TestCase):
         )
         self.assertNotIn("()", snapshot_note)
         self.assertNotIn("None", snapshot_note)
-
-    def test_the_snapshot_fraction_threshold_is_exact(self):
-        """Exactly 20% is allowed; the next removal trips the fraction guard."""
-        cases = (("exactly 20%", 200, 200, True), ("just over 20%", 201, 0, False))
-        for name, count, expected_kept, expected_update in cases:
-            with self.subTest(boundary=name):
-                removed, update_snapshot, note, _ = self.plan(count, 1000)
-                self.assertEqual(len(removed), expected_kept)
-                self.assertEqual(update_snapshot, expected_update)
-                if expected_update:
-                    self.assertIsNone(note)
-                else:
-                    self.assertIn("candidate removals exceed the mass-demotion safety thresholds", note)
 
     def test_the_override_forces_a_mass_removal_through(self):
         removed, update_snapshot, note, _ = self.plan(51, 100, allow=True)
