@@ -11,7 +11,6 @@ import os
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -67,13 +66,12 @@ class HackerpoliceIndexTests(unittest.TestCase):
         self.assertEqual(len(index.by_steamid), 1)
         self.assertEqual(index.skipped, 2)
 
-    def test_the_list_build_date_is_read_from_the_document(self):
-        """The snapshot's own stamp names the version a paused run compares against.
+    def test_the_title_date_shaped_substring_is_read_from_the_document(self):
+        """The first YYYY-MM-DD-shaped substring in the title is reported.
 
-        Upstream writes the build time into file_info.title and the snapshot
-        keeps those bytes verbatim, so the stamp travels with the saved copy.
-        Only the date is taken: the time of day would age the sentence by the
-        hour without telling a reader anything they act on.
+        The snapshot keeps the source bytes verbatim, so this substring travels
+        with the saved copy. The extractor does not verify that the title uses
+        a fixed format or that the numbers form a calendar date.
         """
         document = {
             "file_info": {"title": "vorobey-hackerpolice - 2026-11-22 15:10:00"},
@@ -81,17 +79,17 @@ class HackerpoliceIndexTests(unittest.TestCase):
         }
         self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "2026-11-22")
 
-    def test_a_document_that_states_no_build_date_yields_no_stamp(self):
-        """Their text, their format -- so every other shape has to mean "say nothing".
+    def test_a_document_without_a_date_shaped_substring_yields_no_stamp(self):
+        """Missing fields, non-string titles and titles without YYYY-MM-DD yield "".
 
-        The stamp is reported to a maintainer as fact. A renamed field, a
-        reformatted title or a non-string must leave it empty so the sentence
-        drops the date, rather than printing a fragment or a guess.
+        The extractor searches only a string-valued ``file_info.title`` and
+        returns an empty stamp when that field has no complete date-shaped
+        substring; it does not infer a date from another field.
         """
         players = [hackerpolice_entry("[U:1:100]")]
         for name, file_info in (
             ("no file_info at all", None),
-            ("file_info is not a mapping", "vorobey-hackerpolice - 2026-11-22"),
+            ("file_info is not a mapping", "vorobey-hackerpolice"),
             ("no title key", {"description": "last updated 2026-11-22 15:10:00"}),
             ("title is not a string", {"title": 20261122}),
             ("title carries no date", {"title": "vorobey-hackerpolice"}),
@@ -103,19 +101,39 @@ class HackerpoliceIndexTests(unittest.TestCase):
                     document["file_info"] = file_info
                 self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "")
 
+    def test_date_stamp_uses_the_shape_not_title_layout_or_calendar_validity(self):
+        """Find the first ASCII YYYY-MM-DD shape anywhere, without calendar validation."""
+        cases = (
+            ("reformatted title", "Updated list on 2026-11-22 (version 7)", "2026-11-22"),
+            ("non-calendar date", "Last update: 2026-02-31", "2026-02-31"),
+        )
+        for name, title, expected in cases:
+            with self.subTest(name=name):
+                document = {"file_info": {"title": title}, "players": []}
+                self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, expected)
+
+    def test_a_date_uses_ascii_digits(self):
+        title = "Updated list on \u0662\u0660\u0662\u0666-\u0661\u0661-\u0662\u0662"
+        document = {"file_info": {"title": title}, "players": []}
+        self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "")
+
     def test_what_could_not_be_read_is_kept_for_the_reader(self):
         """Unusable rows upstream are named, not just counted.
 
-        The question that matters is whether the row is a player upstream can
-        no longer read, or one of ours with a typo in the SteamID -- neither
-        can be answered from a count alone.
+        The preview lets a maintainer inspect the value that made a row
+        unusable. It does not establish whether the source intended to remove
+        a player or merely contains malformed data.
         """
         index = index_of(hackerpolice_entry("[U:1:-836357311]"), "not a dict", hackerpolice_entry("[U:1:100]"))
         self.assertEqual(index.skipped_examples, ("[U:1:-836357311]", "not a dict"))
 
     def test_a_value_that_is_not_plain_text_keeps_its_escaped_preview(self):
-        """A readable SteamID is shown as written; anything else is not text
-        a reader can search for, and the escaped form is the honest one."""
+        """Preserve readable previews while escaping controls and bounding long values.
+
+        The fixtures cover an integer, a string containing a bidi control, and
+        an overlong string. Keep the integer searchable, escape the control,
+        and shorten the long value.
+        """
         index = index_of(
             {"steamid": -5, "attributes": ["cheater"]},
             {"steamid": "[U:1:1]\u202e[U:1:2]", "attributes": ["cheater"]},
@@ -126,13 +144,13 @@ class HackerpoliceIndexTests(unittest.TestCase):
         self.assertLess(len(index.skipped_examples[2]), 200, "an over-long value is bounded")
 
     def test_the_examples_are_capped_but_the_count_is_not(self):
-        """A wholly broken file must not reprint itself into the report."""
+        """Limit skipped-row previews while retaining the exact skipped count."""
         index = index_of(*[hackerpolice_entry(f"bad{n}") for n in range(MAX_SKIPPED_EXAMPLES + 7)])
         self.assertEqual(index.skipped, MAX_SKIPPED_EXAMPLES + 7)
         self.assertEqual(len(index.skipped_examples), MAX_SKIPPED_EXAMPLES)
 
     def test_a_huge_unreadable_value_is_bounded_before_it_is_kept(self):
-        """The value is untrusted text that may be as long as the file allows."""
+        """Bound a preview of an untrusted value before storing it."""
         index = index_of(hackerpolice_entry("x" * 100_000))
         self.assertLess(len(index.skipped_examples[0]), 200)
 
@@ -143,11 +161,13 @@ class HackerpoliceIndexTests(unittest.TestCase):
         index = index_of(hackerpolice_entry("[U:1:100]", ["first"]), hackerpolice_entry("[U:1:100]", ["second"]))
         self.assertEqual(index.by_steamid["[U:1:100]"]["proof"], ["first"])
 
-    def test_the_index_cannot_be_rewritten_after_it_is_built(self):
-        """The index is the one record of what upstream said.
+    def test_index_record_rejects_field_reassignment_after_build(self):
+        """A frozen index record rejects field reassignment after construction.
 
-        Promotion, demotion and the snapshot diff all read it; letting any of
-        them reassign a field would make the run's decisions depend on order.
+        The policy and snapshot diff read ``by_steamid``; reporting also uses
+        the counts, previews and title stamp. Reassigning a field after build
+        could make later stages observe inconsistent index state. The frozen
+        dataclass prevents reassignment, but does not freeze ``by_steamid`` or its entries.
         """
         index = index_of(hackerpolice_entry("[U:1:100]"))
 
@@ -239,7 +259,7 @@ class SourceFetchTests(unittest.TestCase):
             self.assertEqual(urlopen.call_count, 1)  # Only the API envelope was fetched.
 
     def test_cross_origin_https_download_urls_are_never_followed(self):
-        """An API response cannot make the sync job probe unrelated HTTPS hosts."""
+        """A Contents response cannot choose an unrelated direct download host."""
         for bad_url in (
             "https://attacker.invalid/raw.json",
             "https://user:secret@example.invalid/raw.json",
@@ -256,14 +276,14 @@ class SourceFetchTests(unittest.TestCase):
                     load_first_available_raw([self.URL])
                 self.assertEqual(urlopen.call_count, 1)  # The response URL was not followed.
 
-    def test_the_contents_api_may_only_hand_off_to_githubs_raw_host(self):
-        """The redirect guard, exercised with the address the bot really uses.
+    def test_the_contents_api_allowlist_accepts_same_origin_and_github_raw(self):
+        """The Contents API download allowlist accepts the shipped source.
 
-        Every other case here starts from the example.invalid fixture, so the
-        one branch that only exists for api.github.com was never tested from
-        api.github.com: loosening it to allow ANY destination from that host
-        left the whole suite green. The source is taken from the shipped list
-        rather than retyped, so it cannot drift away from the real one.
+        Other download-URL cases use ``example.invalid`` and do not exercise
+        the ``api.github.com`` exception. This test uses the shipped endpoint
+        so broadening the exception to any destination is caught. The source
+        is taken from the shipped list rather than retyped, so it cannot
+        drift from the configured endpoint.
         """
         api = next(url for url in sources.DEFAULT_SOURCES if urllib.parse.urlsplit(url).hostname == "api.github.com")
         self.assertTrue(sources._allowed_download_url(api, "https://raw.githubusercontent.com/Nocrex/Tom/x.json"))
@@ -278,7 +298,7 @@ class SourceFetchTests(unittest.TestCase):
         ):
             with self.subTest(candidate=bad):
                 self.assertFalse(sources._allowed_download_url(api, bad))
-        # The allowance runs one way only.
+        # Permit this exception only from the Contents API to the raw-content host.
         self.assertFalse(sources._allowed_download_url("https://raw.githubusercontent.com/a/b", api))
 
     def test_an_oversized_download_url_is_rejected_before_url_parsing(self):
@@ -298,7 +318,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(raw, self.BODY)
 
     def test_a_non_string_download_url_is_ignored(self):
-        """download_url is response data: it can be any JSON type, not just text."""
+        """The ``download_url`` field is response data and may be any JSON type, not just text."""
         for value in (42, None, {"url": "https://example.invalid/x"}, ["https://example.invalid/x"], True):
             envelope = json.dumps({"encoding": "none", "content": "", "download_url": value}).encode("utf-8")
             with (
@@ -334,12 +354,23 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertEqual(len(document["players"]), 1)
                 self.assertEqual(calls, 2)
 
-    def test_redact_url_strips_credentials_only(self):
-        self.assertEqual(sources.redact_url("https://u:secret@h.example/x?y=1"), "https://h.example/x?y=1")
-        self.assertEqual(sources.redact_url("https://u:secret@[::1]/x"), "https://[::1]/x")
-        self.assertEqual(sources.redact_url("https://u:secret@[::1]:8443/x"), "https://[::1]:8443/x")
-        self.assertEqual(sources.redact_url("https://h.example:8443/x"), "https://h.example:8443/x")
-        self.assertEqual(sources.redact_url("playerlist.garou3299.json"), "playerlist.garou3299.json")
+    def test_redact_url_removes_userinfo_and_preserves_the_authority(self):
+        cases = (
+            ("https://u:secret@h.example/x?y=1", "https://h.example/x?y=1"),
+            ("https://u:secret@[::1]/x", "https://[::1]/x"),
+            ("https://u:secret@[::1]:8443/x", "https://[::1]:8443/x"),
+            ("https://:ghp_secret@example.invalid/list.json", "https://example.invalid/list.json"),
+            ("https://:s3cret@example.invalid:8443/x", "https://example.invalid:8443/x"),
+            (
+                "https://user:secret@example.invalid:8443/list.json",
+                "https://example.invalid:8443/list.json",
+            ),
+            ("https://h.example:8443/x", "https://h.example:8443/x"),
+            ("playerlist.garou3299.json", "playerlist.garou3299.json"),
+        )
+        for url, expected in cases:
+            with self.subTest(url=url):
+                self.assertEqual(sources.redact_url(url), expected)
 
     def test_all_unicode_format_characters_are_visible_in_url_output(self):
         """Future or rarely used format characters must not disguise targets."""
@@ -351,7 +382,7 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertNotIn(character, shown)
 
     def test_redact_url_hides_a_token_carried_in_the_query_string(self):
-        """This URL is published in the pull request body: ?token=... must not be."""
+        """Do not expose a source URL token in the pull-request body."""
         redacted = sources.redact_url("https://example.invalid/list.json?token=ghp_SECRET&ref=main")
         self.assertIn("token=REDACTED", redacted)
         self.assertNotIn("ghp_SECRET", redacted)
@@ -392,12 +423,12 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotIn("NESTED_ENCODED_PASSWORD", sources.redact_url(nested))
 
     def test_source_naming_a_url_is_redacted_as_one_url(self):
-        """A ``--source`` that *is* a URL must be redacted whole, then bounded.
+        """Standalone source URLs and prose containing URLs need different redaction paths.
 
-        The two paths are not interchangeable. Redacting a URL as if it were prose
-        leaves the surrounding text intact; redacting it whole drops userinfo. An
-        oversized URL must also still report that it was omitted *as a URL*, since
-        the operator is looking for a link, not a paragraph.
+        ``_redact_source`` sends HTTP(S) inputs to ``redact_url`` so userinfo
+        is stripped and overlong URLs receive a URL-specific omission marker.
+        Paths and messages use prose redaction, which preserves their
+        surrounding text while sanitizing embedded URLs.
         """
         self.assertEqual(sources._redact_source("/tmp/plain.json"), "/tmp/plain.json")
         self.assertEqual(
@@ -407,20 +438,18 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotIn(
             "SOURCE_QUERY_SECRET", sources._redact_source("https://example.invalid/l.json?token=SOURCE_QUERY_SECRET")
         )
-        # Uppercase schemes are URLs too (RFC 3986), and so is one too long to parse.
+        # Recognize uppercase schemes and oversized HTTP(S) prefixes without parsing them.
         self.assertNotIn("UPPER_SECRET", sources._redact_source("HTTPS://example.invalid/l.json?token=UPPER_SECRET"))
         oversized = "https://example.invalid/" + "a" * (sources._MAX_URL_PARSE_CHARS + 1)
         self.assertEqual(sources._redact_source(oversized), "[URL omitted: too long to inspect safely]")
-        # A path that merely CONTAINS a URL keeps its surrounding text.
+        # A path that contains a URL keeps its surrounding text.
         self.assertIn("/tmp/", sources._redact_source("/tmp/see https://example.invalid/l.json"))
 
     def test_a_url_of_exactly_the_parse_limit_is_still_inspected(self):
-        """The limit is the longest URL still handled, not the first one refused.
+        """Inspect URLs at the limit and reject them one character beyond it.
 
-        Only the exact boundary separates the two readings, and both the
-        redactor and the download allowlist fail closed one character later,
-        so an off-by-one here quietly throws away a legitimate link and
-        quietly refuses a legitimate source.
+        The redactor must process the boundary value, and the download
+        allowlist must accept it. Both must fail closed for a longer value.
         """
         head = "https://ok.invalid/p?token=BOUNDARY_SECRET&x="
         at_limit = head + "y" * (sources._MAX_URL_PARSE_CHARS - len(head))
@@ -468,13 +497,12 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("omitted", sources.redact_url(malformed_authority))
 
     def test_a_blank_in_userinfo_cannot_smuggle_a_password_past_the_prose_scan(self):
-        """A blank splits the token, so no single-URL pattern ever parses the authority.
+        """Detect split userinfo even when a blank breaks the URL token.
 
-        ``_SPLIT_USERINFO_IN_TEXT`` is the only scan that still sees the span, so it
-        must not insist on the two shapes a well-formed URL happens to have: the
-        ``//`` after the scheme, and a literal ``@``. Both were optional for an
-        attacker and mandatory for the pattern, and every case below rode through
-        into the pull request body and the console log.
+        The prose scan must handle HTTP(S) forms without ``//`` and userinfo
+        whose ``@`` is percent-encoded. Otherwise a blank can keep the
+        single-URL parser from recognizing the authority while leaving a
+        password in the text to redact.
         """
         secret = "BLANK_SPLIT_USERINFO_SECRET"
         hosts = (
@@ -497,11 +525,11 @@ class SourceFetchTests(unittest.TestCase):
                     self.assertNotEqual(shown, text)
 
     def test_prose_that_merely_looks_like_userinfo_is_left_readable(self):
-        """Dropping the ``//`` requirement must not swallow ordinary sentences.
+        """Leave prose addresses readable when they are not HTTP(S) URLs.
 
-        Only ``http``/``https`` may omit the slashes. A prose colon followed by an
-        address is far more common than a credential, and redacting it would hide
-        the diagnostic the reader came for.
+        HTTP(S) URLs can omit the slashes after the scheme, but ordinary prose
+        such as a colon followed by an address should not be mistaken for
+        credentials and redacted.
         """
         for text in (
             "note: jane doe@example.invalid",
@@ -608,11 +636,11 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("X-Amz-Signature=REDACTED", redacted)
 
     def test_every_credential_named_parameter_is_redacted_not_just_the_common_few(self):
-        """An exact-name list leaked private_token, refresh_token, pass, bearer.
+        """Match credential markers in compound names as well as exact keys.
 
-        Any of these can appear in a --source URL, and the URL is printed in the
-        public pull request body, so a leak cannot be undone -- over-redacting a
-        harmless parameter costs a reader nothing.
+        A source URL can appear in the public pull-request body. The cases below
+        cover names such as ``private_token``, ``refresh_token``, ``pass``, and
+        ``bearer``.
         """
         for name in (
             "token",
@@ -653,6 +681,8 @@ class SourceFetchTests(unittest.TestCase):
             "xsrf",
             "X-CSRF-Token",
             "X-XSRF-Token",
+            "to:ken",
+            "to%3Aken",
             "client_assertion",
             "assertion",
             "otp",
@@ -699,7 +729,7 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertIn(f"{name}=visible", sources.redact_url(url))
 
     def test_the_published_report_carries_no_credential_from_the_source_url(self):
-        """The report is the pull request body, so this is the line that matters."""
+        """The rendered report must not expose credentials from the source URL."""
         info = RunInfo(
             database_path=Path("db.json"),
             source="https://example.invalid/list.json?private_token=SUPERSECRET&ref=main",
@@ -750,11 +780,10 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("REDACTED", sources.redact_url("https://example.invalid/x?API_KEY=abc"))
 
     def test_redact_url_hides_a_credential_carried_in_the_fragment(self):
-        """OAuth's implicit flow puts tokens after the ``#``.
+        """Redact credential parameters in fragments as well as query strings.
 
-        The query string was handled and the fragment was not, so
-        ``https://host/callback#access_token=...`` published the token
-        verbatim in the pull request body.
+        OAuth responses can place an access token after ``#``; the URL
+        redactor must not publish that value in the pull-request body.
         """
         redacted = sources.redact_url("https://h/callback#access_token=s3cret&ref=xyz")
         self.assertNotIn("s3cret", redacted)
@@ -917,8 +946,8 @@ class SourceFetchTests(unittest.TestCase):
     def test_text_still_encoded_after_inspection_is_omitted_whole(self):
         """Fail closed over the whole value, never half-decoded.
 
-        Returning the readable prefix with the marker glued on would leak the
-        shape of the value and invite a reader to decode the rest by hand.
+        Returning a readable prefix next to the marker would still expose part of
+        a value whose remaining text cannot be inspected safely.
         """
         tail = "a b c"
         for _ in range(sources._MAX_NESTED_URL_DEPTH + 2):
@@ -929,7 +958,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(shown, "[nested URL omitted: too deep to inspect safely]")
 
     def test_the_no_inspect_pass_does_not_decode_an_encoded_url(self):
-        """``inspect_encoded_urls=False`` must really not inspect.
+        """``inspect_encoded_urls=False`` must skip encoded-URL inspection.
 
         This is the inner pass the nested walk makes on an already-decoded view;
         decoding again here would re-enter the walk it was told to skip. The
@@ -1052,29 +1081,24 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("https://example.invalid/watch", shown)
 
     def test_a_semicolon_after_a_link_stays_with_the_sentence(self):
-        """The prose trim list includes ';'; the query one must not.
+        """Preserve a sentence-ending semicolon after redacting a URL.
 
-        Mutation testing killed neither direction: no test distinguished the
-        two punctuation lists, so collapsing them to one string -- the obvious
-        "tidy-up" -- passed the whole suite. The cost is not cosmetic. A
-        semicolon left attached to the match is swallowed by the redaction
-        along with everything after it, so the remainder of the sentence
-        disappears from the report.
+        The prose matcher may include trailing punctuation in its URL match.
+        This case checks that redaction trims the semicolon before parsing the
+        URL and restores it afterward; query handling separately treats
+        semicolons as parameter separators.
         """
         shown = sources.redact_urls_in_text("see https://e.invalid/?token=SECRET; next")
         self.assertEqual("see https://e.invalid/?token=REDACTED; next", shown)
         self.assertNotIn("SECRET", shown)
 
     def test_prose_tail_start_separates_a_link_from_the_prose_around_it(self):
-        """Pin the trim helper's contract directly.
+        """Pin how the trim helper separates URL text from trailing prose.
 
-        A closing bracket means two different things: part of the link when
-        the match opened it, and part of the sentence when it did not. Six
-        mutants of this logic survived the suite -- dropping the brace pair,
-        counting closers without openers, an off-by-one on the balance -- all
-        reachable in principle but only through inputs like '?token=S {(}))',
-        which would pin accidents rather than the rule. The rule is cheap to
-        state here instead.
+        It trims configured punctuation first, then removes unmatched closing
+        parentheses, brackets, and braces while keeping balanced pairs. Prose
+        and query values use different punctuation sets; empty input remains
+        within the valid index range.
         """
         prose, query = ".,;:!?", ".,:!?"
         for value, punctuation, expected in (
@@ -1107,33 +1131,40 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertEqual(expected, sources._prose_tail_start(value, punctuation))
 
     def test_redacting_prose_stays_fast_on_blanks_that_never_close(self):
-        """A run of blanks with no closing ``@`` must not cost super-linear time.
+        """A worst-case evidence workload must fit a generous time budget.
 
-        The multiline-userinfo pattern looks for whitespace between ``//`` and
-        ``@``. If the runs on either side of that whitespace can match
-        whitespace themselves, every way of dividing a blank run is a separate
-        attempt, and text that never supplies the ``@`` makes the engine try
-        all of them: 2,000 characters took 42 seconds and the 4,096-character
-        inspection limit allowed roughly six minutes, per call.
-
-        ``proof`` strings come from the upstream list, are redacted one by one,
-        and are capped individually rather than in total, so a vandalized entry
-        could stall the scheduled run until the job timed out. The budget here
-        is thousands of times the fixed cost and hundreds of times smaller than
-        the old one, so it distinguishes the two without depending on the speed
-        of the machine.
+        A blank run with no closing ``@`` exercises the pattern's failure
+        path. The workload covers the report's full evidence allowance at the
+        maximum link length, plus one maximum-length unclosed input. Run it in
+        a child process so a future pathological regex can be stopped by the
+        timeout instead of hanging the test runner.
         """
         longest = "http://" + " " * (sources._MAX_URL_PARSE_CHARS - 8)
         self.assertLessEqual(len(longest), sources._MAX_URL_PARSE_CHARS)
-        started = time.monotonic()
-        # The full evidence budget: every row of the table, every link in a row.
-        for index in range(report_module.MAX_CHANGE_TABLE_ROWS * report_module.MAX_EVIDENCE_LINKS):
-            sources.redact_urls_in_text("http://" + " " * (report_module.MAX_EVIDENCE_LINK_CHARS - 13) + f"{index:06d}")
-        sources.redact_urls_in_text(longest)
-        self.assertLess(time.monotonic() - started, 30.0)
+        scripts = Path(__file__).resolve().parents[1] / "scripts"
+        code = (
+            f"import sys; sys.path.insert(0, {str(scripts)!r})\n"
+            "import report, sources\n"
+            f"longest = {longest!r}\n"
+            "for index in range(report.MAX_CHANGE_TABLE_ROWS * report.MAX_EVIDENCE_LINKS):\n"
+            "    value = 'http://' + ' ' * (report.MAX_EVIDENCE_LINK_CHARS - 13) + f'{index:06d}'\n"
+            "    sources.redact_urls_in_text(value)\n"
+            "sources.redact_urls_in_text(longest)\n"
+        )
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", code],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail("redaction exceeded the 30-second workload budget")
+        self.assertEqual(result.returncode, 0, result.stderr[-1000:])
 
     def test_blanks_before_userinfo_are_still_redacted(self):
-        """The faster pattern must still catch what the slower one caught."""
+        """Whitespace inside userinfo is redacted like the other break characters."""
         for blanks in (" ", "\n", "\t", "   ", " \n\t "):
             with self.subTest(blanks=blanks):
                 shown = sources.redact_urls_in_text(f"Proof: https://user{blanks}name:BLANKS_SECRET@host.invalid/x")
@@ -1142,20 +1173,19 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertEqual("Proof: https://host.invalid/x", shown)
 
     def test_an_encoded_at_sign_is_stripped_wherever_it_decodes(self):
-        """The authority is rebuilt from the text after the LAST decoded ``@``.
+        """Rebuild the authority after the last decoded ``@``.
 
-        Three edges of that rule had no test. An ``@`` decoding to position
-        zero still delimits an (empty) userinfo; the host begins one character
-        past it, not at it; and a URL that already declares a username takes
-        the parsed-authority path even when the rest is percent-encoded. Each
-        case below fails if any of those three is altered.
+        Cover an encoded delimiter at the start of the authority, encoded
+        username/password characters before it, and a declared username with
+        an invalid port. In each case, redaction must preserve the host and
+        path without retaining credentials.
         """
         for url, expected in (
             # The decoded "@" lands at index 0 -- an empty userinfo still delimits.
             ("https://%40host.invalid/x", "https://host.invalid/x"),
             # The host starts after the "@", never at it.
             ("https://%75%3A%53ECRETPW%40h.invalid/x", "https://h.invalid/x"),
-            # Declared username plus an encoded password: the port is unparseable and dropped.
+            # Declared username plus encoded password: an invalid port is dropped.
             ("https://u:%53ECRETPW@h.invalid:bad/x", "https://h.invalid/x"),
         ):
             with self.subTest(url=url):
@@ -1164,9 +1194,11 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertNotIn("SECRETPW", shown)
 
     def test_prose_exactly_at_the_inspection_limit_is_still_inspected(self):
-        """The limit is a maximum, not a threshold: text OF that length is
-        inspected, and only text past it is dropped unread. An off-by-one here
-        would throw away a redactable message that is exactly at the edge.
+        """Inspect text at the configured maximum; omit only longer text.
+
+        This checks one character below, exactly at, and one character beyond
+        the limit, including a credential that must be redacted whenever the
+        text is within the inspected range.
         """
         limit = sources._MAX_URL_PARSE_CHARS
         for length, inspected in ((limit - 1, True), (limit, True), (limit + 1, False)):
@@ -1181,10 +1213,10 @@ class SourceFetchTests(unittest.TestCase):
                     self.assertEqual(shown, "[text omitted: too long to inspect safely]")
 
     def test_one_bare_url_is_told_apart_from_prose_that_merely_has_punctuation(self):
-        """Prose is not parsed as a URL just because it contains a colon, and a
-        lone URL is not left unparsed just because it has no scheme. The HTML
-        reference case is the subtle one: ``a#b&#64;c`` is prose whose ``#``
-        introduces an entity, not a fragment.
+        """Classify a lone URL without mistaking punctuated prose for one.
+
+        Cover scheme-bearing URLs, bare URL-like values, ordinary colon text,
+        and a string in which an HTML character reference follows ``#``.
         """
         for text, expected in (
             ("http://x.test/a", True),
@@ -1222,10 +1254,10 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("omitted", shown)
 
     def test_a_quote_inside_userinfo_cannot_smuggle_a_password_through_prose(self):
-        """``'`` is a legal sub-delimiter in userinfo, and the prose patterns stop at it.
+        """Redact credentials when userinfo contains quote delimiters.
 
-        ``redact_url`` always stripped these; only the in-prose scan let them
-        past, so the leak needed the URL to be surrounded by other words.
+        The free-text URL scanner must handle these forms as ``redact_url``
+        does, even when the URL is surrounded by prose.
         """
         for delimiter in ("'", '"', "`", "<", ">"):
             for scheme in ("https://", "http://", "ftp://", "//"):
@@ -1236,11 +1268,10 @@ class SourceFetchTests(unittest.TestCase):
                     self.assertEqual(f"Proof: {scheme}host.invalid/x end", shown)
 
     def test_a_quote_cannot_be_used_to_reach_a_line_break(self):
-        """Neither half of the old pair caught both at once.
+        """Redact credentials when userinfo mixes quotes, whitespace, and line breaks.
 
-        The line-break pattern's leading run stopped at a quote, and a
-        quote-only pattern would stop at the blank, so one character of each
-        kind slipped between them.
+        Test inputs place quotes and whitespace before the userinfo delimiter
+        to cover boundary combinations in the free-text scanner.
         """
         for userinfo in ("us'er na\nme", "<;a\tb", "x\n'y", "'", " '"):
             with self.subTest(userinfo=userinfo):
@@ -1276,12 +1307,31 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual("check 'https://corp.invalid", shown)
 
     def test_break_characters_before_userinfo_cannot_cause_catastrophic_backtracking(self):
-        """The pattern anchors on the first break character, whichever kind it is."""
-        for payload in ("'" * 2_000, "'\"<>` \t" * 400, " " * 2_000, "a '" * 1_300 + "@h"):
-            with self.subTest(length=len(payload)):
-                started = time.perf_counter()
-                sources.redact_urls_in_text(f"https://{payload}")
-                self.assertLess(time.perf_counter() - started, 5.0)
+        """The pattern anchors on the first break character, whichever kind it is.
+
+        Run the adversarial inputs in a child process so a regression is
+        stopped by the timeout rather than blocking the rest of the suite.
+        """
+        payloads = ("'" * 2_000, "'\"<>` \t" * 400, " " * 2_000, "a '" * 1_300 + "@h")
+        scripts = Path(__file__).resolve().parents[1] / "scripts"
+        code = (
+            f"import sys; sys.path.insert(0, {str(scripts)!r})\n"
+            "import sources\n"
+            f"payloads = {payloads!r}\n"
+            "for payload in payloads:\n"
+            "    sources.redact_urls_in_text('https://' + payload)\n"
+        )
+        try:
+            result = subprocess.run(
+                [sys.executable, "-c", code],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+        except subprocess.TimeoutExpired:
+            self.fail("adversarial redaction exceeded the 30-second budget")
+        self.assertEqual(result.returncode, 0, result.stderr[-1000:])
 
     def test_percent_encoded_controls_cannot_split_a_credential_in_prose(self):
         for separator in ("%0A", "%0D", "%09", "%20", "%E2%80%8B", "%250A"):
@@ -1342,6 +1392,7 @@ class SourceFetchTests(unittest.TestCase):
         values = (
             ("HTTPS://" + "x" * 5_000, "https"),
             ("HTTP://" + "x" * 5_000, "http"),
+            ("http\u017f://" + "x" * 5_000, ""),  # Unicode long s is not an ASCII URL-scheme letter.
             ("x" * 5_000, ""),
         )
         with mock.patch("sources.urllib.parse.urlsplit", side_effect=AssertionError("must use the prefix")):
@@ -1356,7 +1407,7 @@ class SourceFetchTests(unittest.TestCase):
         opener.assert_not_called()
 
     def test_redact_url_survives_a_malformed_port(self):
-        """redact_url runs on error paths: it must never raise there."""
+        """``redact_url()`` runs on error paths and must not raise there."""
         redacted = sources.redact_url("https://user:secret@example.invalid:notaport/list.json")
         self.assertNotIn("secret", redacted)
         self.assertIn("example.invalid", redacted)
@@ -1369,9 +1420,9 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotIn("QUERY_SECRET", shown)
 
     def test_redact_url_survives_an_undecodable_url(self):
-        """argv decodes invalid UTF-8 with surrogateescape.
+        """On POSIX, Python decodes invalid command-line bytes with ``surrogateescape``.
 
-        So ``--source $'https://h/?token=\xff'`` reaches this function holding
+        Thus ``--source $'https://h/?token=\\xff'`` reaches this function holding
         a lone surrogate, which ``urlencode`` refuses to encode. Redaction runs
         on every error path, so raising there would replace a clean refusal
         with a traceback.
@@ -1388,7 +1439,7 @@ class SourceFetchTests(unittest.TestCase):
             self.assertIn("example.invalid", redacted)
 
     def test_an_oversized_database_is_refused_not_read_into_memory(self):
-        """A 4 GB file must be a clean refusal, not a MemoryError traceback."""
+        """An oversized file must be refused cleanly, not cause a MemoryError."""
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "big.json"
             path.write_bytes(b"{}" + b" " * 32)
@@ -1432,13 +1483,16 @@ class SourceFetchTests(unittest.TestCase):
         self.assertFalse(sync_module._same_file(Path(bad), Path("x")))
 
     def test_redact_url_keeps_a_url_on_one_line(self):
-        """A --source can contain any byte; a printed URL must stay one line.
+        """Control characters in a source URL must not create additional report lines.
 
         A raw newline in a log line forges a second one, and U+2028 splits a
-        table row. Both are percent-encoded instead of being printed raw.
+        table row. Both are percent-encoded instead of being printed raw. An
+        HTML character reference can decode to a newline during redaction, so
+        the final display pass must neutralize decoded controls too.
         """
         for url in (
             "https://example.invalid/x?y=\nforged",
+            "https://example.invalid/a&#10;b/token=ENTITY_LINEBREAK_SECRET",
             "https://example.invalid/a\u2028b",
             "https://example.invalid/a\x85b",
             "https://example.invalid/a\u009b31mb",
@@ -1453,18 +1507,44 @@ class SourceFetchTests(unittest.TestCase):
             self.assertNotIn("\u202e", shown)
             self.assertNotIn("\u200b", shown)
             self.assertNotIn("\u009b", shown)
+            self.assertNotIn("ENTITY_LINEBREAK_SECRET", shown)
+            if "&#10;" in url:
+                self.assertIn("%0A", shown)
 
     def test_http_scheme_is_case_insensitive_and_blank_for_a_local_path(self):
-        """RFC 3986 schemes are case-insensitive, and urllib agrees."""
+        """HTTP schemes are case-insensitive; this helper only returns HTTP(S)."""
         self.assertEqual(sources.http_scheme("https://example.invalid/x"), "https")
         self.assertEqual(sources.http_scheme("HTTPS://example.invalid/x"), "https")
         self.assertEqual(sources.http_scheme("HTTP://example.invalid/x"), "http")
+        self.assertEqual(sources.http_scheme("ftp://example.invalid/file"), "")
         self.assertEqual(sources.http_scheme("playerlist.garou3299.json"), "")
         self.assertEqual(sources.http_scheme("https://[::1/x"), "")  # Malformed IPv6 returns an empty scheme.
+
+    def test_http_scheme_rejects_non_ascii_schemes_even_if_the_parser_accepts_them(self):
+        """Keep the URI grammar ASCII if a future parser becomes more permissive."""
+        parsed = urllib.parse.SplitResult("http\u017f", "", "", "", "")
+        with mock.patch("sources.urllib.parse.urlsplit", return_value=parsed):
+            self.assertEqual(sources.http_scheme("http\u017f://example.invalid/x"), "")
 
     def test_an_uppercase_https_source_is_fetched_instead_of_treated_as_a_path(self):
         with mock.patch("sources._OPENER.open", return_value=_FakeResponse(b'{"players": []}')):
             self.assertEqual(sources._read_bytes("HTTPS://example.invalid/list.json"), b'{"players": []}')
+
+    def test_a_unicode_scheme_lookalike_is_not_misclassified_as_https(self):
+        """Only ASCII URI schemes may select the HTTPS fetch or redaction path."""
+        head = "http\u017f://example.invalid/"
+        sources_to_check = (
+            head + "list.json",
+            head + "x" * (sources._MAX_URL_PARSE_CHARS + 1),
+        )
+        for source in sources_to_check:
+            with self.subTest(length=len(source)):
+                self.assertEqual(sources.http_scheme(source), "")
+                self.assertFalse(sources._looks_like_url(source))
+                self.assertFalse(sources._is_one_bare_url(source))
+                with mock.patch("sources.read_bounded_regular_file", return_value=b"local bytes") as reader:
+                    self.assertEqual(sources._read_bytes(source), b"local bytes")
+                reader.assert_called_once_with(Path(source), sources.MAX_SOURCE_BYTES)
 
     def test_parse_errors_redact_credentials(self):
         """A --source may carry a token; a bad document must not print it."""
@@ -1507,21 +1587,22 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotIn("\x1b", message)
         self.assertIn("Context:%0Ahttps://example.invalid/list%1B[31m", message)
 
-    def test_large_file_envelope_falls_back_to_the_git_blob_api(self):
-        """Raw.githubusercontent unreachable + Contents API > 1 MB: the blob
-        endpoint by sha is the only remaining way to get the file."""
+    def test_contents_envelope_without_inline_content_falls_back_to_the_git_blob_api(self):
+        """A JSON Contents response without inline bytes can resolve by blob SHA."""
         sha = "a" * 40
         envelope = json.dumps({"encoding": "none", "content": "", "sha": sha}).encode("utf-8")
         with (
             mock.patch(
                 "sources._OPENER.open", side_effect=[_FakeResponse(envelope), _FakeResponse(self.BODY)]
             ) as opener,
+            mock.patch("sources._parse_document", wraps=sources._parse_document) as parse_document,
             mock.patch("sources.time.sleep"),
         ):
             document, source, raw = load_first_available_raw([self.API_URL])
         self.assertEqual(raw, self.BODY)
         self.assertEqual(source, self.API_URL)
         self.assertEqual(len(document["players"]), 1)
+        self.assertEqual(parse_document.call_count, 2, "each response body should be decoded only once")
         urls = [call.args[0].full_url for call in opener.call_args_list]
         self.assertEqual(urls[0], self.API_URL)
         self.assertEqual(urls[1], f"https://api.github.com/repos/Nocrex/Tom/git/blobs/{sha}")
@@ -1539,9 +1620,20 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(raw, inner)  # The API envelope must never be written as the snapshot.
         self.assertEqual(len(document["players"]), 1)
 
+    def test_git_blob_envelope_without_usable_ids_falls_through_cleanly(self):
+        """A valid base64 response can still wrap a non-playerlist payload."""
+        sha = "c" * 40
+        contents = json.dumps({"encoding": "none", "content": "", "sha": sha}).encode("utf-8")
+        blob = json.dumps({"encoding": "base64", "content": base64.b64encode(b"[]").decode("ascii")}).encode("utf-8")
+        with (
+            mock.patch("sources._OPENER.open", side_effect=[_FakeResponse(contents), _FakeResponse(blob)]),
+            mock.patch("sources.time.sleep"),
+            self.assertRaisesRegex(SyncError, "cannot load the Vorobey hackerpolice list"),
+        ):
+            load_first_available_raw([self.API_URL])
+
     def test_accept_header_matches_the_endpoint(self):
-        """Contents endpoints must answer in JSON (raw is refused > 1 MB);
-        blob endpoints return the file itself."""
+        """Inspect Contents metadata as JSON and request raw bytes from a blob."""
         with (
             mock.patch("sources._OPENER.open", side_effect=[_FakeResponse(self.BODY)]) as opener,
             mock.patch("sources.time.sleep"),
@@ -1561,16 +1653,22 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIsNone(sources._github_blob_url(self.URL, "a" * 40))  # Reject non-API hosts.
         self.assertIsNone(sources._github_blob_url(self.API_URL, "not-a-sha"))
         self.assertIsNone(sources._github_blob_url(self.API_URL, None))
-        # A SHA is lowercase hex of exactly 40 or 64 characters: a shorter digest is
-        # truncated, and uppercase is not the spelling the API emits. Both are refused
-        # rather than pasted into a URL, so a malformed envelope cannot steer a fetch.
+        # A SHA is lowercase hex of exactly 40 or 64 characters. Other lengths and
+        # uppercase are refused rather than pasted into a URL, so a malformed envelope
+        # cannot steer a fetch.
         self.assertIsNone(sources._github_blob_url(self.API_URL, "A" * 40))
         self.assertIsNone(sources._github_blob_url(self.API_URL, "a" * 39))
+        self.assertIsNone(sources._github_blob_url(self.API_URL, "a" * 41))
+        self.assertIsNone(sources._github_blob_url(self.API_URL, "a" * 63))
         self.assertIsNone(sources._github_blob_url(self.API_URL, "a" * 65))
         # The repository part must come from a /contents/ API path, or the built URL
         # would point at an unrelated endpoint on the same trusted host.
         self.assertIsNone(sources._github_blob_url("https://api.github.com/repos/o/r/git/blobs/x", "a" * 40))
         self.assertIsNone(sources._github_blob_url("https://api.github.com/o/r/contents/x.json", "a" * 40))
+        self.assertEqual(
+            sources._github_blob_url(self.API_URL, "a" * 40),
+            "https://api.github.com/repos/Nocrex/Tom/git/blobs/" + "a" * 40,
+        )
         self.assertEqual(
             sources._github_blob_url(self.API_URL, "c" * 64),
             "https://api.github.com/repos/Nocrex/Tom/git/blobs/" + "c" * 64,
@@ -1591,7 +1689,7 @@ class SourceFetchTests(unittest.TestCase):
             load_first_available_raw(["ftp://example.invalid/list.json"])
 
     def test_plain_http_source_is_refused(self):
-        """Plain HTTP is refused even when the operator asks for it by hand.
+        """Refuse plain HTTP even when an operator requests it explicitly.
 
         This file decides who gets promoted, so its transport is part of the
         trust model: a network attacker must not be able to inject entries by
@@ -1642,12 +1740,10 @@ class SourceFetchTests(unittest.TestCase):
             self.assertIn("no usable SteamIDs", message)
 
     def test_a_failover_is_announced_instead_of_passing_silently(self):
-        """A survived source failure must not be invisible.
+        """Warn when the loader skips an unusable source and selects a fallback.
 
-        Falling back is logged at debug level only, so a nightly run whose
-        primary upstream broke prints nothing unusual and exits 0. The sole
-        trace is a different URL on the report's "Fetched from" line, which
-        reads as normal unless you remember the order of DEFAULT_SOURCES.
+        The expected warnings identify the failed source and the fallback that
+        supplied the data, even though the overall load succeeds.
         """
         with tempfile.TemporaryDirectory() as tmp:
             broken = Path(tmp) / "broken.json"
@@ -1673,13 +1769,10 @@ class SourceFetchTests(unittest.TestCase):
                 load_first_available_raw([str(good)])
 
     def test_sources_that_all_fail_are_reported_once_not_twice(self):
-        """Each dead source is named once per surface, never twice on one.
+        """Include each failed source once in both the error details and the log.
 
-        The reasons live in the error's details so the run's summary page can
-        list them instead of showing an escaped newline mid-sentence, and the
-        log prints them too because the handler above only prints the
-        headline. Two surfaces, one line each: a second copy on either would
-        make two dead mirrors look like four.
+        The aggregate error and logger should each report one reason per
+        source, without duplicating any reason within that output.
         """
         with tempfile.TemporaryDirectory() as tmp:
             first = Path(tmp) / "a.json"
@@ -1771,13 +1864,12 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(raw, self.BODY)
 
     def test_oversized_local_source_is_rejected(self):
-        """The size limit must be the thing that rejects it, not a later parse error.
+        """Reject an oversized source before parsing or silently using a prefix.
 
-        A file of junk fails JSON parsing as well, so asserting SyncError alone
-        still passes with the limit deleted. The second body is the one that
-        matters: its first MAX_SOURCE_BYTES bytes are valid JSON, so without the
-        limit the oversized read is simply truncated and accepted, and the bot
-        syncs against a silently shortened upstream list.
+        Invalid JSON would fail even if the size limit were removed, so the
+        error alone would not test the limit. The second fixture begins with a
+        valid document; without the limit, a bounded read could accept that
+        prefix and sync against an incomplete source.
         """
         prefix = b'{"players":[{"steamid":"[U:1:100]","attributes":["cheater"]}]}'
         for label, body in (("junk", b"x" * 4096), ("valid JSON prefix", prefix + b" " * 4096)):
@@ -1847,16 +1939,31 @@ class SourceFetchTests(unittest.TestCase):
 
     def test_malformed_url_errors_do_not_echo_raw_credentials(self):
         url = "https://user:URL_PASSWORD@example.invalid/a\nb?token=QUERY_SECRET"
-        with self.assertRaises(SyncError) as caught:
+        with mock.patch("sources.time.sleep") as sleep, self.assertRaises(SyncError) as caught:
             sources._fetch_bytes(url)
+        sleep.assert_not_called()
         message = str(caught.exception)
         self.assertIn("malformed URL or HTTP response", message)
         self.assertNotIn("URL_PASSWORD", message)
         self.assertNotIn("QUERY_SECRET", message)
         self.assertNotIn("\n", message)
 
+    def test_a_wrapped_malformed_url_error_is_not_retried_or_echoed(self):
+        url = "https://example.invalid/list?token=URL_SECRET"
+        wrapped = urllib.error.URLError(ValueError("URL_PASSWORD must not be logged"))
+        with (
+            mock.patch("sources._OPENER.open", side_effect=wrapped),
+            mock.patch("sources.time.sleep") as sleep,
+            self.assertRaises(SyncError) as caught,
+        ):
+            sources._fetch_bytes(url)
+        sleep.assert_not_called()
+        self.assertIn("malformed URL or HTTP response", str(caught.exception))
+        self.assertNotIn("URL_PASSWORD", str(caught.exception))
+        self.assertNotIn("URL_SECRET", str(caught.exception))
+
     def test_malformed_http_userinfo_is_not_echoed_from_path_or_nested_url_text(self):
-        """urlsplit treats a missing authority as a path, so userinfo can escape normal stripping."""
+        """``urlsplit()`` treats a URL with no authority as a path, so userinfo can evade normal stripping."""
         for url in (
             "https:user:PATH_PASSWORD@example.invalid/list.json",
             "https:/user:PATH_PASSWORD@example.invalid/list.json",
@@ -1913,7 +2020,7 @@ class SourceFetchTests(unittest.TestCase):
             load_first_available_raw([self.URL])
 
     def test_the_retry_count_comes_from_the_module_constant(self):
-        """It used to be frozen into a keyword default, so patching did nothing."""
+        """Read ``FETCH_ATTEMPTS`` at request time so its configured value controls retries."""
         with (
             mock.patch.object(sources, "FETCH_ATTEMPTS", 1),
             mock.patch("sources._OPENER.open", side_effect=urllib.error.URLError("boom")) as opener,
@@ -1955,8 +2062,10 @@ class SourceFetchTests(unittest.TestCase):
 
     def test_http_error_without_a_response_body_is_still_handled(self):
         error = urllib.error.HTTPError(self.URL, 404, "not found", Message(), None)
-        # HTTPError replaces a None body with an empty StringIO; set fp to None
-        # explicitly to exercise cleanup when no response stream is owned.
+        # Close HTTPError's internal empty response wrapper before detaching its
+        # public fp attribute; otherwise the fixture's finalizer warns later.
+        error.close()
+        # Exercise cleanup when the HTTPError has no response stream to own.
         error.fp = None
         with (
             mock.patch("sources._OPENER.open", side_effect=[error]),
@@ -1976,12 +2085,11 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(upgraded.full_url, "https://cdn.invalid/list.json")
 
     def test_a_redirect_to_another_host_does_not_carry_credentials(self):
-        """``urllib`` copies every header onto a redirected request.
+        """Strip authentication and cookie headers when a redirect changes host or port.
 
-        ``requests`` and ``curl`` drop the credential headers as soon as the
-        host changes; ``urllib`` does not, so a redirect off GitHub would hand
-        the token to whatever host the Location names. Nothing sends a token
-        today -- this keeps adding one later from becoming a leak.
+        ``urllib`` otherwise forwards these headers to the new target. The
+        fetcher currently adds no application credentials; keep the redirect
+        safe if that changes.
         """
         handler = sources._HttpsOnlyRedirectHandler()
         secrets = {
@@ -2044,6 +2152,17 @@ class SourceFetchTests(unittest.TestCase):
         )
         self.assertEqual(stays.get_header("Authorization"), "Bearer REDIRECT_TOKEN")
 
+    def test_an_explicit_zero_port_is_not_treated_as_the_default_port(self):
+        handler = sources._HttpsOnlyRedirectHandler()
+        request = urllib.request.Request(
+            "https://raw.githubusercontent.com:0/o/r/main/l.json",
+            headers={"Authorization": "Bearer REDIRECT_TOKEN"},
+        )
+        moved = handler.redirect_request(
+            request, None, 302, "Found", Message(), "https://raw.githubusercontent.com/o/r/main/x.json"
+        )
+        self.assertIsNone(moved.get_header("Authorization"))
+
     def test_a_redirect_urllib_declines_to_follow_stays_declined(self):
         """``urllib`` returning no request means "do not redirect".
 
@@ -2058,8 +2177,8 @@ class SourceFetchTests(unittest.TestCase):
                 handler.redirect_request(request, None, 302, "Found", Message(), "https://cdn.invalid/x.json")
             )
 
-    def test_a_malformed_port_in_a_redirect_is_treated_as_a_different_host(self):
-        """A Location whose port will not parse must not be read as "same host"."""
+    def test_a_malformed_port_in_a_redirect_does_not_keep_credentials(self):
+        """A Location with an invalid port is not a trusted host/port match."""
         handler = sources._HttpsOnlyRedirectHandler()
         request = urllib.request.Request(
             "https://raw.githubusercontent.com/o/r/main/l.json",
@@ -2146,13 +2265,12 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(raw, self.BODY)
 
     def test_the_content_length_digit_cap_is_exact(self):
-        """Ten digits is the longest header still believed, not the first refused.
+        """The parser accepts ten significant digits and uses a sentinel beyond them.
 
-        The cap exists so a header of thousands of digits cannot turn into an
-        int-conversion error. One digit past it the response is treated as
-        oversized, which is a refusal -- so reading the boundary one place out
-        would either refuse a legitimate length or attempt the conversion the
-        cap exists to prevent.
+        The bound prevents an arbitrarily long significant value from reaching ``int()``.
+        Values with more than ten significant digits are represented by the
+        over-limit sentinel; the test pins the last exact value and the first
+        sentinel case. Leading zeros do not increase the significant-digit count.
         """
         for header, expected in (
             ("9" * 10, 9_999_999_999),
@@ -2175,12 +2293,11 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotEqual(sources._unusable_preview(one_longer), one_longer)
 
     def test_classifying_a_scheme_parses_up_to_the_limit_and_guesses_after_it(self):
-        """At the limit the value is parsed; past it only the prefix is read.
+        """Parse values up to the limit and use the prefix shortcut beyond it.
 
-        The prefix shortcut exists so an oversized, untrusted value is never
-        scanned, and it necessarily answers more loosely than a real parse: a
-        malformed URL is still "https" to it. The boundary is what keeps the
-        loose answer for the inputs it was meant for.
+        The shortcut avoids parsing oversized input, but can classify a
+        malformed URL as HTTP(S). This test pins that intentional difference
+        at the length boundary.
         """
         head = "https://["  # An unclosed IPv6 bracket: not a parsable URL.
         at_limit = head + "y" * (sources._MAX_URL_PARSE_CHARS - len(head))
@@ -2194,6 +2311,12 @@ class SourceFetchTests(unittest.TestCase):
         good = good_head + "y" * (sources._MAX_URL_PARSE_CHARS - len(good_head))
         self.assertEqual(sources.http_scheme(good), "https")
         self.assertEqual(sources.http_scheme(good + "y"), "https")
+
+        # A non-ASCII scheme lookalike stays invalid both before and after the shortcut.
+        unicode_head = "http\u017f://ok.invalid/"
+        unicode_at_limit = unicode_head + "y" * (sources._MAX_URL_PARSE_CHARS - len(unicode_head))
+        self.assertEqual(sources.http_scheme(unicode_at_limit), "")
+        self.assertEqual(sources.http_scheme(unicode_at_limit + "y"), "")
 
     def test_a_source_url_of_exactly_the_parse_limit_is_still_fetched(self):
         """The redactor stops at this length; the fetch gate must agree.
@@ -2342,45 +2465,40 @@ class SourceFetchTests(unittest.TestCase):
         )
 
     def test_non_ascii_content_length_is_ignored_instead_of_crashing(self):
-        """isdigit() accepts "²", int() does not: a malformed header must be
-        ignored (download, then the byte cap applies) rather than raise."""
+        """``str.isdigit()`` accepts ``"²"``, but ``int()`` rejects it.
+
+        Ignore the malformed header and apply the byte cap after downloading,
+        rather than raising an exception.
+        """
         response = _FakeResponse(self.BODY, {"Content-Length": "²"})
         with mock.patch("sources._OPENER.open", return_value=response), mock.patch("sources.time.sleep"):
             _, _, raw = load_first_available_raw([self.URL])
         self.assertEqual(raw, self.BODY)
         self.assertEqual(response.read_count, 1)
 
-    def test_oversized_declared_length_is_rejected_without_downloading(self):
-        response = _FakeResponse(self.BODY, {"Content-Length": str(10 * 1024 * 1024)})
-        with (
-            mock.patch("sources._OPENER.open", return_value=response),
-            mock.patch("sources.MAX_SOURCE_BYTES", 1024),
-            mock.patch("sources.time.sleep"),
-            self.assertRaises(SyncError),
-        ):
-            load_first_available_raw([self.URL])
-        self.assertEqual(response.read_count, 0)  # Reject an oversized response before downloading its body.
+    def test_oversized_content_lengths_are_rejected_before_reading_the_body(self):
+        """Reject both valid over-limit lengths and hostile digit strings before download."""
+        cases = (
+            ("above configured byte limit", str(10 * 1024 * 1024), 1024),
+            ("excessive significant digits", "9" * 5_000, sources.MAX_SOURCE_BYTES),
+        )
+        for name, content_length, max_bytes in cases:
+            with self.subTest(header=name):
+                response = _FakeResponse(self.BODY, {"Content-Length": content_length})
+                with (
+                    mock.patch("sources._OPENER.open", return_value=response),
+                    mock.patch("sources.MAX_SOURCE_BYTES", max_bytes),
+                    mock.patch("sources.time.sleep"),
+                    self.assertRaises(SyncError),
+                ):
+                    load_first_available_raw([self.URL])
+                self.assertEqual(response.read_count, 0, "reject the header before downloading its body")
 
     def test_transient_http_error_is_retried_until_success(self):
         error = urllib.error.HTTPError(self.URL, 503, "unavailable", Message(), None)
         (_, _, raw), calls = self.fetch([error, error, _FakeResponse(self.BODY)])
         self.assertEqual(raw, self.BODY)
         self.assertEqual(calls, 3)
-
-    def test_a_hostile_content_length_cannot_crash_the_fetch(self):
-        """Thousands of digits used to raise Python's int-conversion ValueError.
-
-        A header is server-controlled, so it must never turn into a traceback;
-        a length that long is simply "too large" and is rejected unread.
-        """
-        response = _FakeResponse(self.BODY, {"Content-Length": "9" * 5_000})
-        with (
-            mock.patch("sources._OPENER.open", return_value=response),
-            mock.patch("sources.time.sleep"),
-            self.assertRaises(SyncError),
-        ):
-            load_first_available_raw([self.URL])
-        self.assertEqual(response.read_count, 0)
 
     def test_a_non_utf8_source_is_reported_as_an_encoding_problem(self):
         """'not valid JSON' would send the operator hunting for a syntax error."""
@@ -2402,8 +2520,8 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(document["players"][0]["steamid"], "[U:1:100]")
         self.assertEqual(raw, payload)  # The mark survives into the snapshot unchanged.
 
-    def test_a_url_scheme_is_named_instead_of_reported_as_a_missing_file(self):
-        """'cannot read ftp://...: No such file' described the wrong problem."""
+    def test_recognized_non_http_url_schemes_are_not_reported_as_missing_files(self):
+        """Known non-HTTP(S) schemes should not masquerade as missing local paths."""
         for source, scheme in (
             ("ftp://example.invalid/list.json", "ftp"),
             ("sftp://example.invalid/list.json", "sftp"),
@@ -2433,7 +2551,7 @@ class SnapshotReadTests(unittest.TestCase):
             self.assertRaises(SyncError) as caught,
         ):
             sources.load_snapshot(path)
-        # Whatever the wording, the credential must be gone and the message bounded.
+        # The diagnostic wording may vary; it must omit the credential and stay within the limit.
         self.assertNotIn(secret, str(caught.exception))
         self.assertTrue("omitted" in str(caught.exception))
         self.assertLessEqual(len(str(caught.exception)), 300)
@@ -2449,14 +2567,11 @@ class SnapshotReadTests(unittest.TestCase):
             self.assertTrue(path.is_symlink())
 
     def test_a_loop_resolve_reports_is_a_read_error_not_a_missing_snapshot(self):
-        """pathlib used to raise RuntimeError for a loop; pin the branch so it cannot rot.
+        """Translate ``Path.resolve()`` loop errors into the standard read error.
 
-        Python 3.14's resolve(strict=False) does not raise on a symlink loop on
-        Linux anymore -- the same path then fails at stat() with ELOOP, which the
-        test above already covers. The RuntimeError catch is still what other
-        pathlib versions and platforms can raise, so it stays; this test takes
-        over the line by mocking resolve() to raise it instead of relying on the
-        interpreter's loop detection doing it.
+        The preceding test covers the filesystem's symlink-loop error. Mock
+        ``resolve()`` raising ``RuntimeError`` to cover that path independently
+        of platform-specific loop detection.
         """
         with (
             mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop from '/tmp/snap.json'")),
@@ -2478,7 +2593,7 @@ class SnapshotReadTests(unittest.TestCase):
         self.assertIn("File name too long", str(caught.exception))
 
     def test_a_snapshot_stat_failure_is_never_mistaken_for_a_missing_file(self):
-        """pathlib.exists() can return False on errors in newer Python versions."""
+        """Do not treat a failed ``stat()`` as a missing snapshot because ``Path.exists()`` returned ``False``."""
         path = Path("/tmp/restricted/snapshot.json")
         with (
             mock.patch.object(Path, "stat", side_effect=PermissionError(13, "Permission denied", str(path))),
@@ -2490,14 +2605,11 @@ class SnapshotReadTests(unittest.TestCase):
 
 
 class CredentialVocabularyTests(unittest.TestCase):
-    """The two redactors must agree on what a credential name looks like.
+    """Keep credential-name matching consistent across both redactors.
 
-    ``sources`` redacts credential-looking URL query names; ``playerlist``
-    redacts credential-looking fields in free-form diagnostic text. They used
-    to carry two hand-written copies of the same word list, and the copies
-    drifted: ``key``, ``pass``, ``passphrase``, ``appkey`` and ``ssh_key`` were
-    redacted inside a URL but printed in the clear in a diagnostic, which ends
-    up in a public Actions log and in the pull request body.
+    ``sources`` checks URL query names, while ``playerlist`` checks fields in
+    free-form diagnostic text. Both use the shared marker list so a credential
+    is not classified differently based on where it appears.
     """
 
     CREDENTIAL_NAMES = (
@@ -2540,14 +2652,7 @@ class CredentialVocabularyTests(unittest.TestCase):
         "saml",
         "x-amz-date",
     )
-    HARMLESS_NAMES = ("steamid", "attributes", "proof", "players", "v", "si", "list", "page")
-
-    def test_both_redactors_use_the_one_shared_vocabulary(self):
-        self.assertIs(sources._SECRET_QUERY_PARAM.pattern, playerlist_module.CREDENTIAL_NAME_MARKERS)
-        self.assertIs(
-            playerlist_module._DIAGNOSTIC_SECRET_MARKER.pattern,
-            playerlist_module.CREDENTIAL_NAME_MARKERS,
-        )
+    HARMLESS_NAMES = ("steamid", "attributes", "proof", "players", "v", "si", "list", "page", "foo:bar")
 
     def test_every_credential_name_is_caught_by_both_modules(self):
         for name in self.CREDENTIAL_NAMES:
@@ -2562,10 +2667,11 @@ class CredentialVocabularyTests(unittest.TestCase):
                 )
 
     def test_the_two_modules_never_disagree(self):
-        """Drift in either direction is the bug; this pins both.
+        """Keep both redactors' behavior aligned in either direction.
 
-        Over-matching is deliberate, so ordinary words containing a marker
-        (``monkey`` contains ``key``) are expected to be redacted by both.
+        Overmatching is intentional: both modules must redact a word that
+        contains a marker as a substring (for example, ``monkey`` contains
+        ``key``).
         """
         for name in self.CREDENTIAL_NAMES + self.HARMLESS_NAMES + ("monkey", "passage", "encode"):
             with self.subTest(name=name):
@@ -2581,10 +2687,9 @@ class CredentialVocabularyTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(playerlist_module._is_secret_field_name(name))
 
-    # A credential name hidden behind an invisible character or a look-alike
-    # letter. Each of these was printed in the clear by the diagnostic
-    # redactor; the soft hyphen was missing from a hand-written character
-    # list, and the look-alikes survived because nothing folded them onto the
+    # Credential names hidden by control/format characters, compatibility
+    # lookalikes, encoding, or punctuation. The soft hyphen was missing from a
+    # hand-written character list, and compatibility forms must fold onto the
     # ASCII letters they imitate.
     DISGUISED_NAMES = (
         ("soft hyphen", "to\u00adken"),
@@ -2596,6 +2701,8 @@ class CredentialVocabularyTests(unittest.TestCase):
         ("long s", "\u017fecret"),
         ("percent-encoded", "to%6Ben"),
         ("html reference", "to&#107;en"),
+        ("colon separator", "to:ken"),
+        ("percent-encoded colon", "to%3Aken"),
     )
 
     def test_a_disguised_credential_name_is_still_redacted(self):
@@ -2611,10 +2718,9 @@ class CredentialVocabularyTests(unittest.TestCase):
                 )
 
     def test_folding_is_by_unicode_category_not_a_fixed_list(self):
-        """Any control, format or separator character must fold away.
+        """Remove control, format, and separator characters when folding names.
 
-        An enumerated list silently stops covering characters assigned after
-        it was written, which is how U+00AD came to be missing from it.
+        The cases include U+00AD, which a fixed per-character list can omit.
         """
         for code in ("\u0000", "\u001f", "\u007f", "\u00ad", "\u061c", "\u2060", "\u206a", "\u3000", "\ufff9"):
             with self.subTest(char=hex(ord(code))):

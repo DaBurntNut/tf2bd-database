@@ -1,38 +1,49 @@
 #!/usr/bin/env python3
 """Sync a TF2BD playerlist against the Vorobey hackerpolice list.
 
-Promotes matching entries (suspicious/racist -> cheater) and, with
-``--demote``, removes cheater from entries that DISAPPEARED upstream.
+Promotes eligible local matches (suspicious/racist -> cheater) and, with
+``--demote``, demotes snapshot-confirmed removals: a ``cheater`` entry loses
+that tag if it also has ``racist``; otherwise the whole entry is dropped.
 
-Demotion is snapshot-based, never "absent from the current list": an ID is
-only demoted if it is in the previous snapshot (``--snapshot``, default
-``snapshot/playerlist.vorobey-hackerpolice.json``) AND missing from the
-current list. Cheaters this database added manually -- never listed by
-Vorobey at all -- are therefore never touched. When it is safe and the
-upstream bytes differ, the snapshot is refreshed with the RAW BYTES of the
-current file (an exact replica, never decoded/re-serialized) alongside the
-database. Pull-request mode proposes both together; manual direct-commit mode
-publishes both together on the default branch.
+Demotion is snapshot-based, never just "absent from the current list": an ID
+is a removal candidate only if it is in the previous snapshot (``--snapshot``,
+default ``snapshot/playerlist.vorobey-hackerpolice.json``) and absent from the
+current usable-ID index. IDs outside the previous snapshot are not candidates,
+regardless of how a local entry was created. On a non-dry run, when it is
+safe to advance and ``--no-update-snapshot`` is not set, differing upstream
+file-content bytes refresh the snapshot. The loader decodes a separate UTF-8
+view for parsing but passes the retained bytes through unchanged, so the
+snapshot is an exact copy of the upstream file rather than a re-serialized
+document. Pull-request mode proposes the resulting file changes; manual
+direct-commit mode publishes them on the default branch. A held-back snapshot
+remains unchanged even if other safe database changes are published.
 
-The snapshot is deliberately NOT advanced when the removals it found could
-not be applied -- demotion disabled (``--demote`` missing) or vetoed by the
-mass-demotion guard -- because advancing it would forget those removals.
-Unusable rows upstream are reported in the pull request, never used to veto.
+The snapshot is not advanced when the run cannot apply removals it found:
+demotion is disabled (``--demote`` is absent) or the mass-demotion guard
+vetoes them. Advancing the snapshot would remove those IDs from the next diff,
+so later runs could no longer prove them as removal candidates.
+Unusable upstream rows appear in the run report (pull request body or job
+summary). Their previews do not identify intended removals or add a separate
+veto to the candidate set; the usual mass-demotion safeguards still apply.
 
-The report (pull request body / job summary) lists every SteamID that
-disappeared from the upstream list since the previous snapshot, as a
-``| SteamID | Profile Link | SteamHistory |`` table -- the upstream list
-stores no player names, so each ID is shown with its Steam profile
-permalink and its SteamHistory page.
+When a previous snapshot exists, the report (pull request body / job summary)
+counts every distinct ID in its difference with the current usable-ID index;
+on the first run, all current usable IDs count as added. The
+``| SteamID | Profile Link | SteamHistory |`` table lists up to 300 removed IDs,
+or fewer when the body budget requires; an overflow note counts rows omitted
+by the table cap. If the report still exceeds the byte budget, a final cut
+adds a truncation note, preferring the last available line boundary but
+falling back within a line if needed; it can omit later content. The removed-ID
+table lists SteamIDs rather than player names; each row includes a
+Steam profile permalink and a SteamHistory page.
 
 Usage:
     python3 scripts/sync_vorobey_hackerpolice.py --dry-run
     python3 scripts/sync_vorobey_hackerpolice.py --report out.md
     python3 scripts/sync_vorobey_hackerpolice.py --demote --report out.md
 
-Exit codes: 0 = success, 2 = refused or failed (an unusable database or
-upstream list, paths that alias each other, or output that cannot be written),
-130 = interrupted (Ctrl-C).
+Exit codes: 0 = success; 2 = command-line usage error or handled sync/I/O
+failure; 130 = interrupted (Ctrl-C).
 """
 
 from __future__ import annotations
@@ -64,7 +75,7 @@ from playerlist import (
     write_error_message,
 )
 from policy import Change, sync
-from report import RunInfo, plural, render_report
+from report import RunInfo, diagnostic_code, plural, render_report
 from sources import (
     DEFAULT_SOURCES,
     HackerpoliceIndex,
@@ -84,25 +95,21 @@ LOGGER = logging.getLogger("sync_vorobey_hackerpolice")
 DEFAULT_DATABASE = "playerlist.garou3299.json"
 DEFAULT_SNAPSHOT = "snapshot/playerlist.vorobey-hackerpolice.json"
 
-# Enough detail on a failed run's summary page to act on, without reprinting a
-# broken file. validate() caps how many messages it ever keeps; this caps how
-# many of those the page prints.
+# Limit failure details appended to the job summary. Validation caps retained
+# messages separately; this also bounds other detail sequences.
 MAX_SUMMARY_DETAILS = 20
 
-# Veto demotion if removals exceed both the minimum count and fraction thresholds.
+# Snapshot-relative safeguard: require both a minimum count and fraction.
 MASS_DEMOTION_MIN_IDS = 50
 MASS_DEMOTION_MAX_FRACTION = 0.2
-# Also veto when the removal would demote a large share of THIS database's own
-# demotable entries. The snapshot is an order of magnitude larger than the
-# database, so a purge of every demotable entry is still a small fraction of
-# the snapshot, and the snapshot-relative rule alone would let it pass. No
-# figures are quoted here: both files grow every run, so any would go stale.
+# Local-impact safeguard: prevent demoting a large share of snapshot-backed
+# cheater entries, even when the removals are a small fraction of the snapshot.
 MASS_DEMOTION_MAX_DATABASE_FRACTION = 0.25
 MASS_DEMOTION_MIN_DATABASE_IDS = 5
 
 
 def _one_line_message(value: str) -> str:
-    """Redact and flatten a message that quotes a path, escaping it exactly once."""
+    """Redact recognized secrets and return a bounded, one-line display message."""
     return playerlist.display_raw(redact_urls_in_text(value))
 
 
@@ -133,8 +140,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--demote",
         action="store_true",
-        help="remove cheater (or the whole entry) ONLY for SteamIDs that were in the previous snapshot "
-        "but are gone from the current hackerpolice list (off by default); while it is off, a run that "
+        help="remove cheater (or the whole entry) ONLY for SteamIDs in the previous snapshot but absent "
+        "from the current usable-ID index (off by default); while it is off, a run that "
         "finds removals leaves the snapshot untouched so they stay demotion candidates",
     )
     parser.add_argument(
@@ -143,27 +150,29 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_SNAPSHOT,
         metavar="PATH",
         help=f"previous hackerpolice snapshot used as the demotion baseline (default: {DEFAULT_SNAPSHOT}); "
-        "refreshed when the upstream bytes differ, as an exact verbatim copy",
+        "refreshed with the exact upstream bytes when safe to advance and they differ",
     )
     parser.add_argument(
         "--no-update-snapshot",
         dest="no_update_snapshot",
         action="store_true",
-        help="never refresh the snapshot (demotion candidates are then re-reported every run)",
+        help="never refresh the snapshot; pending removal candidates stay tied to the old baseline",
     )
     parser.add_argument(
         "--allow-mass-demotion",
         action="store_true",
-        help="override the mass-demotion veto (unusable rows upstream are reported, they never block demotion)",
+        help="override the mass-demotion veto (unusable rows are reported, not a separate demotion veto)",
     )
     verbosity = parser.add_mutually_exclusive_group()
-    verbosity.add_argument("-q", "--quiet", action="store_true", help="only print the Markdown summary")
+    verbosity.add_argument(
+        "-q", "--quiet", action="store_true", help="suppress informational logs; the report and errors still print"
+    )
     verbosity.add_argument("-v", "--verbose", action="store_true", help="log fetch attempts and index details")
     return parser
 
 
 def _open_github_output(path: str) -> TextIO:
-    """Open a regular GitHub output file for append without blocking on a special file."""
+    """Open a regular GitHub output file for append and reject nonregular files."""
     target = Path(path)
     try:
         existing = target.stat()
@@ -188,26 +197,40 @@ def _open_github_output(path: str) -> TextIO:
             os.close(fd)
 
 
-def _write_failure_summary(message: str, details: Sequence[str] = ()) -> None:
-    """Put the reason a blocked run stopped on the run's summary page.
+def _write_failure_summary(message: str, details: Sequence[str] = (), *, protected_paths: Sequence[Path] = ()) -> None:
+    """Put the reason a failed sync stopped on the run's summary page.
 
-    The summary step only prints a report, and a run that stops never writes
-    one, so a maintainer clicking the failed run lands on a blank page with
-    the reason buried in the raw step log.
+    The workflow appends a report to the summary only when that file exists.
+    A sync failure can happen before the report is written, so this helper
+    publishes the diagnostic instead of leaving it buried in the step log.
+    A later failure may occur after an earlier output was written, so the note
+    says only that some outputs may already have been written.
 
-    Never raises. This runs while the process is already failing, and a
-    second failure here would replace a precise diagnostic with a worse one.
+    Suppress expected output-path and write errors: this runs while the
+    process is already failing, and a second I/O failure must not replace the
+    original diagnostic with a worse one.
     """
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not path:
         return
-    # The message can quote the database, so bound it and keep it to one line.
-    lines = ["> [!CAUTION]", "> **The sync stopped. Nothing was written.**", ">", f"> {_one_line_message(message)}"]
+    summary_path = Path(path)
+    if any(_same_file(summary_path, protected) for protected in protected_paths):
+        return
+    # Diagnostics may contain source/database values; render them as bounded,
+    # redacted inline code so their content cannot become Markdown syntax.
+    lines = [
+        "> [!CAUTION]",
+        "> **The sync stopped. Some outputs may already have been written.**",
+        ">",
+        f"> {diagnostic_code(message)}",
+    ]
     if details:
         lines.append(">")
-        # Bounded: a broken file can produce one of these per entry.
-        lines.extend(f"> - {_one_line_message(detail)}" for detail in list(details)[:MAX_SUMMARY_DETAILS])
-        hidden = len(details) - MAX_SUMMARY_DETAILS
+        # Slice only the bounded prefix: copying all details here would defeat
+        # the output cap for a failure that carries a large sequence.
+        shown_details = details[:MAX_SUMMARY_DETAILS]
+        lines.extend(f"> - {diagnostic_code(detail)}" for detail in shown_details)
+        hidden = len(details) - len(shown_details)
         if hidden > 0:
             lines.append(f"> - ...and {hidden:,} more")
     with contextlib.suppress(OSError, ValueError), _open_github_output(path) as handle:
@@ -235,7 +258,7 @@ def _write_github_outputs(**outputs: str | int | bool) -> None:
 
 
 def _check_github_output() -> None:
-    """Refuse obvious ``$GITHUB_OUTPUT`` path failures before reading inputs.
+    """Check that ``$GITHUB_OUTPUT`` is appendable before reading inputs.
 
     Append-open catches a directory, special file, missing parent, and
     permission errors before network or database work begins. It cannot prove
@@ -306,7 +329,7 @@ def load_database(path: Path) -> tuple[PlayerList, str]:
 
 
 def _fsync_directory(directory: Path) -> None:
-    """Best-effort fsync of a directory so a rename survives an OS crash."""
+    """Attempt to flush directory metadata after a rename."""
     # Directory fsync is best-effort; some platforms do not support it.
     with contextlib.suppress(OSError):
         fd = os.open(directory, os.O_RDONLY)
@@ -317,12 +340,12 @@ def _fsync_directory(directory: Path) -> None:
 
 
 def _atomic_write_bytes(path: Path, data: bytes) -> None:
-    """Write bytes via a temp file in the same directory, then atomically replace.
+    """Atomically replace ``path`` with ``data`` using a same-directory temporary file.
 
-    A crash mid-write can never leave a half-written file behind, and the
-    bytes land on disk exactly as given -- this is what makes the snapshot
-    an exact replica of the upstream file (no encoding/newline translation
-    ever touches them).
+    The temporary file is flushed and synced before replacement, so a failed
+    write does not partially overwrite the destination. The supplied bytes are
+    written without encoding or newline conversion. Cleanup attempts to remove
+    the temporary file; a crash or cleanup failure may leave it behind.
     """
     # Resolve a symlink so the replacement lands on its target, not on the link itself.
     target = path
@@ -338,7 +361,9 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
     fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".tf2bd-sync-", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
-        with os.fdopen(fd, "wb") as handle:
+        handle = os.fdopen(fd, "wb")
+        fd = -1  # The file handle now owns the descriptor.
+        with handle:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())  # Fsync file contents before publishing the rename.
@@ -359,10 +384,15 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             mode = existing_mode
         tmp.chmod(mode)
         tmp.replace(target)
-        _fsync_directory(target.parent)  # Persist the rename.
+        _fsync_directory(target.parent)  # Best-effort flush of the rename metadata.
     finally:
-        # Always remove the temp file on exit; after a successful rename this is a no-op.
-        tmp.unlink(missing_ok=True)
+        if fd >= 0:
+            # fdopen() can fail before taking ownership; do not leak mkstemp's descriptor.
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        # Cleanup is best-effort so it cannot mask the write error or interruption.
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
 
 
 def write_database(path: Path, rendered: str, *, modified: bool, dry_run: bool) -> None:
@@ -383,12 +413,12 @@ def write_database(path: Path, rendered: str, *, modified: bool, dry_run: bool) 
 
 
 def write_snapshot(path: Path, raw: bytes, *, changed: bool, dry_run: bool) -> None:
-    """Overwrite the snapshot with the source's RAW bytes, if it changed.
+    """Overwrite the snapshot with the supplied source-file bytes, if changed.
 
-    The bytes are written verbatim -- never decoded, parsed or
-    re-serialized -- so after an update the snapshot is an exact replica of
-    the original upstream file, byte for byte. As above, whether it changed
-    is the caller's answer, not a second opinion formed here.
+    The loader parses a separate UTF-8 view but passes the retained file bytes
+    here. This function writes that buffer verbatim instead of serializing the
+    parsed document, preserving the upstream file exactly. As above, whether it
+    changed is the caller's answer, not a second opinion formed here.
     """
     if changed and not dry_run:
         try:
@@ -398,11 +428,10 @@ def write_snapshot(path: Path, raw: bytes, *, changed: bool, dry_run: bool) -> N
 
 
 def _log_outcome(changes: list[Change], path: Path, *, modified: bool, dry_run: bool) -> None:
-    """Log what the run did to the database, in the tense the run deserves.
+    """Log whether the database changed, needs normalization, or is unchanged.
 
-    The three outcomes are kept apart on purpose: nothing to do, a rewrite
-    that changed no tags, and a real set of changes. Each reads differently
-    under --dry-run, so a log line never claims a write that did not happen.
+    Dry-run messages describe proposed changes without claiming that files
+    were written.
     """
     count = len(changes)
     what = f"{count} {plural(count, 'entry', 'entries')}"
@@ -423,7 +452,7 @@ def _log_outcome(changes: list[Change], path: Path, *, modified: bool, dry_run: 
 
 
 def _same_file(first: Path, second: Path) -> bool:
-    """True if two paths name the same file (via symlink, hardlink, or ``..``)."""
+    """Return whether two paths resolve to the same location or existing file."""
     try:
         if first.resolve() == second.resolve():
             return True
@@ -434,8 +463,19 @@ def _same_file(first: Path, second: Path) -> bool:
 
 
 def _local_source_paths(args: argparse.Namespace) -> list[Path]:
-    """The ``--source`` values that name a file on disk rather than a URL."""
+    """Return ``--source`` values not classified as HTTP(S), for path guards."""
     return [Path(source) for source in args.source or [] if not http_scheme(source)]
+
+
+def _failure_summary_protected_paths(args: argparse.Namespace) -> tuple[Path, ...]:
+    """Paths the failure-summary append must not alias, even when a run stops early."""
+    protected = [Path(args.database), Path(args.snapshot), *_local_source_paths(args)]
+    if args.report:
+        protected.append(Path(args.report))
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        protected.append(Path(github_output))
+    return tuple(protected)
 
 
 def _reject_empty_paths(args: argparse.Namespace) -> None:
@@ -448,7 +488,7 @@ def _reject_empty_paths(args: argparse.Namespace) -> None:
 
 
 def _reject_report_aliases(args: argparse.Namespace, database_path: Path, snapshot_path: Path) -> None:
-    """The report is written first, so an aliased report path would destroy its own input."""
+    """Reject a report path that aliases an input, because the report is written first."""
     if not args.report:
         return
     report_path = Path(args.report)
@@ -458,7 +498,7 @@ def _reject_report_aliases(args: argparse.Namespace, database_path: Path, snapsh
 
 
 def _reject_source_aliases(args: argparse.Namespace, database_path: Path, snapshot_path: Path) -> None:
-    """Keep a local source from aliasing an input or output, especially the snapshot baseline."""
+    """Reject local sources that alias the database or snapshot paths."""
     for source in args.source or []:
         if http_scheme(source):
             continue
@@ -481,8 +521,27 @@ def _reject_github_output_aliases(args: argparse.Namespace, database_path: Path,
             raise SyncError(f"GITHUB_OUTPUT must not be the same file as {flag}")
 
 
+def _reject_github_summary_aliases(args: argparse.Namespace, database_path: Path, snapshot_path: Path) -> None:
+    """Keep the failure-summary append from overwriting inputs or other outputs."""
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if not summary:
+        return
+
+    protected = [("--database", database_path), ("--snapshot", snapshot_path)]
+    protected.extend(("--source", path) for path in _local_source_paths(args))
+    if args.report:
+        protected.append(("--report", Path(args.report)))
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        protected.append(("GITHUB_OUTPUT", Path(github_output)))
+
+    for flag, path in protected:
+        if _same_file(Path(summary), path):
+            raise SyncError(f"GITHUB_STEP_SUMMARY must not be the same file as {flag}")
+
+
 def _require_output_directories(args: argparse.Namespace, snapshot_path: Path) -> None:
-    """Fail before any work when an output directory is missing -- always a typo."""
+    """Require snapshot and report parent directories to exist before work begins."""
     outputs = [("--snapshot", snapshot_path)]
     if args.report:
         outputs.append(("--report", Path(args.report)))
@@ -492,14 +551,12 @@ def _require_output_directories(args: argparse.Namespace, snapshot_path: Path) -
 
 
 def _guard_paths(args: argparse.Namespace) -> tuple[Path, Path]:
-    """Refuse any arrangement where the tool would overwrite its own inputs.
+    """Validate input/output paths before the run reads or writes files.
 
-    Every check exists because each one is a real way to lose the database or
-    to make a run succeed while doing nothing: the report is written before
-    the database, so an aliased report path would destroy it; a --source
-    pointing at the database would compare the file with itself and then
-    rewrite it; and an output path in a directory that does not exist is a
-    typo, never a design case.
+    Rejects report aliases with the database, snapshot, or local sources;
+    database/snapshot aliases; local sources that alias either; and GitHub
+    output and job-summary aliases with any of them. Snapshot and report
+    parent directories must already exist.
     """
     _reject_empty_paths(args)
     database_path = Path(args.database)
@@ -509,6 +566,7 @@ def _guard_paths(args: argparse.Namespace) -> tuple[Path, Path]:
     _reject_report_aliases(args, database_path, snapshot_path)
     _reject_source_aliases(args, database_path, snapshot_path)
     _reject_github_output_aliases(args, database_path, snapshot_path)
+    _reject_github_summary_aliases(args, database_path, snapshot_path)
     _require_output_directories(args, snapshot_path)
     return database_path, snapshot_path
 
@@ -534,17 +592,17 @@ def _demotion_impact(
 ) -> tuple[int, int]:
     """Return ``(to_demote, at_risk)`` for this database, in entries.
 
-    ``at_risk`` is every entry carrying ``cheater`` that the PREVIOUS snapshot
-    lists -- the whole population upstream could ever demote. Entries upstream
-    never listed were added by hand and are never demoted, so counting them
-    would make the guard fire on runs that are actually harmless.
+    ``at_risk`` is every entry carrying ``cheater`` whose ID appears in the
+    PREVIOUS snapshot -- the whole population this policy could demote. Entries
+    whose IDs are outside that baseline are not candidates, regardless of how
+    they entered the database, so counting them would distort the guard.
 
-    ``to_demote`` is the part of that population this run would really change,
-    i.e. the ones among ``removed`` (previous snapshot minus the current list).
+    ``to_demote`` is the part of that population this run would change, i.e.
+    the entries among ``removed`` (previous snapshot minus the current list).
 
-    Measuring against the CURRENT index would be useless: demotion targets are
-    precisely the entries missing from it, so that denominator collapses to
-    zero exactly when a purge is largest and the guard is most needed.
+    Using the CURRENT index for ``at_risk`` would exclude the removed IDs this
+    guard needs to evaluate. The denominator must include the previous-snapshot
+    population that could be demoted.
     """
     players = database.get("players")
     if not isinstance(players, list):
@@ -567,17 +625,16 @@ def _demotion_impact(
 
 
 def _looks_like_mass_removal(removed: int, baseline: int, to_demote: int, at_risk: int) -> bool:
-    """True when these removals look like an upstream accident, not real news.
+    """Return whether either mass-demotion safety threshold is exceeded.
 
-    Two independent tests, because they catch different shapes of accident:
-
-    * the removals are a large share of the SNAPSHOT (upstream collapsed). This
-      measures ALL removals: upstream losing most of its list is a problem even
-      if this database happens to track few of them.
-    * the removals are a large share of what THIS database could lose. The
-      snapshot is much bigger than the database, so a purge of every tracked
-      cheater can still be a tiny fraction of the baseline and slip past the
-      first test.
+    The snapshot-relative check requires a nonzero ``baseline`` and
+    ``removed`` to exceed both ``MASS_DEMOTION_MIN_IDS`` and
+    ``MASS_DEMOTION_MAX_FRACTION * baseline``. The database-relative check
+    requires ``at_risk`` to be nonzero, ``to_demote`` to reach
+    ``MASS_DEMOTION_MIN_DATABASE_IDS``, and ``to_demote`` to exceed
+    ``MASS_DEMOTION_MAX_DATABASE_FRACTION * at_risk``. The first measures all
+    upstream removals; the second measures local entries that could be
+    demoted. Neither check determines whether the upstream list is incorrect.
     """
     if removed > MASS_DEMOTION_MIN_IDS and baseline and removed > MASS_DEMOTION_MAX_FRACTION * baseline:
         return True
@@ -602,16 +659,16 @@ def _plan_demotion(
     The snapshot is held back whenever removals could not be applied, so a
     skipped removal is never silently forgotten.
 
-    Demotion is decided by SteamID alone: a SteamID that is in the snapshot
-    and not in today's list has been withdrawn, and the owner's rule is that
-    it is demoted. Rows upstream whose SteamID cannot be read are reported
-    in the pull request, never used to veto an unrelated removal.
+    Demotion candidates are determined by SteamID alone: an ID in the previous
+    snapshot but absent from the current usable index is a removal candidate.
+    The sync does not infer why that ID is absent. It is demoted only when
+    ``--demote`` is enabled and the safety checks allow it. Unusable upstream
+    rows appear in the run report, but do not veto candidate removals.
 
     ``demotion_impact`` is ``(to_demote, at_risk)`` for this database (see
-    :func:`_demotion_impact`). It is a separate guard from the snapshot-relative
-    one because the snapshot is an order of magnitude larger than the database:
-    a removal that looks like a rounding error of the baseline can still wipe
-    out most of the database's tracked cheaters.
+    :func:`_demotion_impact`). It catches a large share of snapshot-backed
+    local entries being demoted even when those removals are a small share of
+    the upstream snapshot.
     """
     demotion_note: str | None = None
     # Hold the snapshot when demotion is vetoed, or skipped removals would be lost.
@@ -638,33 +695,23 @@ def _plan_demotion(
                 and _looks_like_mass_removal(len(removed), len(previous_index.by_steamid), *demotion_impact)
             ):
                 demotion_note = (
-                    # No count, and no percentage. Both are measured against a
-                    # snapshot deliberately frozen while demotions are paused,
-                    # so they only ever climb. Replayed 1,100 then 1,300 then
-                    # 400 missing on three nights: the third night lost the
-                    # fewest yet announced "1,700 ... 39%", up from "1,300 ...
-                    # 36%", reading as an escalation on the night the fault
-                    # began to settle. The two lines above give the figures
-                    # against a named baseline, where they cannot mislead.
-                    "skipped - SteamIDs have gone missing from the Vorobey hackerpolice list "
-                    "in bulk, which looks like a fault in that list, not real removals "
-                    # Name the control a maintainer can actually reach. This line
-                    # is read on a run page by someone who has never typed a
-                    # command, and "--allow-mass-demotion" is a dead end there:
-                    # the workflow offers the same thing as a checkbox, so say so
-                    # and keep the flag for anyone running it by hand.
+                    # Omit a count here because the snapshot stays frozen while
+                    # demotion is paused, so the missing-ID total can change with
+                    # the upstream list. The report header gives the current diff.
+                    "skipped - candidate removals exceed the mass-demotion safety thresholds; "
+                    "review the upstream change before applying them "
+                    # Name the workflow checkbox and the equivalent CLI flag so
+                    # maintainers can use the override from either interface.
                     '(to demote anyway: start this workflow again with "Allow mass demotion" '
                     "ticked, or pass --allow-mass-demotion by hand)"
                 )
                 LOGGER.warning("Demotion %s.", demotion_note)
                 removed = set()
                 update_snapshot = False
-                # Name the version the baseline is stuck at, right beside
-                # "not refreshed", which is where a reader asks "since when?".
-                # Dropped entirely when upstream does not stamp its file: a
-                # sentence that silently loses a few words beats one that
-                # prints a guess, and the stamp is their claim, not ours.
-                frozen_at = f" (still Vorobey's {previous_index.stamp} version)" if previous_index.stamp else ""
+                # Show the date-shaped substring parsed from the previous
+                # snapshot's title so readers can identify the baseline. It is
+                # not calendar-validated; omit it when no substring is present.
+                frozen_at = f" (snapshot title includes `{previous_index.stamp}`)" if previous_index.stamp else ""
                 snapshot_note = (
                     f"**not refreshed**{frozen_at} - demotion was skipped, so these removals stay demotion candidates"
                 )
@@ -685,14 +732,15 @@ def _plan_demotion(
 
 
 def run(args: argparse.Namespace) -> int:
-    """Do the work; returns the process exit code."""
+    """Run the synchronization and return its process exit code."""
     database_path, snapshot_path = _guard_paths(args)
     _check_github_output()
     database, original = load_database(database_path)
-    index, source, source_bytes = _load_index(args)
-
+    # Validate local inputs before contacting the upstream source; a corrupt
+    # snapshot cannot provide a trustworthy baseline and needs no network call.
     snapshot = load_snapshot(snapshot_path)
     previous_index, previous_bytes = snapshot if snapshot is not None else (None, None)
+    index, source, source_bytes = _load_index(args)
     # Compute the snapshot diff even when demotion is disabled; a first snapshot counts all IDs as new.
     added_count = len(index.by_steamid)
     removed_upstream: set[str] = set()
@@ -726,7 +774,7 @@ def run(args: argparse.Namespace) -> int:
     if result.error_count:
         raise SyncError("the synced playerlist is invalid, nothing was written", details=result.errors)
 
-    # Render first; output or report failures must not advance the database or snapshot.
+    # Serialize and render the proposed result before writing any report or data file.
     rendered = dumps(database)
     modified = rendered != original
     snapshot_changed = update_snapshot and source_bytes != previous_bytes
@@ -758,10 +806,11 @@ def run(args: argparse.Namespace) -> int:
             database_warning_count=result.warning_count,
         )
     )
-    # Use exactly one trailing newline for both the report file and stdout.
+    # Ensure the report has a trailing newline before writing it to either destination.
     body = report if report.endswith("\n") else report + "\n"
 
-    # Append required step outputs before file writes so failures cannot leave unpublished data changes.
+    # Append step outputs before writing any report or data files. If the append
+    # fails, the report, database, and snapshot are still untouched.
     changed = (modified or snapshot_changed) and not args.dry_run
     _write_github_outputs(
         changed=changed,
@@ -770,29 +819,20 @@ def run(args: argparse.Namespace) -> int:
         snapshot_changed=snapshot_changed,
         snapshot_added=added_count,
         snapshot_removed=removed_count,
-        # Publish only a mass-demotion veto as "blocked": the workflow prints
-        # its warning box off this flag, and that box says bulk removals are
-        # missing. The veto is the only branch that clears the removals it
-        # refused to apply, so "candidates found but nothing returned" is an
-        # exact test -- the first-run "no snapshot yet" note also begins with
-        # "skipped" but means something else entirely. The flag is a refusal,
-        # not a failure: the run is correct and exits 0. But on a day with no
-        # promotions it also produces no changes, and the workflow would then
-        # announce "nothing to do" -- which is the one thing that did not
-        # happen. Publish the state so the run can say what it actually did.
+        # Publish only a mass-demotion veto as "blocked": the workflow uses
+        # this output to add its warning. The veto is the only branch that
+        # clears nonempty removal candidates; the first-run "no snapshot yet"
+        # note also begins with "skipped" but has no removals to prove. This is
+        # an expected refusal, not a failure, so the sync exits 0 and promotion
+        # processing still runs. If there are no other publishable changes,
+        # no PR opens, though the report still records the pause; this output
+        # lets the workflow make it conspicuous above the detailed report.
         demotion_blocked=(bool(args.demote) and previous_index is not None and bool(removed_upstream) and not removed),
     )
 
-    # Print before the report file is written. Showing the summary cannot fail in a way
-    # that needs to abort anything: a closed stdout raises here, and aborting AFTER the
-    # report file was written used to leave a report describing changes that were never
-    # applied -- the file is also the pull request body, so it would have been published
-    # as if the sync had happened. Failing before any file is written keeps the two in
-    # step. Flush before the outcome logging: stdout is block-buffered when it is a pipe
-    # or a workflow log file, while stderr (where log records go) is not, so without this
-    # the summary and the "Updated ..." lines could reach the reader out of order.
-    # No usable stdout (closed or broken) is not fatal on its own: the --report file
-    # below still carries the same summary, which is what gets published.
+    # Print the report before writing the report file, database, or snapshot.
+    # Flush it so piped stdout precedes later stderr outcome logs; stdout failures
+    # are best-effort because CI publishes the same body from --report.
     with contextlib.suppress(OSError, ValueError):
         print(body, end="", flush=True)
     if args.report:
@@ -815,32 +855,23 @@ def run(args: argparse.Namespace) -> int:
 
 
 def _force_plain_output() -> None:
-    """Keep the interpreter from inspecting stdout to decide about color.
+    """Set argparse's default color policy before building its parser.
 
-    Python 3.14 colorizes argparse's help and error text, and it works out
-    whether to by calling ``os.isatty(sys.stdout.fileno())`` -- from inside
-    ``ArgumentParser.__init__``. On a stdout that cannot answer, that raises
-    while the first exception is still being handled, and the run dies in
-    ``build_parser()``: before the arguments are read, before anything is
-    written. The suppressed ``print`` further down exists precisely so a dead
-    stdout cannot cost the run its writes, and 3.14 moved the failure to a
-    point upstream of it.
-
-    Setting the variable is checked before the stream is, so the question is
-    never asked. Plain output is what this bot wants anyway: everything it
-    prints is read from a workflow log or pasted into a pull request body, and
-    neither is improved by escape codes.
+    When ``PYTHON_COLORS`` is unset, Python 3.14 may call
+    ``sys.stdout.fileno()`` to detect terminal support. Some redirected and
+    test streams do not provide a usable file descriptor. ``setdefault`` sets
+    the variable to ``0`` before parser construction while preserving an
+    explicit caller setting.
     """
     os.environ.setdefault("PYTHON_COLORS", "0")
 
 
 def _force_utf8_streams() -> None:
-    """Make stdout/stderr UTF-8 so the report can never crash the run.
+    """Configure stdout and stderr for UTF-8 output when supported.
 
-    The report contains arrows and non-ASCII player names; on an ASCII or
-    legacy-codepage stream (e.g. Windows cp1252, PYTHONIOENCODING=ascii)
-    printing it would raise UnicodeEncodeError mid-run. Unencodable
-    characters fall back to backslash escapes instead of an exception.
+    ``backslashreplace`` renders unencodable characters as escapes instead of
+    raising ``UnicodeEncodeError``. Streams without ``reconfigure`` are left
+    unchanged.
     """
     for stream in (sys.stdout, sys.stderr):
         # Test streams may not support reconfiguration; leave them unchanged.
@@ -850,8 +881,8 @@ def _force_utf8_streams() -> None:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the sync and return the process exit status."""
-    # Both of these run BEFORE the parser is built: 3.14 reads stdout while
-    # constructing it, and an unusable stdout must not abort the run.
+    # Set the color policy before argparse's terminal detection, then configure
+    # output streams before any command output is written.
     _force_plain_output()
     _force_utf8_streams()
     args = build_parser().parse_args(argv)
@@ -862,24 +893,24 @@ def main(argv: Sequence[str] | None = None) -> int:
     elif args.verbose:
         level = logging.DEBUG
     logging.basicConfig(stream=sys.stderr, level=level, format="%(message)s", force=True)
+    summary_protected_paths = _failure_summary_protected_paths(args)
     try:
         return run(args)
     except SyncError as exc:
         LOGGER.error("error: %s", exc)
-        _write_failure_summary(str(exc), exc.details)
+        _write_failure_summary(str(exc), exc.details, protected_paths=summary_protected_paths)
         return 2
     except OSError as exc:
-        # Anything that reaches here escaped a handler that already names its file, so
-        # the useful half is ``strerror`` -- ``str(OSError)`` would repeat the path.
-        # It is still free-form text: redact it, flatten it, bound it before logging.
+        # Prefer ``strerror`` to omit the path when available; otherwise ``str`` may include it.
+        # The reason is still free-form, so redact and bound it before logging.
         reason = error_reason(exc)
         LOGGER.error("error: %s", _one_line_message(reason))
         # Raw, not the logged form: the summary flattens it itself, and
         # flattening twice would depend on that step being idempotent.
-        _write_failure_summary(reason)
+        _write_failure_summary(reason, protected_paths=summary_protected_paths)
         return 2
     except KeyboardInterrupt:
-        # Return 128 + SIGINT for Ctrl-C; atomic writes clean up temporary files.
+        # Return 128 + SIGINT for Ctrl-C; atomic writes attempt to remove temporary files.
         LOGGER.warning("interrupted.")
         return 130
 

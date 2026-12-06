@@ -1,21 +1,27 @@
 name: Sync Vorobey hackerpolice
 
-# Promote eligible matches; demote snapshot-confirmed removals only, preserving manually added cheaters.
+# Promote eligible matches; demote snapshot-confirmed removals only, preserving cheaters whose IDs were never in the snapshot.
 # Keep upstream evidence in the report, never in the database.
 # Advance the byte-exact snapshot only when safe.
 # Read-only checks gate the write-capable sync job.
-# PR creation needs the Actions PR setting or BOT_TOKEN with contents/pull-requests write access.
-# If PR creation fails, the fallback pushes a branch and adds a compare link.
-# Pin actions to commit SHAs; Dependabot updates the pins and release annotations.
+# To create PRs with GITHUB_TOKEN, enable the repository setting; otherwise,
+# provide BOT_TOKEN with contents and pull-requests write access.
+# If automatic PR creation or update fails, the fallback tries to push a branch
+# and adds a compare link if the push succeeds.
+# Pin actions to commit SHAs; Dependabot updates each SHA and version comment.
 
 on:
   schedule:
-    # Nominally 05:23 UTC, off the busy top of the hour. GitHub queues scheduled
-    # jobs, and how long it queues them is a property of the repository rather
-    # than of this line: over two weeks in November 2026 two repositories running
-    # this exact expression started a median of 0.9 and 8.5 hours late. Read it as
-    # "once a day", never as a clock; nothing here depends on the time of day.
+    # Nominally 05:23 UTC. GitHub may delay scheduled jobs, so read this as a
+    # daily run, not a precise time; nothing here depends on the time of day.
     - cron: "23 5 * * *"
+  # Reconcile only when a data file changes on the default branch. Unrelated pushes do not run the sync.
+  push:
+    branches:
+      - master
+    paths:
+      - "playerlist.garou3299.json"
+      - "snapshot/playerlist.vorobey-hackerpolice.json"
   workflow_dispatch:
     inputs:
       mode:
@@ -31,13 +37,13 @@ on:
         default: false
       allow_mass_demotion:
         # The skipped-demotion note tells a maintainer to tick "Allow mass
-        # demotion"; GitHub shows this description as the label, so the two
-        # have to start with the same words or the instruction points nowhere.
-        description: "Allow mass demotion: demote even if a large share of the snapshot disappeared upstream"
+        # demotion". Start the input description with the same phrase so the
+        # report text and configured workflow metadata stay aligned.
+        description: "Allow mass demotion: bypass safeguards for large upstream removals or local demotion impact"
         type: boolean
         default: false
 
-  # Run PR checks when files used by the sync or its tests change.
+  # Run PR checks for sync inputs, CI tooling, and workflow changes.
   pull_request:
     paths:
       - "scripts/**"
@@ -48,33 +54,31 @@ on:
       - "playerlist.garou3299.json"
       - "rules.garou3299.json"
       - "snapshot/playerlist.vorobey-hackerpolice.json"
-      # rules.garou3299.json and the Dependabot config are read by no test.
-      # The pins file is read by one test in tests/test_python_version_check.py,
-      # which skips itself when the file is absent. They are listed so a tooling
-      # or data change still runs the checks -- not because anything asserts on
-      # them. README.md is not listed at all. Only the sync's own inputs -- the
-      # database, the snapshot, the code, and the two git settings that govern its
-      # commits -- are allowed to fail a test, because only those can break the bot.
+      # rules.garou3299.json and the Dependabot config are not read by tests,
+      # but changes to data or dependency tooling still run the checks. The
+      # pins file is also read by one optional integration test in
+      # tests/test_python_version_check.py and by the dependency install; that
+      # test skips when the file is absent. README.md is intentionally not listed.
       - ".github/dependabot.yml"
-      - ".github/workflows/sync-vorobey-hackerpolice.yml"
-      # Both workflows this bot owns are listed above because the checks read
-      # them -- SHA-pinned actions, no global permissions, no untrusted text
-      # reaching a shell. A file the checks read has to trigger them, or a
-      # bad edit lands unchecked and fails somebody else's unrelated pull
-      # request later.
-      - ".github/workflows/python-version-check.yml"
+      # The ownership check scans workflows for references to our entry-point
+      # scripts, and the CI suite is shared from a local composite action. Keep
+      # both directories in the filter so changes to either are checked.
+      - ".github/workflows/**"
+      - ".github/actions/**"
 
-# Least privilege by default: no job may read or write more than its own block.
+# Grant no workflow-level token permissions; each job declares what it needs.
 permissions: {}
 
-# The ONE Python version for both jobs: the checks and the write-capable sync.
-# Two numbers only, so every patch release (security fixes included) is picked
-# up without editing anything. Never pin the third number.
+# Use one major.minor version for both jobs so setup-python selects the latest
+# patch release, including security updates, without changing this pin.
 #
-# Policy for changing it, enforced by .github/workflows/python-version-check.yml:
-# use the newest series that EVERY pinned tool in pyproject.toml's [dependency-groups]
-# declares support for. That check runs monthly and opens a pull request when a
-# newer series qualifies, so this line is the only thing that ever has to change.
+# The monthly checker in .github/workflows/python-version-check.yml proposes
+# the highest available stable series above this pin that every tool in
+# pyproject.toml's [dependency-groups.ci] declares support for. It opens a
+# pull request for review when a target qualifies, except during manual dry
+# runs. Manual changes to the pin remain possible. Automated proposals change
+# only this line; review the recorded full-CI and sync-comparison evidence
+# before merging.
 env:
   PYTHON_VERSION: "3.14"
 
@@ -105,47 +109,10 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
-      - name: Install the pinned check tooling
-        # Versions live in pyproject.toml's [dependency-groups] so Dependabot
-        # can track them; installing once gives every step identical tooling.
-        # pip only learned --group in 25.1 and setup-python can ship an older
-        # one, so raise pip first -- without this the install fails with
-        # "no such option: --group".
-        run: |
-          python3 -m pip install --quiet --disable-pip-version-check --upgrade "pip>=25.1"
-          python3 -m pip install --quiet --disable-pip-version-check --group ci
-
-      - name: Lint (ruff)
-        run: |
-          python3 -m ruff check scripts tests
-          python3 -m ruff format --check scripts tests
-
-      - name: Type-check (mypy, strict)
-        run: python3 -m mypy scripts
-
-      - name: Security scan (bandit)
-        run: python3 -m bandit -q -r scripts
-
-      - name: Run unit tests under the coverage gate
-        # The floor is fail_under in pyproject.toml (95%), not 100%: the
-        # gate must not demand a test for a branch that cannot be reached.
-        run: |
-          python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m unittest discover -s tests -v
-          python3 -m coverage report
-
-      - name: No test may depend on the clock standing still
-        # Second pass with the displayed clock advancing on every read. A test
-        # that renders the same run twice and compares the results otherwise
-        # passes unless the minute ticks between them: a failure that shows up
-        # once in a few thousand runs and reproduces for nobody. Here it fails
-        # every time instead. See _tick_the_clock_on_every_read in
-        # tests/_support.py; a failure below is fixed with frozen_clock().
-        env:
-          TF2BD_TICKING_CLOCK: "1"
-        run: python3 -m unittest discover -s tests -q
-
-      - name: Dead code (vulture)
-        run: python3 -m vulture scripts tests --min-confidence 60
+      # This local action shares the pinned tool install and full check suite
+      # with the Python-upgrade workflow, so the two gates cannot drift apart.
+      - name: Run the shared CI check suite
+        uses: ./.github/actions/ci-checks
 
   sync:
     name: Check Vorobey hackerpolice list
@@ -155,7 +122,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
-      # contents:write is required to read the default branch AND push the bot branch.
+      # contents:write is needed to push the bot branch or commit directly; it
+      # also permits reading the default branch.
       contents: write
       # pull-requests:write is required to open/close the bot pull request.
       pull-requests: write
@@ -169,9 +137,9 @@ jobs:
       SNAPSHOT: snapshot/playerlist.vorobey-hackerpolice.json
       BOT_BRANCH: bot/vorobey-hackerpolice-sync
       BASE_BRANCH: ${{ github.event.repository.default_branch }}
-      # Scheduled runs always use pull-request mode; manual runs select the mode.
-      MODE: ${{ github.event_name == 'schedule' && 'pull-request' || inputs.mode }}
-      # Empty on scheduled runs, so cleanup compares a string rather than null.
+      # Push and scheduled runs use pull-request mode; only manual runs select the mode.
+      MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'pull-request' }}
+      # Empty on automatic runs, so cleanup compares a string rather than null.
       DRY_RUN_INPUT: ${{ inputs.dry_run }}
 
     steps:
@@ -180,6 +148,76 @@ jobs:
         with:
           # Always check out the default branch; manual dispatch may start from another ref.
           ref: ${{ github.event.repository.default_branch }}
+          # The sync reads untrusted upstream JSON; do not leave a write token in Git config.
+          # Trusted workflow steps configure token-backed Git access only when needed.
+          persist-credentials: false
+
+      - name: Stop for review if this push changes the snapshot
+        if: github.event_name == 'push'
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+          GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+
+          review_required() {
+            local reason="$1"
+            echo "::error::$reason"
+            {
+              echo "## Maintainer review required"
+              echo ""
+              echo "$reason"
+              echo ""
+              echo "The sync stopped before using the snapshot baseline."
+              echo "Review the change and its pending removal evidence before manually dispatching another sync."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+          sha_pattern='^([0-9a-f]{40}|[0-9a-f]{64})$'
+          if [[ ! "$PUSH_BEFORE" =~ $sha_pattern ]] || [[ ! "$PUSH_AFTER" =~ $sha_pattern ]]; then
+            review_required "Could not verify this push's snapshot diff; stopping for maintainer review."
+          fi
+
+          # The remote default branch may advance while this run is queued.
+          # Fetch only the event commits so the comparison covers this push.
+          # Checkout credentials are disabled; configure authentication for
+          # this fetch only after both event SHAs have been validated.
+          gh auth setup-git --hostname github.com
+          if ! git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" "$PUSH_AFTER"; then
+            review_required "Could not fetch both ends of this push; stopping for maintainer review."
+          fi
+
+          set +e
+          git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"
+          diff_status=$?
+          set -e
+
+          if [[ "$diff_status" -eq 0 ]]; then
+            echo "Snapshot unchanged in this push."
+          elif [[ "$diff_status" -eq 1 ]]; then
+            review_required "The saved snapshot changed in this push; the sync stopped for maintainer review."
+          else
+            review_required "Could not verify the snapshot change; stopping for maintainer review."
+          fi
+
+          # A queued push can start after a later commit changes the default
+          # branch. The checkout above uses that newer tree, so confirm its
+          # snapshot bytes still match this event's after-commit before using
+          # the snapshot as a demotion baseline.
+          set +e
+          git diff --quiet "$PUSH_AFTER" HEAD -- "$SNAPSHOT"
+          checkout_diff_status=$?
+          set -e
+
+          if [[ "$checkout_diff_status" -eq 0 ]]; then
+            echo "Checked-out snapshot matches this push."
+          elif [[ "$checkout_diff_status" -eq 1 ]]; then
+            review_required "The snapshot changed after this push; the sync stopped for maintainer review."
+          else
+            review_required "Could not verify the checked-out snapshot; stopping for maintainer review."
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -204,31 +242,30 @@ jobs:
             --demote
 
       - name: Flag a demotion the brake refused to apply
-        # Runs before the report so the box lands at the top of the page, which
-        # is the only part read by someone checking whether anything needs them.
-        # Not a failure: the run is correct, promotions still happened, and the
-        # refusal clears itself when upstream recovers. But with no promotions
-        # that day the run publishes nothing and would otherwise report
-        # "nothing to do" -- while removals quietly stay unapplied indefinitely.
+        # Runs before the detailed report so the warning is at the top of the page.
+        # The veto is not a failure: promotion processing is unaffected, and
+        # upstream recovery can clear the candidates. If no other changes exist,
+        # no PR is opened; the report below still records the pause, so this
+        # callout makes it conspicuous.
         if: steps.sync.outcome == 'success' && steps.sync.outputs.demotion_blocked == 'true'
         run: |
           set -euo pipefail
-          # No count here on purpose. It is cumulative -- the saved snapshot is
-          # frozen while demotions are paused -- so a figure printed day after
-          # day climbs without the fault getting worse, and reads as though it
-          # did. The decision this box asks for is the same whether 1,300 or
-          # 3,900 are missing, and the exact figures are in the report below.
-          echo "::warning::No entry was demoted: SteamIDs are missing from the Vorobey hackerpolice list in bulk."
+          # No count here on purpose. It is the current total missing against
+          # a saved snapshot that stays frozen while demotions are paused. It
+          # can grow or shrink as the usable-ID set changes; it is not a daily
+          # rate or a diagnosis. The report below carries the precise diff and
+          # baseline.
+          echo "::warning::No entry was demoted: the count-based safety check paused snapshot-confirmed removal candidates."
           {
             echo "> [!WARNING]"
             echo "> **Demotions paused. Promotions unaffected.**"
             echo ">"
-            echo "> SteamIDs have gone missing from the Vorobey hackerpolice list in bulk,"
-            echo "> which usually means a fault in that list, so nothing in \`$DATABASE\`"
-            echo "> was demoted."
+            echo "> A count-based safety check paused candidates absent from the current usable-ID index"
+            echo "> for the Vorobey hackerpolice list; this does not establish why they are absent."
+            echo "> Nothing in \`$DATABASE\` was demoted."
             echo ">"
-            echo "> This repeats until they come back. To demote anyway, re-run this"
-            echo "> workflow with \"Allow mass demotion\" ticked."
+            echo "> This warning repeats while the safety check blocks these candidates."
+            echo "> To demote anyway, re-run this workflow with \"Allow mass demotion\" ticked."
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -267,22 +304,22 @@ jobs:
         env:
           # Pass expressions through the environment instead of interpolating them into shell.
           REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
         run: |
           set -euo pipefail
 
+          # Checkout credentials are disabled. Configure Git auth only for this publisher.
+          gh auth setup-git --hostname github.com
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Check the worktree, not only the branch ref; the action may already have committed changes.
+          # Commit any remaining worktree changes. If the PR action already
+          # committed the outputs, the branch check below reuses that commit.
           if [ -n "$(git status --porcelain -- "$DATABASE" "$SNAPSHOT")" ]; then
             git checkout -B "$BOT_BRANCH"
-            # --force survives an ignore rule the maintainer added for their
-            # own reasons. Such a rule never applies to these two files --
-            # both are tracked -- but a pathspec that merely looks ignored
-            # still exits non-zero, and set -e would end the job right here
-            # with the changes staged and uncommitted. The pathspec stays
-            # these two files, so --force cannot widen what is staged.
-            git add --force -- "$DATABASE" "$SNAPSHOT"
+            # Stage only the two bot-owned outputs; broad adds could include
+            # unrelated files left in the runner's worktree.
+            git add -- "$DATABASE" "$SNAPSHOT"
             git commit -m "Sync the Vorobey hackerpolice matches"
           fi
           if ! git rev-parse --verify --quiet "refs/heads/$BOT_BRANCH" > /dev/null; then
@@ -300,10 +337,10 @@ jobs:
           compare_url="https://github.com/$REPOSITORY/compare/$BASE_BRANCH...$BOT_BRANCH?expand=1"
           {
             echo ""
-            echo "### Pull request could not be created automatically"
+            echo "### Pull request could not be completed automatically"
             echo ""
-            echo "The branch \`$BOT_BRANCH\` was pushed, but this repository does not allow"
-            echo "\`GITHUB_TOKEN\` to open pull requests."
+            echo "The branch \`$BOT_BRANCH\` was pushed, but the automatic pull-request step failed."
+            echo "See that step's log for the cause."
             echo ""
             echo "**Option 1:** open the pull request with one click: $compare_url"
             echo ""
@@ -318,13 +355,16 @@ jobs:
       - name: Commit directly to the default branch
         id: direct_commit
         if: steps.sync.outcome == 'success' && steps.sync.outputs.changed == 'true' && env.MODE == 'commit'
+        env:
+          GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          # --force for the reason given on the same command in the step above.
-          git add --force -- "$DATABASE" "$SNAPSHOT"
+          # Stage only the two files the sync owns.
+          git add -- "$DATABASE" "$SNAPSHOT"
           git commit -m "Sync the Vorobey hackerpolice matches"
+          gh auth setup-git --hostname github.com
           git push
 
       - name: Nothing to do
@@ -334,7 +374,7 @@ jobs:
       - name: Close a stale bot pull request
         # A later sync can stale an unmerged bot PR; merging it could undo newer upstream state or manual fixes.
         if: steps.sync.outcome == 'success' && env.DRY_RUN_INPUT != 'true' && (steps.sync.outputs.changed != 'true' || (env.MODE == 'commit' && steps.direct_commit.outcome == 'success'))
-        # Keep cleanup best-effort; permission failures must not fail a successful sync.
+        # Keep cleanup best-effort; its failure must not fail a successful sync.
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
@@ -344,29 +384,24 @@ jobs:
           numbers=$(gh pr list --repo "$REPOSITORY" --head "$BOT_BRANCH" --state open --json number --jq '.[].number')
           for number in $numbers; do
             gh pr close "$number" --repo "$REPOSITORY" --delete-branch \
-              --comment "Closing: the latest successful sync superseded this pull request. A new one is opened automatically the next time the list changes."
+              --comment "Closing: the latest successful sync superseded this pull request. The next automatic sync with changes to publish will try to open a replacement pull request."
             echo "Closed stale bot pull request #$number." >> "$GITHUB_STEP_SUMMARY"
           done
 
-      - name: Correct the summary when the changes could not be saved
-        # The report is appended before anything publishes, and it states the
-        # new entries as fact: "updated", "attributes are changed". If a later
-        # step fails, that page is still the whole story a maintainer gets, and
-        # it reads exactly like a run that worked. A red cross elsewhere in the
-        # interface is not an answer for someone who came here to find out what
-        # happened. Last step in the job, so failure() can see every publisher.
+      - name: Qualify the summary after a post-sync failure
+        # The report is added before publishing and describes the changes the
+        # sync computed. If a later step fails, clarify that the report does not
+        # confirm publication. Keep this last so failure() reflects all earlier
+        # steps.
         if: failure() && steps.sync.outcome == 'success'
         run: |
           set -euo pipefail
           {
             echo ""
             echo "> [!CAUTION]"
-            echo "> **This run saved nothing.**"
+            echo "> **The report does not confirm publication.**"
             echo ">"
-            echo "> The changes in the report above were worked out correctly, but saving"
-            echo "> them failed: \`$DATABASE\` and \`$SNAPSHOT\` on \`$BASE_BRANCH\` are"
-            echo "> unchanged. The next run redoes the same work."
-            echo ">"
-            echo "> Why: see the step with a red cross in this run's log. Usually Actions"
-            echo "> write permission or a branch protection rule, not the player data."
+            echo "> It describes the changes the sync computed. Check the failed step and"
+            echo "> repository state before retrying; an earlier publishing step may have"
+            echo "> pushed a branch or opened a pull request."
           } >> "$GITHUB_STEP_SUMMARY"
