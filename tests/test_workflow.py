@@ -77,9 +77,9 @@ class WorkflowContractTests(unittest.TestCase):
     def setUpClass(cls):
         cls.workflow = cls.workflow_path.read_text(encoding="utf-8")
 
-    #: The workflows this bot owns. The rules below are ours -- SHA-pinned
-    #: actions, no blanket permissions, nothing untrusted reaching a shell --
-    #: and they apply to these two files.
+    #: These two bot-owned workflows use an empty top-level permissions block,
+    #: SHA-pin third-party actions, and avoid interpolating untrusted GitHub
+    #: expressions into shell scripts.
     OWN_WORKFLOWS: ClassVar[tuple[str, ...]] = (
         "python-version-check.yml",
         "sync-vorobey-hackerpolice.yml",
@@ -472,19 +472,14 @@ class WorkflowContractTests(unittest.TestCase):
                 self.assertIn("\npermissions: {}\n", text, f"{path.name} must start from no permissions")
 
     def test_no_workflow_interpolates_untrusted_text_into_a_shell(self):
-        """Untrusted ``${{ }}`` interpolation inside a bot shell step is an injection risk.
+        """Keep GitHub expressions out of bot shell scripts.
 
-        Values that an outside account can influence -- a title, a branch name,
-        a body -- must reach the shell through env:, where they stay data.
-        Static repository settings are fine, so the check lists what is allowed
-        rather than trying to recognize what is dangerous.
+        Event fields, manual inputs, and step outputs can contain values the
+        shell must treat as data, not source code. Pass them through ``env:``
+        and quote the environment variables in the script. Banning direct
+        expression interpolation keeps this boundary simple and does not rely
+        on guessing which contexts are safe today.
         """
-        safe = re.compile(
-            r"^(env|inputs|vars|matrix|runner|job|strategy)\.[\w.-]+$"
-            r"|^(github\.(repository|repository_owner|ref|ref_name|sha|run_id|run_number|workspace|token|event_name))$"
-            r"|^steps\.[\w-]+\.(outcome|conclusion)$"
-            r"|^secrets\.[\w]+ \|\| github\.token$"
-        )
         scanned = 0
         for path in self.workflow_files():
             text = path.read_text(encoding="utf-8")
@@ -500,9 +495,11 @@ class WorkflowContractTests(unittest.TestCase):
             )
             scanned += len(blocks)
             for block in blocks:
-                for expression in re.findall(r"\$\{\{\s*([^}]+?)\s*\}\}", block):
-                    with self.subTest(workflow=path.name, expression=expression):
-                        self.assertRegex(expression, safe, f"{expression} reaches a shell; pass it through env:")
+                expressions = re.findall(r"\$\{\{\s*([^}]+?)\s*\}\}", block)
+                with self.subTest(workflow=path.name):
+                    self.assertEqual(
+                        expressions, [], f"shell expressions must be passed through env:, found {expressions}"
+                    )
         self.assertGreaterEqual(scanned, 20, "the workflows run far more shell than this; the scan is not finding it")
 
     def test_a_step_allowed_to_fail_is_either_handled_or_declared_best_effort(self):

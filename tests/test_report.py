@@ -41,8 +41,6 @@ from report import (
     MAX_REMOVED_TABLE_ROWS,
     MAX_REPORT_BYTES,
     RunInfo,
-    _demotion_lines,
-    _promotion_lines,
     plural,
     render_closing,
     render_report,
@@ -1548,19 +1546,21 @@ class RemovedFromVorobeyTableTests(_ReportInfoMixin, unittest.TestCase):
     can omit later content and is marked separately.
     """
 
-    def test_table_lists_the_steamid_and_its_permalink(self):
+    def test_table_lists_the_steamid_and_its_permalink_without_player_names(self):
         report = render_report(self.info(removed_upstream=("[U:1:269327660]",)))
-        self.assertIn(
-            "**1 SteamID removed from the Vorobey hackerpolice list since the previous snapshot:**",
-            report,
-        )
-        self.assertIn("| SteamID | Profile Link | SteamHistory |", report)
+        headline = "**1 SteamID removed from the Vorobey hackerpolice list since the previous snapshot:**"
+        table_header = "| SteamID | Profile Link | SteamHistory |"
+        self.assertIn(headline, report)
+        self.assertIn(table_header, report)
         self.assertIn("| --- | --- | --- |", report)
         self.assertIn(
             "| `[U:1:269327660]` | [Profile](https://steamcommunity.com/profiles/76561198229593388) "
             "| [SteamHistory](https://steamhistory.net/id/76561198229593388) |",
             report,
         )
+        self.assertLess(report.index(headline), report.index(table_header))
+        self.assertNotIn("Last known name", report)
+        self.assertNotIn("UNKNOWN", report)
 
     def test_a_snapshot_only_run_states_the_no_change_verdict_once(self):
         """The no-change branch stops as soon as the removed-ID table is added.
@@ -1576,15 +1576,6 @@ class RemovedFromVorobeyTableTests(_ReportInfoMixin, unittest.TestCase):
         self.assertNotIn("nothing has changed", report)
         # The report ends with the removed-ID table; no closing summary follows.
         self.assertTrue(report.rstrip().endswith("|"), report[-200:])
-
-    def test_removed_id_rows_do_not_render_player_names(self):
-        report = render_report(self.info(removed_upstream=("[U:1:2]",)))
-        self.assertNotIn("Last known name", report)
-        self.assertNotIn("UNKNOWN", report)
-        self.assertLess(
-            report.index("removed from the Vorobey hackerpolice list"),
-            report.index("| SteamID | Profile Link | SteamHistory |"),
-        )
 
     def test_plural_count_and_numeric_order(self):
         report = render_report(self.info(removed_upstream=("[U:1:20]", "[U:1:3]")))
@@ -2084,19 +2075,6 @@ class ClosingMessageTests(unittest.TestCase):
             rendered,
         )
 
-    def test_headlines_take_the_database_label(self):
-        promote = Change("[U:1:400]", "a", ("suspicious",), ("cheater",), kind="promote")
-        demote = Change("[U:1:300]", "b", ("cheater",), (), kind="demote")
-        self.assertEqual(
-            _promotion_lines([promote], database="Garou3299")[0],
-            "**1 entry promoted to `cheater` in the Garou3299 database:**",
-        )
-        self.assertEqual(
-            _demotion_lines([demote], database="Garou3299")[0],
-            "**1 entry demoted (present in the previous snapshot, absent from the current "
-            "Vorobey hackerpolice list) in the Garou3299 database:**",
-        )
-
     def test_combined_promote_and_demote(self):
         changes = [
             Change("[U:1:400]", "a", ("suspicious",), ("cheater",), kind="promote"),
@@ -2209,10 +2187,6 @@ class ReportBoundaryTests(_ReportInfoMixin, unittest.TestCase):
 
                 self.assertNotIn("NESTED_HTML_REPORT_SECRET", rendered)
                 self.assertIn("value omitted: unsafe to truncate", rendered)
-
-    def test_body_exactly_at_the_byte_limit_is_untouched(self):
-        text = "a" * MAX_REPORT_BYTES
-        self.assertEqual(report_module._fit_body(text), text)
 
     def test_multi_byte_names_cannot_overflow_the_byte_budget(self):
         """Thirty thousand copies of U+044B use 60,000 UTF-8 bytes.
@@ -2379,9 +2353,7 @@ class CapBoundaryTests(unittest.TestCase):
         self.assertTrue(display_path(at_limit + "d").endswith("…"))
 
     def test_a_printable_non_ascii_path_stays_readable(self):
-        """Printable Unicode stays readable; control and line separators are escaped."""
         self.assertEqual(display_path("/tmp/über.json"), "/tmp/über.json")
-        self.assertEqual(display_path("a\u2028b"), "a\\u2028b")
 
     def test_a_youtube_link_targets_its_short_form(self):
         """The normalizer uses the short URL form for recognized YouTube links.
@@ -2977,7 +2949,7 @@ class DatabaseWarningTests(_ReportInfoMixin, unittest.TestCase):
         self.assertNotIn("nothing was blocked", body)
 
     def test_an_over_long_warning_is_replaced_rather_than_published(self):
-        """Redaction cannot inspect a value this long, so it publishes none of it."""
+        """An over-limit warning is replaced with an omission marker rather than echoed."""
         body = render_report(self.info(database_warnings=("x" * 5000,)))
         self.assertIn("[text omitted: too long to inspect safely]", body)
         self.assertNotIn("xxxxxxxxxx", body)

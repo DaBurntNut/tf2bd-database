@@ -30,7 +30,6 @@ from playerlist import (
 )
 from policy import demote, is_racist_proof, promote, sync
 from sources import (
-    HackerpoliceIndex,
     added_steamids,
     removed_steamids,
 )
@@ -360,11 +359,11 @@ class PromoteTests(unittest.TestCase):
         self.assertEqual(changes[0].after, ("cheater", "racist"))
 
     def test_promotion_has_no_opt_in_proof_writing_argument(self):
-        """Keep the removed proof-writing option out of the promotion API.
+        """Reject ``include_proof`` instead of allowing upstream proof writes.
 
-        Other promotion cases verify the behavior: upstream proof is never
-        copied into the local database. This guards against reintroducing the
-        old opt-in argument without coupling the test to private helpers.
+        Other promotion tests verify that proof values are never copied into
+        the local database. This assertion keeps the public call contract
+        explicit without relying on private helpers.
         """
         with self.assertRaises(TypeError):
             policy.promote({"players": []}, index_of(), include_proof=True)
@@ -450,25 +449,6 @@ class DemoteTests(unittest.TestCase):
         self.assertEqual(changes[0].before, ("cheater", "racist"))
         self.assertEqual(changes[0].after, ("racist",))
 
-    def test_cheater_and_racist_drops_nonmatching_proof_values(self):
-        database, _ = self.demote(
-            [
-                player(
-                    "[U:1:200]",
-                    ["cheater", "racist"],
-                    proof=[
-                        "Silent Aim & ESP. Cheating proof.",
-                        '[auto] automatically marked: Racist | reason: "nigga stop afk"',
-                    ],
-                )
-            ]
-        )
-        proofs = database["players"][0]["proof"]
-        self.assertEqual(len(proofs), 1)
-        self.assertIn("Racist", proofs[0])
-        self.assertNotIn("Silent Aim", proofs[0])
-        self.assertNotIn("ESP", proofs[0])
-
     def test_cheater_and_racist_drops_all_proofs_when_none_match_prefix(self):
         database, _ = self.demote(
             [
@@ -481,33 +461,6 @@ class DemoteTests(unittest.TestCase):
         )
         # Omit the key when no proofs survive; absence represents no proof in this database.
         self.assertNotIn("proof", database["players"][0])
-
-    def test_cheater_and_racist_keeps_only_single_line_prefix_matches(self):
-        """Only strings passing the exact, single-line prefix rule survive.
-
-        A video, a note or a record for a different attribute does not match
-        that rule; the filter does not determine what those values support."""
-        kept = [
-            '[auto] automatically marked: Racist | reason: "slur one"',
-            '[auto] automatically marked: Racist | reason: "slur two"',
-        ]
-        database, _ = self.demote(
-            [
-                player(
-                    "[U:1:200]",
-                    ["cheater", "racist"],
-                    proof=[
-                        "https://youtu.be/cheating-video",
-                        kept[0],
-                        "Racist behavior in voice chat",
-                        "Silent Aim & ESP",
-                        kept[1],
-                        '[auto] automatically marked: Cheater | reason: "aimbot"',
-                    ],
-                )
-            ]
-        )
-        self.assertEqual(database["players"][0]["proof"], kept)
 
     def test_a_case_changed_or_padded_prefix_does_not_match(self):
         """Only the exact case-sensitive prefix at character zero qualifies.
@@ -668,6 +621,7 @@ class DemoteTests(unittest.TestCase):
                         "Racist behavior in voice chat",
                         '[auto] automatically marked: Racist | reason: "legitimate chat"\n[manual] cheating proof "',
                         "[auto] automatically marked: Racist | reason:",  # Stops before the prefix ends.
+                        '[auto] automatically marked: Cheater | reason: "aimbot"',
                         kept[1],
                     ],
                 )
@@ -755,11 +709,10 @@ class MalformedProofTests(unittest.TestCase):
 
 
 class PolicyPropertyTests(unittest.TestCase):
-    """Exercise sync over seeded combinations of database entries and upstream IDs.
+    """Exercise sync over seeded database combinations and verify its invariants.
 
-    The assertions derive expected promotion, demotion, and proof changes from
-    each generated input. A second sync must return no changes and preserve
-    the serialized database bytes.
+    Each generated result must match the promotion and demotion rules, remain
+    valid and sorted, and settle after a second sync.
     """
 
     RACIST_LINE = '[auto] automatically marked: Racist | reason: "whatever"'
@@ -767,18 +720,17 @@ class PolicyPropertyTests(unittest.TestCase):
     def test_random_databases_satisfy_the_rules(self):
         rng = random.Random(20261114)
         tags = ("cheater", "suspicious", "exploiter", "racist")
-        for _ in range(250):
+        proof_pool = (self.RACIST_LINE, "https://y", "notes")
+        for _ in range(2000):
             accounts = rng.sample(range(2, 300), rng.randint(0, 20))
             players: list = []
             listed: set = set()
             removed: set = set()
             for account in accounts:
                 steamid = f"[U:1:{account}]"
-                entry = player(steamid, rng.sample(tags, rng.randint(0, 3)), last_seen={"time": 1})
+                entry = player(steamid, rng.sample(tags, rng.randint(1, 3)), last_seen={"time": 1})
                 if rng.random() < 0.4:
-                    entry["proof"] = rng.choice(
-                        [[self.RACIST_LINE], ["https://y"], [self.RACIST_LINE, "https://y"], []]
-                    )
+                    entry["proof"] = rng.sample(proof_pool, rng.randint(0, len(proof_pool)))
                 players.append(entry)
                 if rng.random() < 0.4:
                     listed.add(steamid)
@@ -791,14 +743,14 @@ class PolicyPropertyTests(unittest.TestCase):
 
             after = {normalize_steamid(entry["steamid"]): entry for entry in database["players"]}
             self.assertEqual(len(after), len(database["players"]), "duplicated entry after sync")
+            ids = [int(entry["steamid"][5:-1]) for entry in database["players"]]
+            self.assertEqual(ids, sorted(ids), "sync left the database out of SteamID order")
+            self.assertFalse(validate(database).errors)
+
             for original in players:
                 steamid = original["steamid"]
                 was, has = set(original["attributes"]), "cheater" in original["attributes"]
                 entry = after.get(steamid)
-                if not was:
-                    # Malformed entries stay unchanged; the CLI rejects them before writing.
-                    self.assertEqual(entry, original)
-                    continue
                 if steamid in listed and has:
                     # Still in the current index: never demote, even if also in removed_ids.
                     self.assertEqual(entry, original)
@@ -822,6 +774,8 @@ class PolicyPropertyTests(unittest.TestCase):
                             self.assertNotIn(
                                 "proof", entry, "an empty proof array is not how this file says 'no proof'"
                             )
+                    else:
+                        self.assertNotIn("proof", entry, "demotion added a proof value")
                 else:
                     self.assertEqual(entry, original, "an unrelated entry was modified")
 
@@ -1006,57 +960,6 @@ class MalformedEntryTests(unittest.TestCase):
         promote(database, index)
         self.assertEqual(database["players"][0]["attributes"], ["cheater"])
         self.assertEqual(database["players"][0]["proof"], ["manual note"])
-
-
-class PolicyFuzzTests(unittest.TestCase):
-    def test_sync_invariants_hold(self):
-        rng = random.Random(42)
-        attributes_pool = ["cheater", "suspicious", "racist", "exploiter"]
-        proof_pool = ["cheat proof", '[auto] automatically marked: Racist | reason: "x"', "notes"]
-        for _ in range(2000):
-            players = []
-            for i in range(rng.randint(0, 12)):
-                entry = {
-                    "steamid": f"[U:1:{1000 + i}]",
-                    "attributes": rng.sample(attributes_pool, rng.randint(1, 3)),
-                }
-                if rng.random() < 0.5:
-                    entry["proof"] = rng.sample(proof_pool, rng.randint(0, 3))
-                players.append(entry)
-            current_ids = {p["steamid"] for p in players if rng.random() < 0.5}
-            index = HackerpoliceIndex.build({"players": [{"steamid": s} for s in current_ids]})
-            removed = {f"[U:1:{1000 + i}]" for i in range(len(players)) if rng.random() < 0.3} - current_ids
-
-            database = {"$schema": "x", "file_info": {}, "players": copy.deepcopy(players)}
-            original = {p["steamid"]: p for p in players}
-            sync(database, index, enable_demote=True, removed_ids=removed)
-            after = {p["steamid"]: p for p in database["players"]}
-
-            ids = [int(p["steamid"][5:-1]) for p in database["players"]]
-            self.assertEqual(ids, sorted(ids))  # Entries remain sorted, regardless of the changes.
-            self.assertFalse(validate(database).errors)
-            for steamid, before in original.items():
-                demoted = steamid in removed and "cheater" in before["attributes"]
-                if demoted and "racist" not in before["attributes"]:
-                    self.assertNotIn(steamid, after)  # Remove a cheater-only entry.
-                    continue
-                self.assertIn(steamid, after)  # Preserve unrelated entries.
-                got = after[steamid]
-                if demoted:  # Remove cheater; retain racist and only prefix-matching proof values.
-                    self.assertNotIn("cheater", got["attributes"])
-                    self.assertIn("racist", got["attributes"])
-                    for proof in got.get("proof", []):
-                        self.assertTrue(is_racist_proof(proof))
-                elif (
-                    steamid in current_ids
-                    and "cheater" not in before["attributes"]
-                    and ({"suspicious", "racist"} & set(before["attributes"]))
-                ):
-                    self.assertIn("cheater", got["attributes"])
-                    self.assertNotIn("suspicious", got["attributes"])
-                    self.assertEqual("racist" in got["attributes"], "racist" in before["attributes"])
-                else:
-                    self.assertEqual(got, before)  # Unchanged entries remain identical
 
 
 class OwnerAcceptanceTests(TempDirTestCase):

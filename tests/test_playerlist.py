@@ -491,7 +491,7 @@ class DisplayPathTests(unittest.TestCase):
     def test_line_separators_are_escaped(self):
         """U+2028/U+2029 would break a line in a renderer, so they are escaped.
 
-        Python already classes both as non-printable (categories Zl and Zp),
+        Python already classifies both as non-printable (categories Zl and Zp),
         which is what ``display_raw`` tests, so neither needs naming on its
         own. This pins the behavior, not the mechanism.
         """
@@ -617,7 +617,8 @@ class DisplayPathTests(unittest.TestCase):
         head = "https://user:"
         secret = "E" * (limit + 1 - len(head))
         value = head + secret + "@host.invalid/path"
-        self.assertEqual(value.index("@"), limit + 1)  # The first character cut off.
+        # The first omitted character is part of the password; ``@`` follows it.
+        self.assertEqual(value.index("@"), limit + 1)
 
         shown = playerlist_module._redact_diagnostic_preview(value, limit)
 
@@ -1041,12 +1042,11 @@ class DisplayPathTests(unittest.TestCase):
                 self.assertIn("REDACTED", shown)
 
     def test_a_schemeless_encoded_credential_is_left_encoded_but_never_decoded(self):
-        """Boundary the URL redactor also draws: without a scheme nothing parses it.
+        """Preserve fully encoded userinfo that has no recognizable URL scheme.
 
-        A fully encoded ``user:secret@host`` with no scheme or slashes matches
-        no URL shape either redactor recognizes, so it is printed encoded --
-        never decoded into view. Pinned so the boundary is a decision, not an
-        accident.
+        Without a scheme or ``//``, the diagnostic redactor does not recognize
+        ``user:secret@host`` as a URL. Keep the original spelling rather than
+        decoding it for display; this test pins that boundary.
         """
         secret = "PERCENT_ENCODED_SECRET"
         encoded_secret = "".join(f"%{byte:02x}" for byte in secret.encode())

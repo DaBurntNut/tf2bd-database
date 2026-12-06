@@ -1691,9 +1691,9 @@ class SourceFetchTests(unittest.TestCase):
     def test_plain_http_source_is_refused(self):
         """Refuse plain HTTP even when an operator requests it explicitly.
 
-        This file decides who gets promoted, so its transport is part of the
-        trust model: a network attacker must not be able to inject entries by
-        serving the list over HTTP. Local mirrors stay supported as a path.
+        The upstream list determines which local players are promoted, so
+        its transport is part of the trust boundary: plain HTTP would let an
+        on-path attacker inject IDs. Local file sources remain supported.
         """
         with self.assertRaises(SyncError) as caught:
             load_first_available_raw(["http://example.invalid/list.json"])
@@ -1701,7 +1701,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("use https:// or a local path", operator_error_text(caught.exception))
 
     def test_has_usable_steamids(self):
-        """The chain's accept test: one normalizable SteamID is enough."""
+        """Source selection requires one player entry with a normalizable SteamID."""
         self.assertFalse(sources._has_usable_steamids({}))
         self.assertFalse(sources._has_usable_steamids({"players": "nope"}))
         self.assertFalse(sources._has_usable_steamids({"players": []}))
@@ -1798,10 +1798,10 @@ class SourceFetchTests(unittest.TestCase):
             self.assertEqual(document["players"][0]["steamid"], "[U:1:7]")
 
     def test_a_byte_order_mark_in_the_database_is_accepted(self):
-        """A BOM is still UTF-8, and the upstream list already tolerates one.
+        """The database loader strips a leading UTF-8 BOM before JSON parsing.
 
-        Refusing it here would mean a file saved by an editor that adds a mark
-        stops the nightly bot with a cryptic JSON error.
+        The upstream-list parser accepts the same signature. Rejecting it here
+        would make a database saved by an editor that adds a BOM fail to load.
         """
         document = {"players": [{"steamid": "[U:1:5]", "attributes": ["cheater"]}]}
         with tempfile.TemporaryDirectory() as tmp:
@@ -2062,10 +2062,10 @@ class SourceFetchTests(unittest.TestCase):
 
     def test_http_error_without_a_response_body_is_still_handled(self):
         error = urllib.error.HTTPError(self.URL, 404, "not found", Message(), None)
-        # Close HTTPError's internal empty response wrapper before detaching its
-        # public fp attribute; otherwise the fixture's finalizer warns later.
+        # Python 3.14 substitutes an empty BytesIO when ``fp=None``. Close it
+        # to avoid a resource warning, then restore ``None`` to exercise the
+        # fetcher's no-response-stream branch.
         error.close()
-        # Exercise cleanup when the HTTPError has no response stream to own.
         error.fp = None
         with (
             mock.patch("sources._OPENER.open", side_effect=[error]),

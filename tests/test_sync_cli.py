@@ -1184,11 +1184,10 @@ class FailureSummaryTests(unittest.TestCase):
         self.assertNotIn("> - ", body, "no detail list when there are no details")
 
     def test_an_unexpected_os_error_also_lands_on_the_summary_page(self):
-        """Two exits report a stop, not one.
+        """Summarize both expected ``SyncError`` refusals and unexpected ``OSError`` failures.
 
-        A SyncError is the planned refusal; an OSError that escapes its own
-        handler is the unplanned one, and it leaves exactly the same blank
-        page if only the first is wired up.
+        If only the ``SyncError`` path is summarized, an ``OSError`` leaves the
+        job summary blank even though the run failed.
         """
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1205,7 +1204,7 @@ class FailureSummaryTests(unittest.TestCase):
         self.assertIn("permission denied", body)
 
     def test_no_github_environment_means_no_file(self):
-        """Off a runner there is nowhere to publish, so nothing is opened."""
+        """Without ``GITHUB_STEP_SUMMARY``, the failure-summary helper must not open a file."""
         with (
             mock.patch.dict(os.environ, {}, clear=True),
             mock.patch.object(sync_module, "_open_github_output") as opener,
@@ -1969,39 +1968,37 @@ class CliTests(TempDirTestCase):
         self.assertIn("No changes", stdout)
 
     def test_snapshot_is_an_exact_byte_for_byte_copy_of_the_source(self):
-        """The snapshot must be the original file verbatim, not a
-        re-serialization: this source deliberately uses odd key order,
-        spacing, unescaped Unicode and no trailing newline, and the snapshot
-        must come out identical byte for byte."""
-        raw = (
-            '{ "players": [ { "steamid": "[U:1:100]", "attributes": ["cheater"],'
-            ' "last_seen": {"player_name": "німий", "time": 1} } ],'
-            ' "file_info": {"title": "t"}, "$schema": "x" }'
+        """Preserve both unusual JSON formatting and byte-level markers verbatim."""
+        document = {"$schema": "x", "file_info": {}, "players": [hackerpolice_entry("[U:1:100]")]}
+        raw_cases = (
+            (
+                "spacing-and-unicode",
+                (
+                    '{ "players": [ { "steamid": "[U:1:100]", "attributes": ["cheater"],'
+                    ' "last_seen": {"player_name": "німий", "time": 1} } ],'
+                    ' "file_info": {"title": "t"}, "$schema": "x" }'
+                ).encode(),
+            ),
+            (
+                "bom-crlf-and-unicode",
+                b"\xef\xbb\xbf"
+                + json.dumps(document, ensure_ascii=False, indent=2).replace("\n", "\r\n").encode("utf-8"),
+            ),
         )
-        weird_source = self.root / "weird.json"
-        weird_source.write_bytes(raw.encode("utf-8"))
-        code, _, _ = self.run_cli("--source", str(weird_source), "--demote")
-        self.assertEqual(code, 0)
-        self.assertEqual((self.root / "snapshot.json").read_bytes(), raw.encode("utf-8"))
-
-    def test_snapshot_replica_survives_crlf_bom_and_unicode_bytes(self):
-        """Byte-level replica guarantee: CRLF line endings, a UTF-8 BOM and
-        raw (unescaped) Unicode in the source must all survive untouched --
-        any decode/re-encode or text-mode round trip would alter them."""
-        document = {
-            "$schema": "x",
-            "file_info": {},
-            "players": [hackerpolice_entry("[U:1:100]")],
-        }
-        raw = b"\xef\xbb\xbf" + json.dumps(document, ensure_ascii=False, indent=2).replace("\n", "\r\n").encode("utf-8")
-        weird_source = self.root / "crlf.json"
-        weird_source.write_bytes(raw)
-        code, _, _ = self.run_cli("--source", str(weird_source), "--demote")
-        self.assertEqual(code, 0)
-        self.assertEqual((self.root / "snapshot.json").read_bytes(), raw)
+        for name, raw in raw_cases:
+            with self.subTest(case=name):
+                source = self.root / f"{name}.json"
+                source.write_bytes(raw)
+                code, _, _ = self.run_cli("--source", str(source), "--demote")
+                self.assertEqual(code, 0)
+                self.assertEqual((self.root / "snapshot.json").read_bytes(), raw)
 
     def test_the_removed_flag_is_rejected_by_the_parser(self):
-        """A future workflow could not re-enable proof writing by accident."""
+        """Keep the unsupported ``--include-proof`` option rejected.
+
+        The sync must not copy upstream proof values into the database.
+        Rejecting this flag prevents a workflow from requesting that behavior.
+        """
         with (
             contextlib.redirect_stderr(io.StringIO()) as err,
             self.assertRaises(SystemExit) as caught,
@@ -2034,8 +2031,8 @@ class CliTests(TempDirTestCase):
 
     def test_concurrent_runs_never_corrupt_the_files(self):
         # Run four processes against the same database and snapshot. Unique temp
-        # files and atomic replacements must leave complete files; the last writer
-        # may win, but writes must never interleave.
+        # files and atomic replacements must leave each output complete. The last
+        # replacement for each path may win, but concurrent writes must not mix bytes.
         script = Path(__file__).resolve().parents[1] / "scripts" / "sync_vorobey_hackerpolice.py"
         argv = [
             sys.executable,
@@ -2289,7 +2286,11 @@ class CliTests(TempDirTestCase):
         self.assertIn("--snapshot and --database must be different files", stderr)
 
     def test_load_index_still_refuses_an_empty_index(self):
-        """Backstop: the chain normally filters these out, the guard stays."""
+        """Keep ``_load_index``'s nonempty-index guard as defense in depth.
+
+        The source loader normally selects only documents with usable IDs.
+        This test bypasses that filter to verify the CLI rejects an empty index.
+        """
         with (
             mock.patch.object(sync_module, "load_first_available_raw", return_value=({"players": []}, "src", b"{}")),
             self.assertRaises(SyncError) as caught,

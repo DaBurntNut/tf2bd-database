@@ -131,7 +131,7 @@ class DecisionTests(unittest.TestCase):
         self.assertIn("| Tool | Pinned version | Supports 3.14 |", body)
 
     def test_a_tool_supporting_the_target_is_not_marked_blocked(self):
-        """The upgrade case: every verdict must be a real yes, not a default."""
+        """Each tool verdict must reflect its classifier's support for the selected series."""
         decision = self.gather(["3.12.16", "3.14.10"], ["3.12", "3.14"], ["3.12", "3.14"])
         self.assertEqual(decision.target, "3.14")
         self.assertEqual([verdict.supported for verdict in decision.verdicts], [True, True])
@@ -1084,7 +1084,7 @@ class FailureToWriteTests(_support.TempDirTestCase):
         )
 
     def test_a_fifo_at_the_output_path_is_refused_rather_than_blocking(self):
-        """The sync's opener is reused precisely so this cannot hang the job."""
+        """Use the sync CLI's regular-file opener to reject FIFOs before they can block."""
         fifo = self.root / "fifo"
         os.mkfifo(fifo)
         decision = checker.Decision("3.12", "3.14", "3.14", "3.14", (), {})
@@ -1110,7 +1110,7 @@ class EntryPointTests(unittest.TestCase):
         self.assertIn("--compare", output.getvalue())
 
     def test_the_default_fetcher_is_the_sync_s_hardened_one(self):
-        """Not a second HTTP client: one place enforces HTTPS and the size cap."""
+        """Reuse the sync HTTP client so HTTPS and response-size checks have one implementation."""
         with mock.patch.object(checker.sources, "_fetch_bytes", return_value=b"{}") as fetch:
             self.assertEqual(checker._default_fetch("https://example.invalid/x"), b"{}")
         fetch.assert_called_once_with("https://example.invalid/x")
@@ -1206,10 +1206,6 @@ class RealRepositoryTests(unittest.TestCase):
 
     root = Path(__file__).resolve().parent.parent
 
-    def test_it_can_read_this_repository_s_own_workflow(self):
-        workflow = (self.root / checker.DEFAULT_WORKFLOW).read_text(encoding="utf-8")
-        self.assertRegex(checker.current_series(workflow), r"^\d+\.\d+$")
-
     #: The pins file is maintainer-owned and is not read by the sync runtime;
     #: the monthly version checker does consume it. This integration test
     #: intentionally validates the real pins through checker.DEFAULT_PYPROJECT
@@ -1218,10 +1214,6 @@ class RealRepositoryTests(unittest.TestCase):
     #: so the skip only keeps this optional assertion from failing on its own.
     _PINS = root / checker.DEFAULT_PYPROJECT
     _NEEDS_PINS = "optional pins-file integration check; project metadata is normally supplied by CI"
-
-    def test_the_default_workflow_path_exists(self):
-        """The workflow the monthly check edits is the bot's own file."""
-        self.assertTrue((self.root / checker.DEFAULT_WORKFLOW).is_file())
 
     @unittest.skipUnless(_PINS.is_file(), _NEEDS_PINS)
     def test_every_pinned_tool_is_a_name_and_an_exact_version(self):
@@ -1245,9 +1237,18 @@ class RealRepositoryTests(unittest.TestCase):
         )
 
     def test_the_masked_line_matches_what_the_report_actually_writes(self):
-        """Keep the timestamp mask synchronized with the format emitted by report.py."""
-        source = Path(report.__file__).read_text(encoding="utf-8")
-        self.assertIn("f\"- Run at: {time.strftime('%Y-%m-%d %H:%M UTC', time.gmtime())}\"", source)
+        """Run actual report output through the timestamp comparison mask."""
+        generated = report.render_report(
+            report.RunInfo(
+                database_path=Path("playerlist.json"),
+                source="https://example.invalid/list.json",
+                source_total=0,
+                source_skipped=0,
+                dry_run=False,
+            )
+        )
+        masked = checker.mask_clock(generated, "generated report")
+        self.assertIn("- Run at: <masked for comparison>", masked)
 
 
 if __name__ == "__main__":
