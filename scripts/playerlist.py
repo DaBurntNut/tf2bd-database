@@ -146,8 +146,10 @@ NOT_A_REGULAR_FILE = "not a regular file"
 # Diagnostics can contain free-form values, not just URLs. Redact common
 # credential fields and authorization headers even when they appear in prose.
 _DIAGNOSTIC_SECRET_MARKER = re.compile(CREDENTIAL_NAME_MARKERS, re.IGNORECASE | re.ASCII)
-_DIAGNOSTIC_FIELD_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-")
 _DIAGNOSTIC_VALUE_DELIMITERS = frozenset(",;&\r\n\t ")
+# ASCII prose boundaries plus pair separators; compatibility/control separators
+# remain in field candidates so fold_name_for_matching can remove them.
+_DIAGNOSTIC_FIELD_DELIMITERS = frozenset("=?:#&;,\t\n\r\v\f ")
 _AUTHORIZATION_HEADER = re.compile(r"(?i)(?P<header>\b(?:proxy-)?authorization\s*:\s*)[^\r\n]*", re.ASCII)
 # ``Bearer <token>``, also written ``Bearer = <token>`` or ``Bearer: <token>``.
 # Capture the separator so _looks_like_credential can distinguish explicit
@@ -209,6 +211,20 @@ def fold_name_for_matching(name: str) -> str:
     return "".join(char for char in folded if unicodedata.category(char)[0] not in {"C", "Z"}).casefold()
 
 
+def _decode_field_name(name: str) -> str | None:
+    """Return the folded, bounded-decoding view, or ``None`` if it stays encoded too long."""
+    decoded = name
+    for _ in range(_MAX_DIAGNOSTIC_DECODE_DEPTH):
+        next_decoded = html.unescape(urllib.parse.unquote(decoded))
+        if next_decoded == decoded:
+            break
+        decoded = next_decoded
+    else:
+        # Still decoding at the depth limit; do not classify a partial spelling.
+        return None
+    return fold_name_for_matching(decoded)
+
+
 def _normalized_field_name(name: str) -> str | None:
     """Decode and normalize a field name, or return ``None`` if it is unsafe to classify.
 
@@ -217,40 +233,31 @@ def _normalized_field_name(name: str) -> str | None:
     ``None`` if decoding continues at the limit or the result contains
     characters outside the field-name alphabet.
     """
-    decoded = name
-    for _ in range(_MAX_DIAGNOSTIC_DECODE_DEPTH):
-        next_decoded = html.unescape(urllib.parse.unquote(decoded))
-        if next_decoded == decoded:
-            break
-        decoded = next_decoded
-    else:
-        # Still decoding at the depth limit. Do not guess a field name from a
-        # partial decode; callers leave this spelling unclassified.
-        return None
-    decoded = fold_name_for_matching(decoded)
-    if not _FIELD_NAME_CHARS.fullmatch(decoded):
-        # It decodes to something that is not a field name any more (an embedded
-        # URL, say). Return None rather than guessing what a server would do.
+    decoded = _decode_field_name(name)
+    if decoded is None or not _FIELD_NAME_CHARS.fullmatch(decoded):
+        # A non-name such as an embedded URL is not returned as a field name.
         return None
     return decoded
 
 
 def _is_secret_field_name(name: str) -> bool:
-    """Return whether a field name matches credential markers directly or after bounded decoding."""
+    """Match credential markers in a field name, including unusual punctuation."""
     if not name:
         return False
     if _DIAGNOSTIC_SECRET_MARKER.search(name) is not None:
         return True
-    normalized = _normalized_field_name(name)
-    return normalized is not None and _DIAGNOSTIC_SECRET_MARKER.search(normalized) is not None
+    decoded = _decode_field_name(name)
+    # A known marker is still sensitive when array syntax or other punctuation
+    # makes the value unsuitable as a conventional identifier.
+    return decoded is not None and _DIAGNOSTIC_SECRET_MARKER.search(decoded) is not None
 
 
 def _names_a_secret_before(value: str, separator: int) -> bool:
     """Return whether the field name ending at ``separator`` is a credential name.
 
-    Reads backward over whitespace, an optional quote, and the recognized
-    ASCII field-name characters, so ``"api_key" : x`` is recognized as readily
-    as ``api_key=x``.
+    Walk back to ASCII whitespace or a structural delimiter rather than
+    guessing an identifier alphabet. Unicode compatibility/control separators,
+    array suffixes, and encoded characters can all occur in real field names.
     """
     key_end = separator
     while key_end and value[key_end - 1].isspace():
@@ -258,7 +265,7 @@ def _names_a_secret_before(value: str, separator: int) -> bool:
     if key_end and value[key_end - 1] in "'\"":
         key_end -= 1
     key_start = key_end
-    while key_start and value[key_start - 1] in _DIAGNOSTIC_FIELD_CHARS:
+    while key_start and value[key_start - 1] not in _DIAGNOSTIC_FIELD_DELIMITERS:
         key_start -= 1
     return _is_secret_field_name(value[key_start:key_end])
 
@@ -342,11 +349,10 @@ def _redact_diagnostic_secret_pairs(value: str) -> str:
 
 
 def _redact_encoded_query_pairs(value: str) -> str:
-    """Redact the value of a query pair whose NAME only looks sensitive when decoded.
+    """Redact query-shaped pairs after bounded decoding of each field name.
 
-    ``_redact_diagnostic_secret_pairs`` finds a name by reading backward over
-    plain field characters, so ``?to%0Aken=SECRET`` does not look like a pair
-    at all. This pass decodes each name and follows its ``=`` to the value.
+    This pass uses ``?``, ``#``, ``&``, and ``;`` as field boundaries rather
+    than relying on the backward scan used for key-value text elsewhere.
     """
     parts: list[str] = []
     copied_through = 0
@@ -448,10 +454,10 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
     preview = value[: limit + 1]
     encoded_scheme = ENCODED_HTTP_SCHEME_RE.search(preview)
     encoded_component = PERCENT_ESCAPE_RE.search(value)
-    url_prefix = _URL_USERINFO_PREFIX.search(preview)
-    has_url_prefix = url_prefix is not None
+    url_prefixes = tuple(_URL_USERINFO_PREFIX.finditer(preview))
+    has_url_prefix = bool(url_prefixes)
     if len(value) > limit:
-        if url_prefix is None:
+        if not url_prefixes:
             # A URL scheme or separator may itself be encoded. If bounded
             # decoding reveals a URL prefix in the visible portion, its
             # original authority cannot be safely mapped to the preview, so
@@ -465,17 +471,23 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
                 if _URL_USERINFO_PREFIX.search(decoded) is not None:
                     return "[nested URL omitted: too long to inspect safely]"
         else:
-            # Check every visible URL prefix, not just the first one: an '@'
-            # in an earlier URL's path must not hide a later userinfo delimiter
-            # beyond the preview boundary.
-            for prefix in _URL_USERINFO_PREFIX.finditer(preview):
-                if value.find("@", prefix.start()) >= len(preview):
+            # Each visible prefix needs the same unbounded suffix checks. Scan
+            # that suffix once: repeating ``find`` and regex searches per
+            # prefix makes a short crafted preview multiply work over a large
+            # untrusted value. Keep the prefix-specific literal-@ check bounded
+            # to ``preview`` and share the suffix results across all prefixes.
+            first_prefix = url_prefixes[0].start()
+            at_after_preview = value.find("@", len(preview))
+            html_at_after_prefix = _HTML_AT_REFERENCE.search(value, first_prefix) is not None
+            html_percent_after_prefix = _HTML_PERCENT_REFERENCE.search(value, first_prefix) is not None
+            for prefix in url_prefixes:
+                if preview.find("@", prefix.start()) < 0 and at_after_preview >= 0:
                     return "[credential-bearing URL omitted: too long to inspect safely]"
-                if _HTML_AT_REFERENCE.search(value, prefix.start()) is not None:
+                if html_at_after_prefix:
                     # An HTML character reference can hide the ``@`` delimiter
                     # in this or a nested URL after the preview boundary.
                     return "[credential-bearing URL omitted: too long to inspect safely]"
-                if _HTML_PERCENT_REFERENCE.search(value, prefix.start()) is not None:
+                if html_percent_after_prefix:
                     # HTML can create a percent escape that hides another URL
                     # delimiter after the displayed boundary.
                     return "[nested URL omitted: too long to inspect safely]"
@@ -1225,28 +1237,27 @@ def validate(database: PlayerList) -> ValidationResult:
         attributes = player.get("attributes")
         if not isinstance(attributes, list) or not attributes:
             result.add_error(f"{shown} has no attributes")
-            continue
-        if not all(isinstance(attribute, str) for attribute in attributes):
+        elif not all(isinstance(attribute, str) for attribute in attributes):
             # Keep unhashable values out of set().
             result.add_error(f"{shown} has a non-string attribute")
-            continue
-        unique_attributes = set(attributes)
-        if len(unique_attributes) != len(attributes):
-            result.add_error(f"{shown} has duplicate attributes")
-        for attribute in attributes:
-            if attribute not in KNOWN_ATTRIBUTES:
-                result.add_warning(f"{shown} uses unknown attribute {_shown(attribute)}")
+        else:
+            unique_attributes = set(attributes)
+            if len(unique_attributes) != len(attributes):
+                result.add_error(f"{shown} has duplicate attributes")
+            for attribute in attributes:
+                if attribute not in KNOWN_ATTRIBUTES:
+                    result.add_warning(f"{shown} uses unknown attribute {_shown(attribute)}")
 
-        if unique_attributes >= CONTRADICTORY_ATTRIBUTES:
-            # The sync's promotion path cannot introduce this pair: it removes
-            # 'suspicious' when adding 'cheater' and skips rows already tagged
-            # 'cheater'. A warning rather than an error because the row remains
-            # readable and this finding alone should not stop the sync; an
-            # applicable demotion may still remove 'cheater' or the whole row.
-            # Keep only the displayed IDs while counting every offender.
-            contradictory_count += 1
-            if len(contradictory_examples) < MAX_CONTRADICTION_IDS:
-                contradictory_examples.append(shown)
+            if unique_attributes >= CONTRADICTORY_ATTRIBUTES:
+                # The sync's promotion path cannot introduce this pair: it removes
+                # 'suspicious' when adding 'cheater' and skips rows already tagged
+                # 'cheater'. A warning rather than an error because the row remains
+                # readable and this finding alone should not stop the sync; an
+                # applicable demotion may still remove 'cheater' or the whole row.
+                # Keep only the displayed IDs while counting every offender.
+                contradictory_count += 1
+                if len(contradictory_examples) < MAX_CONTRADICTION_IDS:
+                    contradictory_examples.append(shown)
 
         # Demotion filters proof values, so present entries must be lists of strings.
         proof = player.get("proof")

@@ -912,10 +912,18 @@ class FailureToWriteTests(_support.TempDirTestCase):
 
     def test_comparison_reports_allow_only_the_sync_added_trailing_newline(self):
         path = self.root / "at-limit.md"
-        path.write_bytes(b"abc\n")
         with mock.patch.object(checker, "MAX_REPORT_BYTES", 3):
+            path.write_bytes(b"abc")
+            self.assertEqual(checker._read_report(path), "abc")
+            path.write_bytes(b"abc\n")
             self.assertEqual(checker._read_report(path), "abc\n")
+            path.write_bytes(b"abcx")
+            with self.assertRaisesRegex(SyncError, "3-byte safety limit"):
+                checker._read_report(path)
             path.write_bytes(b"abc\nx")
+            with self.assertRaisesRegex(SyncError, "4-byte safety limit"):
+                checker._read_report(path)
+            path.write_bytes(b"abcx\n")
             with self.assertRaisesRegex(SyncError, "4-byte safety limit"):
                 checker._read_report(path)
 

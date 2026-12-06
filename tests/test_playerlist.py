@@ -738,6 +738,25 @@ class DisplayPathTests(unittest.TestCase):
         self.assertIn("credential-bearing URL omitted: too long to inspect safely", shown)
         self.assertFalse(playerlist_module._can_truncate_without_exposing_credentials(value, limit))
 
+    def test_large_diagnostic_suffix_is_scanned_once_for_many_visible_prefixes(self):
+        """A bounded preview must not multiply full-value scans by its prefix count."""
+
+        class CountingString(str):
+            def __new__(cls, value):
+                instance = super().__new__(cls, value)
+                instance.find_calls = 0
+                return instance
+
+            def find(self, sub, start=0, end=None):
+                self.find_calls += 1
+                if end is None:
+                    return super().find(sub, start)
+                return super().find(sub, start, end)
+
+        value = CountingString("https://user@ " + "//" * 90 + "x" * 128_000)
+        playerlist_module._redact_diagnostic_preview(value, playerlist_module.MAX_SHOWN_PATH_CHARS)
+        self.assertEqual(value.find_calls, 1)
+
     def test_a_nested_userinfo_delimiter_beyond_the_window_is_omitted(self):
         limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
         head = "https://outer.invalid/?next=https://user:"
@@ -800,6 +819,23 @@ class DisplayPathTests(unittest.TestCase):
             with self.subTest(value=value):
                 secret = value.rsplit("=", 1)[1]
                 shown = display_path(value)
+                self.assertNotIn(secret, shown)
+                self.assertIn("REDACTED", shown)
+
+    def test_punctuation_and_unicode_in_field_names_do_not_hide_credentials(self):
+        cases = (
+            ("token[]=ARRAY_FIELD_SECRET", "ARRAY_FIELD_SECRET"),
+            ("?token[foo]=INDEXED_FIELD_SECRET", "INDEXED_FIELD_SECRET"),
+            ("token$=PUNCTUATED_FIELD_SECRET", "PUNCTUATED_FIELD_SECRET"),
+            ("to\u200bken=INVISIBLE_IN_FIELD_SECRET", "INVISIBLE_IN_FIELD_SECRET"),
+            ("to\u2000ken=SEPARATOR_IN_FIELD_SECRET", "SEPARATOR_IN_FIELD_SECRET"),
+            ("to%6ben%5B%5D=ENCODED_ARRAY_FIELD_SECRET", "ENCODED_ARRAY_FIELD_SECRET"),
+            ("ｔｏｋｅｎ[]=FULLWIDTH_ARRAY_FIELD_SECRET", "FULLWIDTH_ARRAY_FIELD_SECRET"),
+            ("ｔｏｋｅｎ=FULLWIDTH_FIELD_SECRET", "FULLWIDTH_FIELD_SECRET"),
+        )
+        for value, secret in cases:
+            with self.subTest(value=value):
+                shown = redact_diagnostic_text(value)
                 self.assertNotIn(secret, shown)
                 self.assertIn("REDACTED", shown)
 
@@ -1222,19 +1258,40 @@ class ValidateTests(unittest.TestCase):
                 result = validate({"players": players})
                 self.assertEqual(result.errors, ["'players' is not an array"])
 
-    def test_a_malformed_attributes_value_is_one_error_not_a_cascade(self):
-        """Report one clear error for malformed or empty attribute values.
+    def test_a_malformed_attributes_value_is_one_attribute_error_not_a_cascade(self):
+        """Report one clear attribute error without treating bad data as a list.
 
         Strings are iterable, so without the list guard ``"cheater"`` would
         be treated as seven attributes and falsely trigger a duplicate-
-        attribute error. Keep each bad value to one ``has no attributes``
-        diagnostic instead of cascading into follow-up checks.
+        attribute error. Independent proof and schema checks still run; only
+        checks that interpret the malformed attribute value are skipped.
         """
         for attributes in ("cheater", [], None, 7, {"cheater": True}):
             with self.subTest(attributes=attributes):
                 result = validate({"players": [{"steamid": "[U:1:1]", "attributes": attributes}]})
                 self.assertEqual(len(result.errors), 1, result.errors)
                 self.assertIn("has no attributes", result.errors[0])
+
+    def test_independent_proof_and_schema_checks_run_with_invalid_attributes(self):
+        """A malformed attribute value must not hide other entry defects."""
+        cases = (
+            ({"steamid": "STEAM_0:0:1", "proof": None, "notes": "unexpected"}, "has no attributes"),
+            ({"steamid": "STEAM_0:0:1", "attributes": None, "proof": None, "notes": "unexpected"}, "has no attributes"),
+            (
+                {"steamid": "STEAM_0:0:1", "attributes": ["cheater", ["racist"]], "proof": None, "notes": "unexpected"},
+                "non-string attribute",
+            ),
+        )
+        for entry, attribute_error in cases:
+            with self.subTest(entry=entry):
+                result = validate({"players": [entry]})
+                self.assertEqual(len(result.errors), 2, result.errors)
+                self.assertIn(attribute_error, result.errors[0])
+                self.assertIn("malformed 'proof'", result.errors[1])
+                self.assertTrue(any("schema rejects" in warning for warning in result.warnings), result.warnings)
+                self.assertTrue(
+                    any("unexpected key: 'notes'" in warning for warning in result.warnings), result.warnings
+                )
 
     def test_unknown_attribute_is_only_a_warning(self):
         # Any string outside KNOWN_ATTRIBUTES is suitable; use an explicit

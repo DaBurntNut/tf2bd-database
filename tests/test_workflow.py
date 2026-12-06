@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from typing import ClassVar
@@ -952,11 +953,19 @@ class WorkflowContractTests(unittest.TestCase):
                 self.assertNotRegex(job, r'python-version:\s*"3\.\d', f"{name} pins its own Python version")
                 self.assertNotIn("matrix:", job)
 
-        # Deliberately NOT tested: Ruff's target-version in pyproject.toml need not
-        # equal PYTHON_VERSION above. It sets Ruff's Python compatibility target,
-        # not the interpreter used by the bot. Keeping it below the runtime may
-        # defer newer syntax rewrites; setting it above the runtime can let Ruff
-        # emit syntax the interpreter cannot parse. See the note beside the setting.
+        # pyproject.toml is an optional input to the monthly checker; preserve
+        # that boundary when running the sync workflow tests in isolation.
+        if checker is not None and checker.DEFAULT_PYPROJECT.is_file():
+            config = tomllib.loads(checker.DEFAULT_PYPROJECT.read_text(encoding="utf-8"))
+            ruff_target = config["tool"]["ruff"]["target-version"]
+            self.assertIsInstance(ruff_target, str)
+            self.assertRegex(ruff_target, r"^py3\d+$", "Ruff's target must be an explicit Python series")
+            ruff_series = f"{ruff_target[2]}.{ruff_target[3:]}"
+            self.assertLessEqual(
+                tuple(map(int, ruff_series.split("."))),
+                tuple(map(int, version.split("."))),
+                "Ruff must not emit syntax newer than the bot runtime",
+            )
 
     def test_the_suite_does_not_inherit_the_runners_output_file(self):
         """Verify that importing the test helpers removes ``GITHUB_OUTPUT``.

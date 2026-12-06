@@ -501,8 +501,11 @@ def _read_report(path: Path) -> str:
     a trailing newline when a last-resort truncation omitted it, so accept that
     one framing byte while still rejecting larger comparison inputs.
     """
+    raw = _read_bounded_bytes(path, MAX_REPORT_BYTES + 1)
+    if len(raw) > MAX_REPORT_BYTES and not raw.endswith(b"\n"):
+        raise SyncError(f"{display_path(path)} is larger than the {MAX_REPORT_BYTES:,}-byte safety limit")
     try:
-        return _read_bounded_bytes(path, MAX_REPORT_BYTES + 1).decode("utf-8")
+        return raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
 
