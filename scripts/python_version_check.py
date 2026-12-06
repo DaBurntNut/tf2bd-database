@@ -84,7 +84,15 @@ _PINNED_VERSION = re.compile(
     re.MULTILINE,
 )
 # Anchored with fullmatch, so anything it cannot read is reported, not skipped.
-_TOOL_PIN = re.compile(r"(?P<name>[A-Za-z][\w.-]*)==(?P<version>[\w.]+)", re.ASCII)
+# PEP 508 project names may start with a digit (for example, ``3to2``) and
+# allow whitespace around ``==``. PEP 440 exact versions may contain epochs,
+# local labels, and hyphenated post releases. Keep the accepted alphabet broad
+# enough for those valid pins while rejecting markers, ranges, extras, and
+# direct references.
+_TOOL_PIN = re.compile(
+    r"(?P<name>[A-Za-z0-9][\w.-]*)[ \t]*==[ \t]*(?P<version>[vV]?[0-9][A-Za-z0-9._+!-]*)",
+    re.ASCII,
+)
 _PACKAGE_NAME_SEPARATORS = re.compile(r"[-_.]+")
 
 # Workflow and pins files are small project configuration, not database inputs.
@@ -97,7 +105,10 @@ MAX_CONFIG_BYTES = 1024 * 1024
 MAX_TOOLS = 8
 # Keep a malformed or hostile requirement from creating a huge URL or log entry.
 MAX_PIN_CHARS = 512
-# Limit comparison output so a large report diff does not overwhelm the job log.
+# Bound both the diff algorithm's input and its output. ``difflib`` can take
+# quadratic time on adversarial line sequences, so limiting only printed lines
+# would not bound comparison work.
+MAX_DIFF_INPUT_LINES = 2_000
 MAX_DIFF_LINES = 200
 # The sync report stamps the minute it ran. Pinned to the exact shape
 # report.py writes, so a reformat is caught rather than masked.
@@ -421,28 +432,61 @@ def _invisible_difference(old_text: str, new_text: str) -> list[str]:
     ]
 
 
+def _line_count(text: str) -> int:
+    """Count ``str.splitlines()`` lines without allocating a list of them."""
+    separators = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+    count = sum(text.count(separator) for separator in separators) - text.count("\r\n")
+    if text and text[-1] not in separators:
+        count += 1
+    return count
+
+
 def compare_reports(old_text: str, new_text: str) -> list[str]:
     """Compare reports while ignoring their run-time lines.
 
     Returns an empty list only when the masked texts match; otherwise returns
-    a bounded line diff or a character-offset description of the difference.
+    a bounded line diff, a large-input omission summary, or a character-offset
+    description of the difference.
     """
     old_masked = mask_clock(old_text, "the report from the current version")
     new_masked = mask_clock(new_text, "the report from the proposed version")
     if old_masked == new_masked:
         return []
+
+    old_line_count = _line_count(old_masked)
+    new_line_count = _line_count(new_masked)
+    if max(old_line_count, new_line_count) > MAX_DIFF_INPUT_LINES:
+        # ``difflib``'s SequenceMatcher can take quadratic time on large or
+        # adversarial line sequences. Count before ``splitlines()`` so an
+        # adversarial one-character-per-line report cannot allocate millions
+        # of small strings just to learn that detailed diffing should be skipped.
+        # Equality and timestamp validation are already exact; omit only the
+        # explanatory diff when it is too costly.
+        return [
+            f"The reports differ; detailed diff omitted above {MAX_DIFF_INPUT_LINES:,} lines.",
+            f"  current: {old_line_count:,} lines, {len(old_masked):,} characters",
+            f"  proposed: {new_line_count:,} lines, {len(new_masked):,} characters",
+        ]
+
+    old_lines = old_masked.splitlines()
+    new_lines = new_masked.splitlines()
     diff = list(
         itertools.islice(
             difflib.unified_diff(
-                old_masked.splitlines(),
-                new_masked.splitlines(),
+                old_lines,
+                new_lines,
                 fromfile="current",
                 tofile="proposed",
                 lineterm="",
             ),
-            MAX_DIFF_LINES,
+            MAX_DIFF_LINES + 1,
         )
     )
+    if len(diff) > MAX_DIFF_LINES:
+        # Reserve one output line for the omission note so a partial diff is
+        # never presented as complete.
+        diff = diff[: MAX_DIFF_LINES - 1]
+        diff.append(f"… detailed diff truncated to {MAX_DIFF_LINES - 1:,} lines (output limit: {MAX_DIFF_LINES:,}).")
     return diff or _invisible_difference(old_masked, new_masked)
 
 
@@ -519,7 +563,9 @@ def run_comparison(args: argparse.Namespace) -> int:
         return 0
     LOGGER.error("The reports differ. The proposed Python version changes the published output:")
     for line in diff:
-        LOGGER.error("%s", line)
+        # Reports are bounded but can still contain caller-supplied text. Keep
+        # terminal controls inert and redact credentials before echoing a diff.
+        LOGGER.error("%s", display_path(line))
     return 1
 
 

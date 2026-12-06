@@ -440,6 +440,10 @@ class BadInputTests(unittest.TestCase):
             with self.subTest(case=name):
                 self.assertEqual(checker.pinned_tools(pins), expected)
 
+    def test_pinned_tools_accept_numeric_names_and_pep440_exact_versions(self):
+        pins = '[dependency-groups]\nci = [\n    "3to2 == 1!2.3+build.4",\n    "sample==v2.0-1",\n]\n'
+        self.assertEqual(checker.pinned_tools(pins), {"3to2": "1!2.3+build.4", "sample": "v2.0-1"})
+
     def test_an_absurd_number_of_pins_is_refused(self):
         pins = "".join(f'    "tool{index}==1.0",\n' for index in range(checker.MAX_TOOLS + 1))
         with self.assertRaises(SyncError):
@@ -575,25 +579,54 @@ class ComparisonTests(unittest.TestCase):
         with self.assertRaises(SyncError):
             checker.mask_clock(self.REPORT + self.REPORT, "test report")
 
-    def test_the_diff_is_capped(self):
-        big = self.REPORT + "".join(f"- line {index}\n" for index in range(5000))
+    def test_line_count_matches_splitlines_without_building_a_line_list(self):
+        cases = (
+            "",
+            "text",
+            "text\n",
+            "\n",
+            "\n\n",
+            "one\r\ntwo\rthree",
+            "one\vtwo\fthree",
+            "one\x1ctwo\x1dthree\x1e",
+            "one\x85two\u2028three\u2029",
+        )
+        for text in cases:
+            with self.subTest(text=repr(text)):
+                self.assertEqual(checker._line_count(text), len(text.splitlines()))
+
+    def test_the_diff_is_capped_and_marks_omitted_lines(self):
+        big = self.REPORT + "".join(f"- line {index}\n" for index in range(500))
         diff = checker.compare_reports(self.REPORT, big)
         self.assertLessEqual(len(diff), checker.MAX_DIFF_LINES)
+        self.assertIn("detailed diff truncated", diff[-1])
 
-    def test_the_two_caps_are_the_documented_numbers(self):
+    def test_large_line_inputs_skip_difflib(self):
+        newline = "\n"
+        old = self.REPORT + "".join(f"- old {index}{newline}" for index in range(checker.MAX_DIFF_INPUT_LINES))
+        new = self.REPORT + "".join(f"- new {index}{newline}" for index in range(checker.MAX_DIFF_INPUT_LINES))
+        with mock.patch.object(checker.difflib, "unified_diff", side_effect=AssertionError("diff should be skipped")):
+            diff = checker.compare_reports(old, new)
+        expected_lines = len(checker.mask_clock(old, "current").splitlines())
+        self.assertIn("detailed diff omitted", diff[0])
+        self.assertIn(f"{expected_lines:,} lines", diff[1])
+
+    def test_the_comparison_limits_are_the_documented_numbers(self):
         """Pin the configured input and output limits.
 
-        The boundary tests use ``MAX_TOOLS`` and ``MAX_DIFF_LINES`` to build
-        their inputs or expectations, so they check the comparisons but do not
-        independently verify the selected values. At the eight-tool limit,
+        Behavioral tests use these constants to build inputs or expectations,
+        so they exercise the comparisons without independently pinning the
+        selected thresholds. At the eight-tool limit,
         eight PyPI releases plus the manifest have a nominal request-timeout
         budget of 14m24s if all three 30-second attempts per URL time out,
         including backoffs. urllib's timeout applies per blocking operation,
         while the workflow's 30-minute timeout is the hard job cap.
         """
         # Bound work and log output: at most eight tool pins are checked,
-        # and at most 200 report-diff lines are printed.
+        # at most 2,000 report lines are compared, and at most 200 diff lines
+        # are printed.
         self.assertEqual(checker.MAX_TOOLS, 8)
+        self.assertEqual(checker.MAX_DIFF_INPUT_LINES, 2_000)
         self.assertEqual(checker.MAX_DIFF_LINES, 200)
 
     def test_a_difference_a_line_diff_cannot_show_is_still_reported(self):
@@ -709,6 +742,33 @@ class CommandLineTests(unittest.TestCase):
             (root / "a.md").write_text("## r\n- Run at: 2026-12-01 06:00 UTC\n- x\n", encoding="utf-8")
             (root / "b.md").write_text("## r\n- Run at: 2026-12-01 06:00 UTC\n- y\n", encoding="utf-8")
             self.assertEqual(self.invoke(self.args(compare=[root / "a.md", root / "b.md"])), 1)
+
+    def test_report_diffs_redact_credentials_and_escape_terminal_controls(self):
+        secret = "comparison-log-secret"
+        report = "## report\n- Run at: 2026-12-01 06:00 UTC\n"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            current = root / "current.md"
+            proposed = root / "proposed.md"
+            current.write_text(
+                report + f"- Source: https://example.invalid/?access_token={secret}\n- Label: old\x1b[31m\n",
+                encoding="utf-8",
+            )
+            proposed.write_text(
+                report + "- Source: https://example.invalid/?access_token=other-secret\n- Label: new\x1b[31m\n",
+                encoding="utf-8",
+            )
+
+            with self.assertLogs(checker.LOGGER, level="ERROR") as logs:
+                result = checker.run_comparison(self.args(compare=[current, proposed]))
+
+        output = "\n".join(logs.output)
+        self.assertEqual(result, 1)
+        self.assertNotIn(secret, output)
+        self.assertNotIn("other-secret", output)
+        self.assertNotIn("\x1b", output)
+        self.assertIn("\\x1b[31m", output)
+        self.assertIn("REDACTED", output)
 
     def test_file_comparison_does_not_normalize_line_endings(self):
         """Only the timestamp may differ; universal-newline reads would hide CRLF changes."""
