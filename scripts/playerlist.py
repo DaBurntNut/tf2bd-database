@@ -634,11 +634,23 @@ def error_reason(exc: BaseException) -> str:
 
     ``str(OSError)`` includes the path, so a 100,000-character path could
     appear twice in a message: clipped once by ``display_path`` and in full
-    here. A nonempty ``strerror`` supplies the reason without the path.
-    Exceptions without a usable ``strerror`` (such as ``ValueError`` for an
-    unencodable path) fall back to ``str``.
+    here. A nonempty ``strerror`` supplies the reason without the path. If an
+    ``OSError`` has a filename but no reason, use its errno description (or
+    a generic message) rather than falling back to path-bearing ``str``.
+    Exceptions without a filename and without a usable ``strerror`` (such as
+    ``ValueError`` for an unencodable path) fall back to ``str``.
     """
-    return getattr(exc, "strerror", None) or str(exc)
+    if isinstance(exc, OSError):
+        if exc.strerror:
+            return exc.strerror
+        if exc.filename is not None or exc.filename2 is not None:
+            if type(exc.errno) is int and exc.errno > 0:
+                try:
+                    return os.strerror(exc.errno)
+                except OverflowError:
+                    pass
+            return "I/O error"
+    return str(exc)
 
 
 def read_bounded_regular_file(path: Path, max_bytes: int) -> bytes:

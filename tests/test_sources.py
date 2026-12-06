@@ -1406,7 +1406,7 @@ class SourceFetchTests(unittest.TestCase):
     def test_redact_url_survives_an_undecodable_url(self):
         """On POSIX, Python decodes invalid command-line bytes with ``surrogateescape``.
 
-        Thus ``--source $'https://h/?token=\xff'`` reaches this function holding
+        Thus ``--source $'https://h/?token=\\xff'`` reaches this function holding
         a lone surrogate, which ``urlencode`` refuses to encode. Redaction runs
         on every error path, so raising there would replace a clean refusal
         with a traceback.
@@ -1919,13 +1919,28 @@ class SourceFetchTests(unittest.TestCase):
 
     def test_malformed_url_errors_do_not_echo_raw_credentials(self):
         url = "https://user:URL_PASSWORD@example.invalid/a\nb?token=QUERY_SECRET"
-        with self.assertRaises(SyncError) as caught:
+        with mock.patch("sources.time.sleep") as sleep, self.assertRaises(SyncError) as caught:
             sources._fetch_bytes(url)
+        sleep.assert_not_called()
         message = str(caught.exception)
         self.assertIn("malformed URL or HTTP response", message)
         self.assertNotIn("URL_PASSWORD", message)
         self.assertNotIn("QUERY_SECRET", message)
         self.assertNotIn("\n", message)
+
+    def test_a_wrapped_malformed_url_error_is_not_retried_or_echoed(self):
+        url = "https://example.invalid/list?token=URL_SECRET"
+        wrapped = urllib.error.URLError(ValueError("URL_PASSWORD must not be logged"))
+        with (
+            mock.patch("sources._OPENER.open", side_effect=wrapped),
+            mock.patch("sources.time.sleep") as sleep,
+            self.assertRaises(SyncError) as caught,
+        ):
+            sources._fetch_bytes(url)
+        sleep.assert_not_called()
+        self.assertIn("malformed URL or HTTP response", str(caught.exception))
+        self.assertNotIn("URL_PASSWORD", str(caught.exception))
+        self.assertNotIn("URL_SECRET", str(caught.exception))
 
     def test_malformed_http_userinfo_is_not_echoed_from_path_or_nested_url_text(self):
         """``urlsplit()`` treats a URL with no authority as a path, so userinfo can evade normal stripping."""
@@ -2027,8 +2042,10 @@ class SourceFetchTests(unittest.TestCase):
 
     def test_http_error_without_a_response_body_is_still_handled(self):
         error = urllib.error.HTTPError(self.URL, 404, "not found", Message(), None)
-        # HTTPError replaces a None body with an empty StringIO; set fp to None
-        # explicitly to exercise cleanup when no response stream is owned.
+        # Close HTTPError's internal empty response wrapper before detaching its
+        # public fp attribute; otherwise the fixture's finalizer warns later.
+        error.close()
+        # Exercise cleanup when the HTTPError has no response stream to own.
         error.fp = None
         with (
             mock.patch("sources._OPENER.open", side_effect=[error]),

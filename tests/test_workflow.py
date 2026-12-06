@@ -952,15 +952,11 @@ class WorkflowContractTests(unittest.TestCase):
                 self.assertNotRegex(job, r'python-version:\s*"3\.\d', f"{name} pins its own Python version")
                 self.assertNotIn("matrix:", job)
 
-    # Deliberately NOT tested here: that ruff's target-version in pyproject.toml
-    # equals PYTHON_VERSION above. target-version is a parser floor for linting,
-    # not the runtime selected for the bot; the two settings are documented at
-    # their definitions rather than coupled by this workflow contract test.
-    #
-    # target-version is a floor, so the two drift safely in one direction only:
-    # raising PYTHON_VERSION above it costs nothing, while dropping PYTHON_VERSION
-    # below it leaves source the runtime cannot parse. The note in pyproject.toml
-    # spells that out at the line itself, where anyone editing it will read it.
+        # Deliberately NOT tested: Ruff's target-version in pyproject.toml need not
+        # equal PYTHON_VERSION above. It sets Ruff's Python compatibility target,
+        # not the interpreter used by the bot. Keeping it below the runtime may
+        # defer newer syntax rewrites; setting it above the runtime can let Ruff
+        # emit syntax the interpreter cannot parse. See the note beside the setting.
 
     def test_the_suite_does_not_inherit_the_runners_output_file(self):
         """Verify that importing the test helpers removes ``GITHUB_OUTPUT``.

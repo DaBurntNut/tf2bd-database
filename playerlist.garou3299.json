@@ -4,7 +4,7 @@
 		"authors": [
 			"Garou3299 and those who contributed to https://github.com/Garou3299/tf2bd-database/discussions/1"
 		],
-		"description": "Database of Cheaters and Suspicious Players in Team Fortress 2.",
+		"description": "A database of Team Fortress 2 players flagged for cheating, suspicious behavior, or racist behavior.",
 		"title": "Garou3299 TF2BD Database",
 		"update_url": "https://raw.githubusercontent.com/Garou3299/tf2bd-database/refs/heads/master/playerlist.garou3299.json"
 	},

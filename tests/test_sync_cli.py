@@ -488,7 +488,7 @@ class UntouchedPathTests(TempDirTestCase):
             self.assertEqual(target.read_bytes(), b"x\n")
 
     def test_a_new_file_under_a_permissive_umask_is_still_group_readable(self):
-        """The other side of it: do not over-correct into 0600 for everyone."""
+        """With a permissive umask, a new file should retain mode 0644."""
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "new.json"
             previous = os.umask(0o022)
@@ -1163,7 +1163,7 @@ class FailureSummaryTests(unittest.TestCase):
             ):
                 self.assertEqual(main(argv), 2)
             written = summary.read_text(encoding="utf-8")
-        self.assertNotIn("\\n", written)  # The defect: an escaped newline shown as text.
+        self.assertNotIn("\\n", written)  # Do not double-escape the newline as a literal ``\n`` sequence.
         self.assertIn(f"> {report_module.diagnostic_code('cannot load the Vorobey hackerpolice list')}\n", written)
         detail = f"cannot read {root / 'absent.json'}: No such file or directory"
         self.assertIn(f"> - {report_module.diagnostic_code(detail)}", written)
@@ -2463,6 +2463,22 @@ class CliTests(TempDirTestCase):
         self.assertIn("error: disk full", message)
         self.assertNotIn("secret.txt", message)
         self.assertNotIn("\x1b", message)
+        self.assertEqual(message.strip().count("\n"), 0)
+
+    def test_os_error_without_strerror_does_not_echo_filename(self):
+        error = OSError(5, None, "bad\naccess_token=SECRET")
+        stderr = io.StringIO()
+        with (
+            mock.patch("sync_vorobey_hackerpolice.run", side_effect=error),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = main(["--source", str(self.source)])
+        message = stderr.getvalue()
+        self.assertEqual(code, 2)
+        self.assertIn("error: Input/output error", message)
+        self.assertNotIn("SECRET", message)
+        self.assertNotIn("access_token", message)
+        self.assertNotIn("bad", message)
         self.assertEqual(message.strip().count("\n"), 0)
 
     def test_source_must_not_be_the_database(self):

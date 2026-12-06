@@ -910,14 +910,14 @@ class FailureToWriteTests(_support.TempDirTestCase):
         with self.assertRaisesRegex(SyncError, "1 MiB safety limit"):
             checker._read(path)
 
-    def test_comparison_reports_enforce_the_rendered_report_size_limit(self):
-        path = self.root / "too-large.md"
-        path.write_bytes(b"four")
-        with (
-            mock.patch.object(checker, "MAX_REPORT_BYTES", 3),
-            self.assertRaisesRegex(SyncError, "3-byte safety limit"),
-        ):
-            checker._read_report(path)
+    def test_comparison_reports_allow_only_the_sync_added_trailing_newline(self):
+        path = self.root / "at-limit.md"
+        path.write_bytes(b"abc\n")
+        with mock.patch.object(checker, "MAX_REPORT_BYTES", 3):
+            self.assertEqual(checker._read_report(path), "abc\n")
+            path.write_bytes(b"abc\nx")
+            with self.assertRaisesRegex(SyncError, "4-byte safety limit"):
+                checker._read_report(path)
 
     def test_a_non_utf8_comparison_report_is_a_clean_input_error(self):
         path = self.root / "proposed.md"

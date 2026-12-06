@@ -1,7 +1,7 @@
 # Dependabot updates SHA-pinned GitHub Actions references and their version
 # comments, as well as the CI tools pinned in pyproject.toml.
-# Runtime scripts use only the standard library; these updates do not change
-# the tools installed for users of the database.
+# Runtime scripts use only the standard library; these are CI tools, not
+# runtime dependencies of the published database.
 version: 2
 
 updates:

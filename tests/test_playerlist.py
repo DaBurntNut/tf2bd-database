@@ -49,7 +49,8 @@ class NormalizeSteamIdTests(unittest.TestCase):
             f"https://steamcommunity.com/profiles/{STEAMID64_BASE}",
         ):
             self.assertIsNone(normalize_steamid(probe), probe)
-        self.assertIsNone(playerlist_module._bounded_int("²"))  # Defensive guard; normal input cannot reach this case.
+        # The parser's ASCII-digit check rejects this first; exercise the helper's guard directly.
+        self.assertIsNone(playerlist_module._bounded_int("²"))
 
     def test_account_id_one_is_the_lowest_usable_steamid(self):
         """Pin the lowest accepted account ID in each supported notation.
@@ -1064,6 +1065,23 @@ class DisplayPathTests(unittest.TestCase):
         self.assertEqual(display_path(Path("/tmp/x.json")), "/tmp/x.json")
 
 
+class ErrorReasonTests(unittest.TestCase):
+    def test_oserror_without_strerror_never_falls_back_to_a_filename(self):
+        errors = (
+            OSError(5, None, "/tmp/access_token=SECRET"),
+            OSError(None, None, "/tmp/access_token=SECRET"),
+            OSError(1 << 100, None, "/tmp/access_token=SECRET"),
+        )
+        for error in errors:
+            with self.subTest(errno=error.errno):
+                shown = playerlist_module.error_reason(error)
+                self.assertTrue(shown)
+                self.assertNotIn("SECRET", shown)
+                self.assertNotIn("access_token", shown)
+                self.assertNotIn("/tmp", shown)
+                self.assertNotIn("\n", shown)
+
+
 class ValidateTests(unittest.TestCase):
     def test_a_huge_integer_steamid_is_a_bounded_validation_error_not_a_crash(self):
         result = validate({"players": [{"steamid": 10**5000, "attributes": ["cheater"]}]})
@@ -1114,7 +1132,7 @@ class ValidateTests(unittest.TestCase):
         self.assertIn("unusable steamid", result.errors[0])
 
     def test_a_hostile_value_cannot_inject_a_log_line_or_an_ansi_escape(self):
-        """These messages are printed to a terminal and to the CI job log."""
+        """Keep hostile validation messages on one line and free of ANSI control characters."""
         result = validate(
             {
                 "players": [
@@ -1288,7 +1306,7 @@ class ContradictoryAttributeTests(unittest.TestCase):
         self.assertTrue(result.warnings[0].startswith("[U:1:1] & [U:1:2] are marked both"), result.warnings[0])
 
     def test_a_long_list_is_capped_and_counts_the_rest(self):
-        """A hand-broken file must not turn one warning into a page of IDs."""
+        """A malformed file must not turn one warning into an unbounded list of IDs."""
         total = MAX_CONTRADICTION_IDS + 3
         result = validate(
             {

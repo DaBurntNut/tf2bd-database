@@ -472,7 +472,7 @@ class RemovedSteamIdsTests(unittest.TestCase):
 
 
 class DemoteTests(unittest.TestCase):
-    """Demotion applies ONLY to IDs handed in as removed upstream."""
+    """Demotion applies only to IDs explicitly supplied as removed upstream."""
 
     # [U:1:200] disappeared upstream; [U:1:100] remains listed.
     REMOVED = frozenset({"[U:1:200]"})
@@ -976,7 +976,7 @@ class SyncInvariantTests(unittest.TestCase):
 
 
 class MalformedEntryTests(unittest.TestCase):
-    """Malformed or unrelated entries must be skipped, never crash or be lost."""
+    """Leave malformed entries unchanged and retain valid entries outside the policy target."""
 
     def test_demote_keeps_entries_it_cannot_interpret(self):
         players = [
@@ -1086,11 +1086,20 @@ class PolicyFuzzTests(unittest.TestCase):
 
 
 class OwnerAcceptanceTests(TempDirTestCase):
-    """The five rules the database owner stated, each executed end to end.
+    """End-to-end acceptance tests for five sync requirements.
 
-    Every test below runs the real entry point over real files, so a regression
-    anywhere in the chain -- parsing, policy, report, database write, snapshot
-    write -- fails here, not only in a unit test of a single function.
+    1. Promote matching suspicious players without copying upstream proof or
+       changing existing proof.
+    2. Preserve the racist tag and existing proof when promoting a player with
+       both suspicious and racist tags.
+    3. Delete a snapshot-confirmed cheater-only entry removed upstream.
+    4. For a removed cheater+racist entry, remove the cheater tag and retain
+       only single-line proof values with the exact automatic-racist prefix.
+    5. Preserve upstream snapshot bytes exactly and refresh the snapshot even
+       when the database does not change.
+
+    Each test runs the real entry point with temporary files, covering input
+    parsing, policy, report generation, and database and snapshot writes.
     """
 
     RACIST_LINE = '[auto] automatically marked: Racist | reason: "slur"'

@@ -922,10 +922,12 @@ def _safe_fetch_error(exc: Exception) -> str:
         return str(exc)  # Generated locally from byte counts; safe to display.
     if isinstance(exc, http.client.IncompleteRead):
         return "incomplete HTTP response"
+    if isinstance(exc, urllib.error.URLError):
+        if isinstance(exc.reason, (ValueError, http.client.HTTPException)):
+            return "malformed URL or HTTP response"
+        return "network error"
     if isinstance(exc, (ValueError, http.client.HTTPException)):
         return "malformed URL or HTTP response"
-    if isinstance(exc, urllib.error.URLError):
-        return "network error"
     if isinstance(exc, OSError):
         return "network I/O error"
     return type(exc).__name__
@@ -1012,6 +1014,13 @@ def _fetch_bytes(url: str) -> bytes:
             last_error = exc
             if not _is_retryable_status(exc.code):
                 break  # Non-retryable status: return to the fallback logic.
+            _pause_before_retry(attempt, exc)
+        except urllib.error.URLError as exc:
+            # URL construction errors wrapped by urllib are not transient; do
+            # not retry a request that cannot be sent.
+            if isinstance(exc.reason, (ValueError, http.client.HTTPException)):
+                raise SyncError(f"could not fetch {redact_url(url)}: {_safe_fetch_error(exc)}") from exc
+            last_error = exc
             _pause_before_retry(attempt, exc)
         except (OSError, http.client.IncompleteRead) as exc:
             # Transient: network and socket errors, a cut-short transfer

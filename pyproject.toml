@@ -1,8 +1,8 @@
 # Tooling configuration only. Both sync-workflow jobs use the version pinned
 # as PYTHON_VERSION in .github/workflows/sync-vorobey-hackerpolice.yml. The
 # supported minimum is Python 3.14; local setup is documented in README.md.
-# Ruff's target-version below tracks that minimum as a syntax floor. See its
-# note before changing either version.
+# Ruff's target-version below tracks that minimum as a syntax floor. Read the
+# target-version comment before changing either version.
 
 # Pin CI tools here so their versions and tool settings stay together.
 # Dependabot proposes weekly updates (see .github/dependabot.yml), and changes
@@ -48,9 +48,9 @@ select = [
     "PLC0415", # imports inside functions
 ]
 ignore = [
-    # RUF001 flags lookalike Unicode characters in strings. Current hits are
-    # deliberate adversarial fixtures (long s for f, Kelvin sign for K, and
-    # Arabic letters for l and o) that verify the bot distinguishes them.
+    # RUF001 flags ambiguous Unicode characters written directly in strings.
+    # Current findings are deliberate adversarial fixtures: a long s, Cyrillic
+    # and Arabic lookalikes, and an Arabic-Indic digit.
     # RUF002/RUF003 cover docstrings and comments; no current hits require
     # suppression, so those rules remain enabled to catch future findings.
     "RUF001",

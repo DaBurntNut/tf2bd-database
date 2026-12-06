@@ -495,9 +495,14 @@ def _read(path: Path) -> str:
 
 
 def _read_report(path: Path) -> str:
-    """Read a bounded UTF-8 report without normalizing line endings before comparison."""
+    """Read a bounded UTF-8 report without normalizing line endings before comparison.
+
+    ``render_report`` caps the body at ``MAX_REPORT_BYTES``. The sync CLI adds
+    a trailing newline when a last-resort truncation omitted it, so accept that
+    one framing byte while still rejecting larger comparison inputs.
+    """
     try:
-        return _read_bounded_bytes(path, MAX_REPORT_BYTES).decode("utf-8")
+        return _read_bounded_bytes(path, MAX_REPORT_BYTES + 1).decode("utf-8")
     except UnicodeDecodeError as exc:
         raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
 

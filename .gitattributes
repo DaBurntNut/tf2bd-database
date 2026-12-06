@@ -1,4 +1,4 @@
 # Prevent Git from converting JSON line endings; snapshots preserve source bytes.
 *.json -text
-# Treat images as binary so Git disables text diffs, merges, and line-ending conversion.
+# Treat PNG files as binary to disable text diffs and text merges and prevent line-ending conversion.
 *.png binary
