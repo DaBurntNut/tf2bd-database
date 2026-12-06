@@ -245,7 +245,8 @@ than from the raw totals, so the line can never contradict itself.
   standing still) when a PR changes `scripts/`, `tests/`,
   `playerlist.garou3299.json`, `rules.garou3299.json`,
   the hackerpolice snapshot, `pyproject.toml`, `.gitattributes`, `.gitignore`,
-  `.github/dependabot.yml`, or any file under `.github/workflows/`. These run
+  `.github/dependabot.yml`, or any file under either `.github/workflows/` or
+  `.github/actions/`. These run
   in a read-only job. Workflow YAML is scanned for bot ownership; full
   workflow-contract checks apply to the two bot-owned files. The sync and
   Python-version workflows can create PRs with `GITHUB_TOKEN` when repository
