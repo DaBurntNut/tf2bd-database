@@ -382,10 +382,6 @@ class BadInputTests(unittest.TestCase):
             with self.subTest(case=label), self.assertRaises(SyncError):
                 checker.pinned_tools(f'[dependency-groups]\nci = [\n    "ruff==0.17.6",\n    {entry},\n]\n')
 
-    def test_a_literal_quoted_exact_pin_is_parsed(self):
-        pins = "[dependency-groups]\nci = [\n    'ruff==0.17.6',\n]\n"
-        self.assertEqual(checker.pinned_tools(pins), {"ruff": "0.17.6"})
-
     def test_tool_pin_names_and_versions_are_ascii(self):
         for pin in ("ruffé==0.17.6", "ruff==٠.17.6"):
             with self.subTest(pin=pin), self.assertRaises(SyncError):
@@ -427,9 +423,19 @@ class BadInputTests(unittest.TestCase):
         with self.assertRaisesRegex(SyncError, "duplicates a package name"):
             checker.pinned_tools(pins)
 
-    def test_a_comment_is_not_mistaken_for_a_requirement(self):
-        pins = '[dependency-groups]\nci = [\n    "ruff==0.17.6",  # the "fast" one\n    "mypy==2.4.1",\n]\n'
-        self.assertEqual(checker.pinned_tools(pins), {"ruff": "0.17.6", "mypy": "2.4.1"})
+    def test_pinned_tools_accept_inline_comments_and_literal_quoted_pins(self):
+        """Accept both TOML comment syntax and single-quoted exact pins."""
+        cases = (
+            (
+                "inline comment",
+                '[dependency-groups]\nci = [\n    "ruff==0.17.6",  # the "fast" one\n    "mypy==2.4.1",\n]\n',
+                {"ruff": "0.17.6", "mypy": "2.4.1"},
+            ),
+            ("single-quoted pin", "[dependency-groups]\nci = [\n    'ruff==0.17.6',\n]\n", {"ruff": "0.17.6"}),
+        )
+        for name, pins, expected in cases:
+            with self.subTest(case=name):
+                self.assertEqual(checker.pinned_tools(pins), expected)
 
     def test_an_absurd_number_of_pins_is_refused(self):
         pins = "".join(f'    "tool{index}==1.0",\n' for index in range(checker.MAX_TOOLS + 1))

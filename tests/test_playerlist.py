@@ -1003,11 +1003,16 @@ class DisplayPathTests(unittest.TestCase):
                 self.assertNotIn(secret, shown)
                 self.assertIn("REDACTED", shown)
 
-    def test_character_references_in_ordinary_text_are_left_as_the_author_wrote_them(self):
-        """Only a reference that *hides a credential* may change the spelling."""
-        for value in ("a &amp; b", "Tom &lt;3", "see &#9731; snowman", "&amp;&amp;&amp;"):
-            with self.subTest(value=value):
-                self.assertEqual(redact_diagnostic_text(value), value)
+    def test_harmless_encoded_text_keeps_its_original_spelling(self):
+        """Only an encoded layer that hides a credential may change the text."""
+        cases = (
+            ("HTML references", ("a &amp; b", "Tom &lt;3", "see &#9731; snowman", "&amp;&amp;&amp;")),
+            ("percent escapes", ("100%25 off", "50% off sale", "a%20b%20c", "%e2%98%83 snowman", "%41%42%43")),
+        )
+        for encoding, values in cases:
+            for value in values:
+                with self.subTest(encoding=encoding, value=value):
+                    self.assertEqual(redact_diagnostic_text(value), value)
 
     def test_decoding_stops_at_the_depth_limit_without_rewriting_harmless_text(self):
         """A deeply nested entity exhausts the decoder without containing a credential.
@@ -1057,12 +1062,6 @@ class DisplayPathTests(unittest.TestCase):
         encoded_secret = "".join(f"%{byte:02x}" for byte in secret.encode())
         value = f"?x={encoded_secret}%40evil.example"
         self.assertEqual(redact_diagnostic_text(value), value)
-
-    def test_percent_encoded_text_without_a_credential_is_left_as_the_author_wrote_it(self):
-        """Only a decoded layer that hides a credential may change the spelling."""
-        for value in ("100%25 off", "50% off sale", "a%20b%20c", "%e2%98%83 snowman", "%41%42%43"):
-            with self.subTest(value=value):
-                self.assertEqual(redact_diagnostic_text(value), value)
 
     def test_a_blank_in_userinfo_cannot_hide_a_password_from_a_diagnostic(self):
         """A blank ends the single-token scan before its ``@``; the span must still go.
