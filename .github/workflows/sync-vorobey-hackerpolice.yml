@@ -38,10 +38,9 @@ on:
         type: boolean
         default: false
       allow_mass_demotion:
-        # The skipped-demotion note tells a maintainer to tick "Allow mass
-        # demotion". Start the input description with the same phrase so the
-        # report text and configured workflow metadata stay aligned.
-        description: "Allow mass demotion: bypass safeguards for large upstream removals or local demotion impact"
+        # The skipped-demotion note names the "Allow mass demotion" checkbox.
+        # Keep the input description's label aligned with that operator guidance.
+        description: "Allow mass demotion: override the safety thresholds for large upstream removals or local demotion impact"
         type: boolean
         default: false
 
@@ -243,7 +242,7 @@ jobs:
             $ALLOW_MASS_DEMOTION \
             --demote
 
-      - name: Flag a demotion the brake refused to apply
+      - name: Warn when mass-demotion safeguards block candidates
         # Runs before the detailed report so the warning is at the top of the page.
         # The veto is not a failure: promotion processing is unaffected, and
         # upstream recovery can clear the candidates. If no other changes exist,
@@ -257,17 +256,17 @@ jobs:
           # can grow or shrink as the usable-ID set changes; it is not a daily
           # rate or a diagnosis. The report below carries the precise diff and
           # baseline.
-          echo "::warning::No entry was demoted: the count-based safety check paused snapshot-confirmed removal candidates."
+          echo "::warning::No entry was demoted: the mass-demotion safety thresholds blocked snapshot-confirmed removal candidates."
           {
             echo "> [!WARNING]"
             echo "> **Demotions paused. Promotions unaffected.**"
             echo ">"
-            echo "> A count-based safety check paused candidates absent from the current usable-ID index"
+            echo "> Mass-demotion safety thresholds blocked candidates absent from the current usable-ID index"
             echo "> for the Vorobey hackerpolice list; this does not establish why they are absent."
             echo "> Nothing in \`$DATABASE\` was demoted."
             echo ">"
-            echo "> This warning repeats while the safety check blocks these candidates."
-            echo "> To demote anyway, re-run this workflow with \"Allow mass demotion\" ticked."
+            echo "> This warning repeats while the mass-demotion thresholds block these candidates."
+            echo "> To demote anyway, rerun this workflow and select the \"Allow mass demotion\" checkbox."
             echo ""
           } >> "$GITHUB_STEP_SUMMARY"
 

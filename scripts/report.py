@@ -1074,13 +1074,13 @@ def _render_body(
 
     if not promotions and not demotions:
         if info.database_changed:
-            # Describe file-only normalization accurately instead of claiming no changes.
+            # State the normalized end state without claiming which part changed.
             verb = "would be normalized" if info.dry_run else "was normalized"
-            detail = "entries re-sorted, formatting restored"
+            detail = "player list ordered by SteamID; JSON formatting canonicalized"
             if info.snapshot_changed:
                 refreshed = "would be refreshed" if info.dry_run else "was refreshed"
                 detail += f"; the snapshot {refreshed} too"
-            lines += [f"**No player changes** (the database file {verb}: {detail}).", ""]
+            lines += [f"**No promotions or demotions** (the database file {verb}: {detail}).", ""]
         elif info.snapshot_changed:
             lines += ["**No database changes** (snapshot refresh only).", ""]
         else:

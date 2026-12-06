@@ -296,10 +296,13 @@ class WorkflowContractTests(unittest.TestCase):
         """
         steps = [step for step in self.workflow.split("\n      - ") if step.startswith("name: ")]
         names = [step.split("\n", 1)[0].removeprefix("name: ").strip() for step in steps]
-        flag = next((step for step in steps if step.startswith("name: Flag a demotion")), None)
+        flag = next(
+            (step for step in steps if step.startswith("name: Warn when mass-demotion safeguards block candidates")),
+            None,
+        )
         self.assertIsNotNone(flag, "no step announces a refused removal")
         self.assertLess(
-            names.index("Flag a demotion the brake refused to apply"),
+            names.index("Warn when mass-demotion safeguards block candidates"),
             names.index("Show report in the job summary"),
             "the warning must be written before the report or it lands below it",
         )
@@ -346,7 +349,7 @@ class WorkflowContractTests(unittest.TestCase):
             }
         ]
         self.assertLess(
-            names.index("Flag a demotion the brake refused to apply"),
+            names.index("Warn when mass-demotion safeguards block candidates"),
             min(saving),
             "the callout runs before publishing, so it must not claim publication",
         )
@@ -368,13 +371,13 @@ class WorkflowContractTests(unittest.TestCase):
 
         self.assertIsNotNone(note, "the mass-removal case must generate a blocked-demotion note")
         control_name = "Allow mass demotion"
-        self.assertIn(f'"{control_name}" ticked', note)
+        self.assertIn(f'select the "{control_name}" checkbox', note)
         self.assertIn("--allow-mass-demotion", note)
         description = re.search(r"allow_mass_demotion:\n(?:\s*#[^\n]*\n)*\s*description: \"([^\"]+)\"", self.workflow)
         self.assertIsNotNone(description, "the workflow must offer the override as an input")
         self.assertTrue(
             description.group(1).lower().startswith(control_name.lower()),
-            f"the note says to tick {control_name!r}, the configured input description is {description.group(1)!r}",
+            f"the note names {control_name!r}, but the configured input description is {description.group(1)!r}",
         )
 
     def test_post_sync_failure_marks_the_report_as_unconfirmed(self):

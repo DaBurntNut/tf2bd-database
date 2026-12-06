@@ -506,24 +506,45 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
                     self.assertNotIn(str(default_path), report)
 
     def test_normalized_file_is_reported_instead_of_no_changes(self):
-        """The sync serializes database writes in its canonical JSON format.
+        """A database-file change is distinct from promotion or demotion changes.
 
-        A hand-appended entry is re-sorted without any tag changing: the file
-        in the pull request differs, so the body must not claim "No changes".
+        The renderer receives the serialization-change flag from the CLI. It
+        must report a normalized file without claiming that policy changes
+        occurred or that nothing changed. Snapshot-refresh and dry-run clauses
+        must remain accurate beside that normalization notice.
         """
         report = render_report(self.info(database_changed=True))
-        self.assertIn("**No player changes** (the database file was normalized:", report)
+        self.assertIn("**No promotions or demotions** (the database file was normalized:", report)
         self.assertNotIn("**No changes.**", report)
         self.assertNotIn("**No database changes**", report)
 
-        both = render_report(self.info(database_changed=True, snapshot_changed=True))
-        self.assertIn("the snapshot was refreshed too", both)
+        for name, snapshot_path in (
+            ("default path", Path("snapshot/playerlist.vorobey-hackerpolice.json")),
+            ("custom path", Path("mirror/vorobey.json")),
+        ):
+            with self.subTest(path=name):
+                both = render_report(
+                    self.info(database_changed=True, snapshot_changed=True, snapshot_path=snapshot_path)
+                )
+                self.assertIn("the snapshot was refreshed too", both)
+                self.assertIn(f"- Snapshot: `{snapshot_path}` updated to an exact copy", both)
 
-        # Dry-run wording must be conditional.
-        dry = render_report(self.info(database_changed=True, snapshot_changed=True, dry_run=True))
-        self.assertIn("would be normalized", dry)
-        self.assertIn("the snapshot would be refreshed too", dry)
-        self.assertNotIn("was normalized", dry)
+                dry = render_report(
+                    self.info(
+                        database_changed=True,
+                        snapshot_changed=True,
+                        snapshot_path=snapshot_path,
+                        dry_run=True,
+                    )
+                )
+                self.assertIn("would be normalized", dry)
+                self.assertIn("the snapshot would be refreshed too", dry)
+                self.assertIn(f"- Snapshot: `{snapshot_path}` would be updated to an exact copy", dry)
+                self.assertNotIn("was normalized", dry)
+
+        dry_without_snapshot = render_report(self.info(database_changed=True, dry_run=True))
+        self.assertIn("would be normalized", dry_without_snapshot)
+        self.assertNotIn("the snapshot would be refreshed too", dry_without_snapshot)
 
     def test_snapshot_diff_shows_added_removed_and_net(self):
         report = render_report(
@@ -1402,8 +1423,9 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
     def test_an_absurd_database_path_is_clipped_instead_of_truncating_the_report(self):
         """Clip a very long database path while retaining the complete report.
 
-        The path appears in the header and promotion headline. Clipping must
-        keep the report under its byte cap without dropping later sections.
+        The path appears in the header, and its derived database label appears
+        in the promotion headline. Clipping must keep the report under its byte
+        cap without dropping later sections.
         """
         absurd = Path("/tmp/" + "d" * 100_000 + ".json")
         info = RunInfo(
@@ -1412,7 +1434,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
             source_total=10,
             source_skipped=0,
             dry_run=False,
-            # Include a promotion because the path also appears in its headline.
+            # Include a promotion because the derived database label appears in its headline.
             changes=(Change("[U:1:1]", "name", ("suspicious",), ("cheater",)),),
         )
         report = render_report(info)

@@ -84,7 +84,7 @@ class UntouchedPathTests(TempDirTestCase):
     """Test defensive I/O and validation paths that protect existing files."""
 
     def test_oversize_body_is_rejected_then_the_next_source_is_used(self):
-        # Reject a body over the download limit rather than writing it to disk.
+        # Reject the oversized response, then confirm source loading falls back.
         with (
             mock.patch.object(sources, "MAX_SOURCE_BYTES", 100),
             mock.patch(
@@ -2118,7 +2118,7 @@ class CliTests(TempDirTestCase):
             [entry["steamid"] for entry in json.loads(self.database.read_text(encoding="utf-8"))["players"]],
             ["[U:1:100]", "[U:1:900]"],
         )
-        self.assertIn("**No player changes** (the database file was normalized", stdout)
+        self.assertIn("**No promotions or demotions** (the database file was normalized", stdout)
         self.assertIn("no tag changes: the file was normalized", stderr)
         self.assertNotIn("No changes.", stderr)
 

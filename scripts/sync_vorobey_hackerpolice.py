@@ -524,7 +524,7 @@ def _reject_github_output_aliases(args: argparse.Namespace, database_path: Path,
 
 
 def _reject_github_summary_aliases(args: argparse.Namespace, database_path: Path, snapshot_path: Path) -> None:
-    """Keep the failure-summary append from overwriting inputs or other outputs."""
+    """Keep the failure-summary append from modifying inputs or other outputs."""
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if not summary:
         return
@@ -704,8 +704,8 @@ def _plan_demotion(
                     "review the upstream change before applying them "
                     # Name the workflow checkbox and the equivalent CLI flag so
                     # maintainers can use the override from either interface.
-                    '(to demote anyway: start this workflow again with "Allow mass demotion" '
-                    "ticked, or pass --allow-mass-demotion by hand)"
+                    '(to demote anyway: rerun this workflow and select the "Allow mass demotion" checkbox, '
+                    "or pass --allow-mass-demotion at the command line)"
                 )
                 LOGGER.warning("Demotion %s.", demotion_note)
                 removed = set()

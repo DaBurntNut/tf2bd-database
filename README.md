@@ -29,9 +29,9 @@ This also prevents a queued run from silently switching to a different baseline.
 When an automatic sync has changes to publish, it tries to open or update a pull
 request. If the automatic pull-request step fails, the fallback tries to
 push the bot branch; on success, it adds a compare link to the job summary for
-opening the PR manually. The schedule asks for **05:23 UTC**, but GitHub may
-delay scheduled jobs, so treat that as a requested time rather than a clock.
-Read it as "once a day"; nothing in the bot depends on the time of day.
+opening the PR manually. The schedule requests a daily run at **05:23 UTC**,
+but GitHub may delay it. The bot's behavior does not depend on the precise run
+time.
 Scheduled syncs do not directly change the default branch; merge their pull
 request to publish any changes. In pull-request mode, each sync with changes
 to publish rebuilds the bot branch from the default branch, replacing commits
@@ -178,10 +178,11 @@ than from the raw totals, so the line can never contradict itself.
 - **Frozen baseline** — if removals cannot be applied (demotion off, or the
   mass-removal guard vetoing it), the snapshot is not advanced, so they are
   not forgotten. `--no-update-snapshot` holds the baseline back on purpose;
-  while the upstream list is unchanged, later runs keep reporting its removal
-  candidates. Other eligible changes can still be applied on those runs.
-- **Mass-removal guard** — demotion is skipped when either count-based threshold
-  is crossed; the guard does not determine whether the upstream list is wrong.
+  while that flag remains set and the upstream list is unchanged, later runs
+  continue to report the same removal candidates against the held baseline.
+  Other eligible changes can still be applied on those runs.
+- **Mass-removal guard** — demotion is skipped when either count-and-fraction
+  threshold is met; the guard does not determine whether the upstream list is wrong.
   It trips at more than 50 IDs and more than 20% of the snapshot, **or** at least
   5 local demotions and more than 25% of the snapshot-confirmed cheaters this
   database could lose. The second test exists because the upstream list is much
@@ -244,8 +245,9 @@ than from the raw totals, so the line can never contradict itself.
 - **Checked changes** — the `pull_request` path filter selects ruff,
   `mypy --strict`, a bandit security scan, vulture (dead code), the tests under
   a branch-coverage gate whose floor is 95%, and a second pass of the suite
-  with the clock ticking on every read (so a test cannot depend on the minute
-  standing still) when a PR changes `scripts/`, `tests/`,
+  with report timestamps advanced by at least a minute on each clock read (so
+  tests cannot assume repeated renders stay within the same minute) for PRs
+  changing `scripts/`, `tests/`,
   `playerlist.garou3299.json`, `rules.garou3299.json`,
   the hackerpolice snapshot, `pyproject.toml`, `.gitattributes`, `.gitignore`,
   `.github/dependabot.yml`, or any file under either `.github/workflows/` or
@@ -318,12 +320,13 @@ The workflow pin is a CPython major.minor release with SSL support; see
 `PYTHON_VERSION` in `.github/workflows/sync-vorobey-hackerpolice.yml`. The sync
 script requires Python 3.14 or newer. The test
 `test_malformed_url_errors_do_not_echo_raw_credentials` in
-`tests/test_sources.py` relies on urllib rejecting a newline in the URL before
-opening a network connection. A Python build without SSL cannot use the HTTPS
-connection and reports a generic network error instead, so this test fails
-without SSL; the same test is on the unmodified default branch. With SSL
-support, urllib rejects the URL as malformed and the test passes. Lint and
-formatting use the pinned `ruff` in the `ci` group; the commands are
+`tests/test_sources.py` relies on the standard-library HTTP client used by
+urllib rejecting a newline in the HTTPS request target before connecting. A
+Python build without SSL cannot use urllib's HTTPS support and reports a
+generic network error instead, so the assertion fails; the same test is on the
+unmodified default branch. With SSL support, the client rejects the request
+target as malformed and the test passes.
+Lint and formatting use the pinned `ruff` in the `ci` group; the commands are
 `ruff check scripts tests` and `ruff format --check scripts tests`.
 
 The sync workflow's `PYTHON_VERSION` setting controls both the checks and sync

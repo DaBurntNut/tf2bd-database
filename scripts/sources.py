@@ -227,11 +227,10 @@ def _declared_length(response: object) -> int | None:
     declared = response_headers.get("Content-Length") if response_headers is not None else None
     # Accept only ASCII digits in Content-Length.
     if isinstance(declared, str) and declared.isascii() and declared.isdigit():
-        # Bound significant digits before int(): a hostile header with thousands
-        # of nonzero digits could exceed Python's conversion limit. Ten significant
-        # digits can describe almost 10 GB, already above the byte cap; longer
-        # values are represented by an over-limit sentinel. Leading zeros do not
-        # count toward this bound.
+        # Bound digits after leading zeros before int(): a hostile header with
+        # thousands of digits could exceed Python's conversion limit. Ten
+        # significant digits already exceed the 64 MiB cap; more use an
+        # over-limit sentinel. Leading zeros do not count toward this bound.
         significant = declared.lstrip("0") or "0"
         return int(significant) if len(significant) <= 10 else MAX_SOURCE_BYTES + 1
     return None
@@ -640,11 +639,11 @@ def _authority_without_userinfo(parts: urllib.parse.SplitResult) -> str:
 
 
 def _redacted_path(path: str, depth: int) -> str:
-    """Redact a URL nested inside a path, keeping it one path component."""
+    """Redact a nested URL without letting its query or fragment escape the path."""
     safe_path = _redact_nested_url(path, depth)
     if safe_path == path:
         return path
-    # Keep nested URL separators inside the path; never let a decoded ? or # escape its component.
+    # Re-encode ? and # so nested delimiters stay in the outer path; retain slashes as path separators.
     return urllib.parse.quote(no_surrogates(safe_path), safe="/:@!$&'()*+,;=-._~")
 
 

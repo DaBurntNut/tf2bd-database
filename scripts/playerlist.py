@@ -645,13 +645,13 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
 
 
 def _can_truncate_without_exposing_credentials(value: str, limit: int) -> bool:
-    """Return whether the bounded preview passes the credential-redaction check.
+    """Return whether redaction leaves the preview unchanged through the cut boundary.
 
     The redaction-aware preview must match the original text through one
-    character past ``limit``. A mismatch means a credential was redacted, an
-    encoded value could not be inspected, or the display boundary cut through
-    a credential-bearing URL; callers should omit it rather than publish a
-    partial secret.
+    character past ``limit``. A mismatch means the redactor changed or omitted
+    the preview; its conservative patterns can match benign text, so this does
+    not prove that a credential is present. Callers omit the value when the
+    boundary or inspection result cannot be shown safely.
     """
     return _redact_diagnostic_preview(value, limit) == value[: limit + 1]
 
@@ -770,8 +770,8 @@ def display_raw(value: Any) -> str:
 def display_path(path: Any) -> str:
     """Return a bounded, one-line path preview with recognized credentials redacted.
 
-    The bounded input preview is inspected before display escaping. Credential
-    fields within it are redacted; a recognized URL-userinfo span or
+    The bounded input preview is inspected before display escaping. Recognized
+    credential-like fields are redacted; a recognized URL-userinfo span or
     percent-encoded URL extending beyond the inspection window is omitted
     rather than shown partially. Use ``display_raw`` for finished messages
     whose untrusted inputs were already redacted; applying the redactor again

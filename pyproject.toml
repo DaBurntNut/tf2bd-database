@@ -49,8 +49,8 @@ select = [
 ]
 ignore = [
     # RUF001 flags ambiguous Unicode characters written directly in strings.
-    # Current findings are deliberate adversarial fixtures: a long s, Cyrillic
-    # and Arabic lookalikes, and an Arabic-Indic digit.
+    # Current findings are intentional Unicode test data: a Latin long-s,
+    # Cyrillic lookalikes, full-width credential keys, Arabic-Indic digits, and Persian text.
     # RUF002/RUF003 cover docstrings and comments; no current hits require
     # suppression, so those rules remain enabled to catch future findings.
     "RUF001",
