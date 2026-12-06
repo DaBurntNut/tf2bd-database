@@ -251,8 +251,10 @@ def _names_a_secret_before(value: str, separator: int) -> bool:
 
     Walk back to ASCII whitespace or a structural delimiter rather than
     guessing an identifier alphabet. A colon is a pair separator when scanning
-    a ``:`` value, but may be part of a query key before ``=``. Unicode
-    compatibility/control separators and array syntax can also occur in names.
+    a ``:`` value, but may be part of a query key before ``=``. For a colon
+    separator, also inspect the colon-joined candidate name so ``to:ken:SECRET``
+    does not hide a split ``token`` marker. Unicode compatibility/control
+    separators and array syntax can also occur in names.
     """
     key_end = separator
     while key_end and value[key_end - 1].isspace():
@@ -262,6 +264,18 @@ def _names_a_secret_before(value: str, separator: int) -> bool:
     delimiters = _DIAGNOSTIC_EQUALS_FIELD_DELIMITERS if value[separator] == "=" else _DIAGNOSTIC_FIELD_DELIMITERS
     key_start = key_end
     while key_start and value[key_start - 1] not in delimiters:
+        key_start -= 1
+    if _is_secret_field_name(value[key_start:key_end]):
+        return True
+    if value[separator] != ":":
+        return False
+
+    # The first colon in a label such as ``to:ken:SECRET`` also looks like a
+    # pair separator, leaving only ``ken`` before the value separator. Check
+    # the colon-joined name before the current separator so the obfuscated
+    # credential marker is still recognized in colon-delimited text.
+    key_start = key_end
+    while key_start and value[key_start - 1] not in _DIAGNOSTIC_EQUALS_FIELD_DELIMITERS:
         key_start -= 1
     return _is_secret_field_name(value[key_start:key_end])
 

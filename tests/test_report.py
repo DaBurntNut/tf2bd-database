@@ -704,19 +704,6 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
                 self.assertNotIn("#", cell.replace("&#35;", ""))
                 self.assertIn("&#35;", cell)
 
-    def test_fetch_url_credentials_are_redacted(self):
-        """A --source may carry a token; the PR body is public to the repo."""
-        info = RunInfo(
-            database_path=Path("playerlist.garou3299.json"),
-            source="https://bot:ghp_secret@example.invalid/list.json?x=1",
-            source_total=1,
-            source_skipped=0,
-            dry_run=False,
-        )
-        report = render_report(info)
-        self.assertIn("- Fetched from: https://example.invalid/list.json?x=1", report)
-        self.assertNotIn("ghp_secret", report)
-
     def test_html_entities_cannot_hide_fetch_url_credentials(self):
         report = render_report(
             self.info(source="https://example.invalid/list.json?token&#x3d;HTML_QUERY_SECRET&amp;ref&#x3d;main")

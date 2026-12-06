@@ -1020,6 +1020,11 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertEqual(shown, "[malformed URL omitted]")
                 self.assertNotIn("P4SSWORD", shown)
 
+    def test_colon_split_credentials_are_redacted_in_prose(self):
+        shown = sources.redact_urls_in_text("to:ken:PROSE_COLON_SECRET")
+        self.assertNotIn("PROSE_COLON_SECRET", shown)
+        self.assertIn("REDACTED", shown)
+
     def test_redact_url_credentials_inside_prose_without_rewriting_the_prose(self):
         text = "Context: https://user:PROSE_PASSWORD@example.invalid/watch?token=PROSE_TOKEN."
         shown = sources.redact_urls_in_text(text)
