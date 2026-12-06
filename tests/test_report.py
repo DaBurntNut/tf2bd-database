@@ -1126,11 +1126,6 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0].count("|"), 7)  # The row still has six cells.
 
-    def test_no_proof_note_without_evidence_links(self):
-        change = Change("[U:1:1]", "a", ("suspicious",), ("cheater",))  # No evidence links.
-        report = render_report(self.info([change]))
-        self.assertNotIn("Proof links come from", report)
-
     def test_a_demotions_proof_never_raises_the_note(self):
         """Only promotion rows render upstream evidence links, so only they need the note.
 
@@ -1598,6 +1593,7 @@ class RemovedFromVorobeyTableTests(_ReportInfoMixin, unittest.TestCase):
         report = render_report(self.info(removed_upstream=("[U:1:20]", "[U:1:3]"), snapshot_changed=True))
         self.assertIn("**No database changes** (snapshot refresh only).", report)
         self.assertIn("| SteamID | Profile Link | SteamHistory |", report)
+        self.assertIn("| `[U:1:3]` | [Profile](", report)
         self.assertNotIn("nothing has changed", report)
         # The report ends with the removed-ID table; no closing summary follows.
         self.assertTrue(report.rstrip().endswith("|"), report[-200:])
@@ -1628,12 +1624,6 @@ class RemovedFromVorobeyTableTests(_ReportInfoMixin, unittest.TestCase):
                 ),
             ],
         )
-
-    def test_table_is_shown_even_when_the_database_changed_nothing(self):
-        # Snapshot-only run with no affected database entries.
-        report = render_report(self.info(snapshot_changed=True, removed_upstream=("[U:1:5]",)))
-        self.assertIn("snapshot refresh only", report)
-        self.assertIn("| `[U:1:5]` | [Profile](", report)
 
     def test_table_is_shown_after_the_change_tables(self):
         change = Change("[U:1:400]", "a", ("suspicious",), ("cheater",))
@@ -2262,14 +2252,6 @@ class ReportBoundaryTests(_ReportInfoMixin, unittest.TestCase):
         self.assertIn("[U:1:100]", promotion_block)
         self.assertNotIn("[U:1:200]", promotion_block)
         self.assertIn("[U:1:200]", demotion_block)
-
-    def test_proof_note_only_appears_when_a_link_exists(self):
-        with_link = (
-            Change(steamid="[U:1:1]", name="n", before=("suspicious",), after=("cheater",), evidence=("https://x",)),
-        )
-        without = (Change(steamid="[U:1:1]", name="n", before=("suspicious",), after=("cheater",)),)
-        self.assertIn("Proof link comes from", render_report(self._info(changes=with_link)))
-        self.assertNotIn("Proof link", render_report(self._info(changes=without)))
 
     def test_proof_note_needs_a_link_in_the_rendered_rows(self):
         """A capped table can hide every link: then there is nothing to annotate.

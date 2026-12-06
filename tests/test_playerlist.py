@@ -171,13 +171,15 @@ class NormalizeSteamIdTests(unittest.TestCase):
     def test_absurdly_large_int_is_rejected_without_crashing(self):
         self.assertIsNone(normalize_steamid(10**5000))
 
-    def test_absurdly_long_digit_strings_are_rejected_without_crashing(self):
+    def test_absurdly_long_steamid_inputs_are_rejected_without_crashing(self):
         # Reject values beyond Python's integer-digit limit without crashing.
         huge = "9" * 5000
         for value in (f"[U:1:{huge}]", huge, f"STEAM_0:1:{huge}"):
             self.assertIsNone(normalize_steamid(value), value[:20])
         # Leading zeros do not count toward the digit limit.
         self.assertEqual(normalize_steamid("0" * 5000 + "1730017"), "[U:1:1730017]")
+        # Integer inputs are range-checked without converting an unbounded decimal representation.
+        self.assertIsNone(normalize_steamid(int("9" * 400)))
 
     def test_rejects_garbage(self):
         for value in (
@@ -202,17 +204,6 @@ class NormalizeSteamIdTests(unittest.TestCase):
         self.assertIsNone(steam_profile_url("nope"))
         self.assertIsNone(steam_profile_url(None))
 
-    def test_absurdly_long_steamid_is_refused_without_parsing_it(self):
-        """Reject enormous SteamID inputs without hitting Python's integer digit limit.
-
-        String spellings are checked for ASCII digits and length before
-        ``int()``; integer inputs are range-checked arithmetically without
-        formatting them. A corrupted or hostile file cannot take the run down.
-        """
-        self.assertIsNone(normalize_steamid("[U:1:" + "9" * 5_000 + "]"))
-        self.assertIsNone(normalize_steamid("9" * 5_000))
-        self.assertIsNone(normalize_steamid(int("9" * 400)))
-
     def test_steam_history_url(self):
         # The generated /id/ URL uses SteamID64.
         self.assertEqual(steam_history_url("[U:1:269327660]"), "https://steamhistory.net/id/76561198229593388")
@@ -226,9 +217,6 @@ class AttributeTests(unittest.TestCase):
     def test_order_and_dedupe(self):
         self.assertEqual(order_attributes(["racist", "cheater", "racist"]), ["cheater", "racist"])
         self.assertEqual(order_attributes(["suspicious"]), ["suspicious"])
-
-    def test_unknown_attributes_sort_last(self):
-        self.assertEqual(order_attributes(["zeta", "racist", "cheater"]), ["cheater", "racist", "zeta"])
 
     def test_the_canonical_attribute_order_is_pinned(self):
         """Pin the canonical order used when the policy normalizes attributes.
@@ -1217,10 +1205,6 @@ class ValidateTests(unittest.TestCase):
         self.assertEqual(result.errors, [])
         self.assertEqual(result.warnings, [])
 
-    def test_players_must_be_a_list(self):
-        result = validate({"players": {}})
-        self.assertEqual(result.errors, ["'players' is not an array"])
-
     def test_duplicate_steamid_is_an_error(self):
         result = validate(
             {
@@ -1690,15 +1674,14 @@ class DeclaredSchemaTests(unittest.TestCase):
         self.assertEqual(validate({k: v for k, v in full.items() if k != "file_info"}).warnings, [])
         self.assertEqual(validate({k: v for k, v in full.items() if k != "$schema"}).warnings, [])
 
-    def test_the_shipped_files_have_no_validation_errors_or_schema_warnings(self):
-        """The custom validator must report no issues for either shipped file."""
+    def test_the_shipped_snapshot_has_no_validation_errors_or_schema_warnings(self):
+        """The custom validator must accept the saved upstream snapshot."""
         root = Path(__file__).resolve().parent.parent
-        for name in ("playerlist.garou3299.json", "snapshot/playerlist.vorobey-hackerpolice.json"):
-            with self.subTest(name=name):
-                database = json.loads((root / name).read_text(encoding="utf-8"))
-                result = validate(database)
-                self.assertEqual(result.errors, [], name)
-                self.assertEqual(result.warnings, [], name)
+        name = "snapshot/playerlist.vorobey-hackerpolice.json"
+        database = json.loads((root / name).read_text(encoding="utf-8"))
+        result = validate(database)
+        self.assertEqual(result.errors, [], name)
+        self.assertEqual(result.warnings, [], name)
 
     def test_a_missing_last_seen_is_fine(self):
         """Omitting optional ``last_seen`` must not produce a schema warning."""

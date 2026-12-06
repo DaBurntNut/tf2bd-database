@@ -1404,8 +1404,9 @@ class CliTests(TempDirTestCase):
             return (info.st_ino, info.st_mtime_ns, info.st_size)
 
         before = {path: fingerprint(path) for path in (self.database, snapshot)}
-        second, _, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
+        second, stdout, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
         self.assertEqual(second, 0)
+        self.assertIn("No changes", stdout)
         for path, expected in before.items():
             self.assertEqual(fingerprint(path), expected, f"{path.name} was rewritten with no change to make")
 
@@ -1758,12 +1759,6 @@ class CliTests(TempDirTestCase):
                 players = json.loads(self.database.read_text(encoding="utf-8"))["players"]
                 self.assertEqual(len(players), 1)  # Matched in place, not added again alongside the short form.
                 self.assertEqual(players[0]["attributes"], ["cheater"])
-
-    def test_second_run_reports_no_changes(self):
-        self.run_cli("--source", str(self.source))
-        code, stdout, _ = self.run_cli("--source", str(self.source))
-        self.assertEqual(code, 0)
-        self.assertIn("No changes", stdout)
 
     def test_demote_only_ids_removed_from_snapshot(self):
         """Only snapshot-confirmed IDs absent from the current index are candidates.

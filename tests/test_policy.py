@@ -361,7 +361,7 @@ class PromoteTests(unittest.TestCase):
         cases = [
             (["suspicious"], ["cheater"]),
             (["racist"], ["cheater", "racist"]),
-            (["suspicious", "racist"], ["cheater", "racist"]),
+            (["racist", "suspicious"], ["cheater", "racist"]),
         ]
         for before, expected in cases:
             with self.subTest(before=before):
@@ -369,10 +369,6 @@ class PromoteTests(unittest.TestCase):
                 self.assertEqual(database["players"][0]["attributes"], expected)
                 self.assertEqual(len(changes), 1)
                 self.assertNotIn("proof", database["players"][0])
-
-    def test_attribute_order_is_normalized(self):
-        database, _ = self.promote([player("[U:1:300]", ["racist", "suspicious"])])
-        self.assertEqual(database["players"][0]["attributes"], ["cheater", "racist"])
 
     def test_racist_only_promotion_leaves_the_existing_proof_alone(self):
         """Promote a racist-only entry while leaving its proof values unchanged.
@@ -721,19 +717,24 @@ class DemoteTests(unittest.TestCase):
         self.assertEqual(len(changes), 1)
         self.assertEqual(changes[0].kind, "demote")
 
-    def test_still_on_hackerpolice_list_is_untouched(self):
-        database, changes = self.demote([player("[U:1:100]", ["cheater", "racist"])])
-        self.assertEqual(database["players"][0]["attributes"], ["cheater", "racist"])
-        self.assertEqual(changes, [])
-
     def test_cheater_outside_the_removed_id_set_is_untouched(self):
         """A cheater whose ID was not supplied as a removal is left alone.
 
         This policy-level test does not infer why the ID is absent from that
         set; candidate membership is supplied by the caller.
         """
-        database, changes = self.demote([player("[U:1:999]", ["cheater"]), player("[U:1:998]", ["cheater", "racist"])])
-        self.assertEqual(len(database["players"]), 2)
+        database, changes = self.demote(
+            [
+                player("[U:1:100]", ["cheater", "racist"]),  # Still in the current upstream index.
+                player("[U:1:999]", ["cheater"]),
+                player("[U:1:998]", ["cheater", "racist"]),
+            ]
+        )
+        self.assertEqual(len(database["players"]), 3)
+        self.assertEqual(
+            [entry["attributes"] for entry in database["players"]],
+            [["cheater", "racist"], ["cheater"], ["cheater", "racist"]],
+        )
         self.assertEqual(changes, [])
 
     def test_empty_removed_set_demotes_nobody(self):
