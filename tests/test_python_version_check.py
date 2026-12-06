@@ -818,7 +818,7 @@ class CommandLineTests(unittest.TestCase):
             workflow.write_text(WORKFLOW, encoding="utf-8")
             pins.write_text(PINS, encoding="utf-8")
             with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}, clear=True):
-                checker._reject_path_aliases(self.args(workflow=workflow, pins=pins))
+                self.assertIsNone(checker._reject_path_aliases(self.args(workflow=workflow, pins=pins)))
 
     def test_workflow_and_pins_must_not_alias_when_writing(self):
         with tempfile.TemporaryDirectory() as directory:
