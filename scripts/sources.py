@@ -1246,7 +1246,12 @@ def load_first_available_raw(sources: Iterable[str]) -> tuple[dict[str, Any], st
             LOGGER.debug("  unusable: %s", exc)
             failures.append(str(exc))
             continue
-        if not isinstance(document.get("players"), list):
+        if isinstance(document.get("players"), list):
+            if not _has_usable_steamids(document):
+                # Treat empty or unusable results as broken mirrors and try the next source.
+                failures.append(f"{_redact_source(source)}: no usable SteamIDs in its 'players' array")
+                continue
+        else:
             resolved = _resolve_indirect_document(document, source)
             if resolved is None:
                 failures.append(
@@ -1254,11 +1259,9 @@ def load_first_available_raw(sources: Iterable[str]) -> tuple[dict[str, Any], st
                     "download_url nor a Git blob could be resolved"
                 )
                 continue
+            # The resolver returns only a document with a usable SteamID, so
+            # do not walk its player list a second time here.
             document, raw = resolved
-        if not _has_usable_steamids(document):
-            # Treat empty or unusable results as broken mirrors and try the next source.
-            failures.append(f"{_redact_source(source)}: no usable SteamIDs in its 'players' array")
-            continue
         if failures:
             # A fallback can otherwise look like a healthy fetch: the report
             # records only the selected source. Log failed sources and the
