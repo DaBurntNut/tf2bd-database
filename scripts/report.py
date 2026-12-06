@@ -390,7 +390,7 @@ def _youtube_short_url(link: str) -> str | None:
     """
     pairs: list[tuple[str, str]]
     video_id: str | None = None
-    short = _YOUTUBE_SHORT.match(link)
+    short = _YOUTUBE_SHORT.fullmatch(link)
     if short is not None:
         video_id = short.group("id")
         pairs = urllib.parse.parse_qsl(short.group("query") or "", keep_blank_values=True)
@@ -409,15 +409,15 @@ def _youtube_short_url(link: str) -> str | None:
             if len(ids) == 1:
                 video_id = ids[0]
         else:
-            by_path = _YOUTUBE_ID_PATH.match(parts.path)
+            by_path = _YOUTUBE_ID_PATH.fullmatch(parts.path)
             if by_path is not None:
                 video_id = by_path.group("id")
-    if video_id is None or not _VIDEO_ID.match(video_id):
+    if video_id is None or _VIDEO_ID.fullmatch(video_id) is None:
         return None
     # Keep only the first valid timestamp and normalize its key to ``t`` for
     # the resulting youtu.be URL.
     moment = next(
-        (value for key, value in pairs if key in _YOUTUBE_TIMESTAMP_KEYS and _YOUTUBE_TIME.match(value)), None
+        (value for key, value in pairs if key in _YOUTUBE_TIMESTAMP_KEYS and _YOUTUBE_TIME.fullmatch(value)), None
     )
     timestamp = "?" + urllib.parse.urlencode([("t", moment)]) if moment is not None else ""
     return f"https://youtu.be/{video_id}{timestamp}"
@@ -677,7 +677,7 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     )
 
     def clause(head: str, target: str, steamids: list[str], total: int) -> str:
-        if database is None:
+        if not database:
             # Capitalize standalone clauses only.
             head = head[:1].upper() + head[1:]
         return f"{head} for {target}: " + _steamid_list(steamids, total)

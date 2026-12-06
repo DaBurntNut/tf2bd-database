@@ -2075,6 +2075,11 @@ class ClosingMessageTests(unittest.TestCase):
         self.assertEqual(render_closing([]), "Nothing has changed.")
         self.assertEqual(render_closing([], database="Garou3299"), "In the Garou3299 database: nothing has changed.")
 
+    def test_empty_database_label_uses_standalone_clause_capitalization(self):
+        change = Change("[U:1:100]", "a", ("suspicious",), ("cheater",), kind="promote")
+
+        self.assertEqual(render_closing([change], database=""), render_closing([change]))
+
     def test_closing_sentence_is_bounded_for_a_huge_run(self):
         limit = report_module.MAX_CLOSING_STEAMIDS
         # Canonical IDs: the closing sentence prints those verbatim, so the
@@ -2375,6 +2380,7 @@ class CapBoundaryTests(unittest.TestCase):
             "1 30",
             "1h 30m",
             "42s evil",
+            "42s%0A",
             "1e3",
             # Digits outside ASCII. re.ASCII keeps \d from matching these, so
             # they can never reach the rewritten link as a percent-encoded
@@ -2530,6 +2536,8 @@ class CapBoundaryTests(unittest.TestCase):
             "https://www.youtube.com/watch?list=PLabc",
             "https://www.youtube.com/watch?v=A&v=B",
             "https://www.youtube.com/watch?v=bad!id",
+            # A percent-decoded trailing newline is not part of a video ID.
+            "https://www.youtube.com/watch?v=DXQ5gEDIhzE%0A",
             "https://www.youtube.com/playlist?list=PLabc",
             "https://www.youtube.com/",
             "https://www.youtube.com/watch",
