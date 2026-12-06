@@ -886,10 +886,13 @@ class DisplayPathTests(unittest.TestCase):
             ("token[]=ARRAY_FIELD_SECRET", "ARRAY_FIELD_SECRET"),
             ("?token[foo]=INDEXED_FIELD_SECRET", "INDEXED_FIELD_SECRET"),
             ("token$=PUNCTUATED_FIELD_SECRET", "PUNCTUATED_FIELD_SECRET"),
+            ("password'=TRIMMED_QUOTE_SECRET", "TRIMMED_QUOTE_SECRET"),
             ("to:ken=COLON_SPLIT_FIELD_SECRET", "COLON_SPLIT_FIELD_SECRET"),
             ("to:ken:COLON_SPLIT_COLON_SECRET", "COLON_SPLIT_COLON_SECRET"),
+            ("to:ken' :TRIMMED_COLON_SECRET", "TRIMMED_COLON_SECRET"),
             ("?to:ken=COLON_SPLIT_QUERY_SECRET", "COLON_SPLIT_QUERY_SECRET"),
             ("?to%3Aken=ENCODED_COLON_FIELD_SECRET", "ENCODED_COLON_FIELD_SECRET"),
+            ("to%3Aken:ENCODED_COLON_SEPARATOR_SECRET", "ENCODED_COLON_SEPARATOR_SECRET"),
             ("to\u200bken=INVISIBLE_IN_FIELD_SECRET", "INVISIBLE_IN_FIELD_SECRET"),
             ("to\u2000ken=SEPARATOR_IN_FIELD_SECRET", "SEPARATOR_IN_FIELD_SECRET"),
             ("to%6ben%5B%5D=ENCODED_ARRAY_FIELD_SECRET", "ENCODED_ARRAY_FIELD_SECRET"),
@@ -902,6 +905,43 @@ class DisplayPathTests(unittest.TestCase):
                 self.assertNotIn(secret, shown)
                 self.assertIn("REDACTED", shown)
 
+    def test_long_colon_joined_names_are_scanned_incrementally(self):
+        """Do not recheck an ever-growing field prefix at every colon."""
+        original = playerlist_module._is_secret_field_name
+        checked_lengths = []
+
+        def record_length(name):
+            checked_lengths.append(len(name))
+            return original(name)
+
+        values = (
+            (("a:" * 2_000) + "to:ken:COLON_JOINED_SECRET", "COLON_JOINED_SECRET"),
+            (("a':" * 2_000) + "to:ken' :TRIMMED_LONG_COLON_SECRET", "TRIMMED_LONG_COLON_SECRET"),
+        )
+        with mock.patch.object(playerlist_module, "_is_secret_field_name", side_effect=record_length):
+            shown_values = [(redact_diagnostic_text(value), secret) for value, secret in values]
+
+        for shown, secret in shown_values:
+            with self.subTest(secret=secret):
+                self.assertNotIn(secret, shown)
+                self.assertIn("REDACTED", shown)
+        self.assertLessEqual(max(checked_lengths, default=0), 3)
+
+    def test_a_long_encoded_colon_joined_name_fails_closed(self):
+        prefix = "a" * (playerlist_module._MAX_ENCODED_COLON_JOINED_NAME_CHARS + 1) + "%3Aken"
+        value = prefix + "::LONG_ENCODED_FIELD_SECRET"
+
+        shown = redact_diagnostic_text(value)
+
+        self.assertNotIn("LONG_ENCODED_FIELD_SECRET", shown)
+        self.assertIn("REDACTED", shown)
+
+    def test_a_long_encoded_equals_name_is_not_failed_closed(self):
+        prefix = "a" * (playerlist_module._MAX_ENCODED_COLON_JOINED_NAME_CHARS + 1) + "%3Aken"
+        value = prefix + "=VISIBLE; note:public"
+
+        self.assertEqual(redact_diagnostic_text(value), value)
+
     def test_field_name_matching_observes_its_decode_budget_boundary(self):
         """Accept a name resolved on the last pass, but not one needing another."""
         at_limit = "%74oken"
@@ -913,7 +953,7 @@ class DisplayPathTests(unittest.TestCase):
         self.assertFalse(playerlist_module._is_secret_field_name(beyond_limit))
 
     def test_an_encoded_benign_key_is_left_alone(self):
-        for value in ("?q=hello", "?ref=ma%69n", "/a%20b/list.json"):
+        for value in ("?q=hello", "?ref=ma%69n", "/a%20b/list.json", "unknown%3Aname:visible"):
             with self.subTest(value=value):
                 self.assertEqual(display_path(value), value)
 

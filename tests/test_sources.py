@@ -390,6 +390,23 @@ class SourceFetchTests(unittest.TestCase):
         # identifying the requested source.
         self.assertIn("ref=main", redacted)
 
+    def test_redact_url_scans_benign_colon_queries_incrementally(self):
+        """A long harmless query must not trigger repeated scans of its prefix."""
+        original = playerlist_module._is_secret_field_name
+        checked_lengths = []
+
+        def record_length(name):
+            checked_lengths.append(len(name))
+            return original(name)
+
+        url = "https://example.invalid/?q=" + "a:" * 2_000
+        with mock.patch.object(playerlist_module, "_is_secret_field_name", side_effect=record_length):
+            shown = sources.redact_url(url)
+
+        expected = url if len(url) <= sources.MAX_URL_DISPLAY_CHARS else url[: sources.MAX_URL_DISPLAY_CHARS] + "…"
+        self.assertEqual(shown, expected)
+        self.assertLessEqual(max(checked_lengths), 16)
+
     def test_percent_encoded_userinfo_delimiters_are_redacted(self):
         cases = (
             (

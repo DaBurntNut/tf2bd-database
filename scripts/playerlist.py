@@ -131,6 +131,7 @@ CREDENTIAL_NAME_MARKERS = (
     r"jwt|bearer|hmac|nonce|state|ticket|otp|mfa|assertion|saml|x-amz|x-goog"
 )
 _CREDENTIAL_NAME_MARKER = re.compile(CREDENTIAL_NAME_MARKERS, re.IGNORECASE | re.ASCII)
+_MAX_CREDENTIAL_NAME_MARKER_CHARS = max(map(len, CREDENTIAL_NAME_MARKERS.split("|")))
 
 # Shared percent-escape patterns used by both redactors.
 PERCENT_ESCAPE_PATTERN = r"%[0-9a-f]{2}"
@@ -189,6 +190,8 @@ PERCENT_ESCAPE_RE = re.compile(PERCENT_ESCAPE_PATTERN, re.IGNORECASE | re.ASCII)
 # A query-style pair anywhere in free text: find the name, then its value.
 _QUERY_PAIR_IN_TEXT = re.compile(r"[?&#;](?P<name>[^\s=&?#;]+)=(?P<value>[^\s&;#]*)", re.ASCII)
 _MAX_DIAGNOSTIC_DECODE_DEPTH = 8
+# Bound repeated decoding of percent-encoded names joined across raw colons.
+_MAX_ENCODED_COLON_JOINED_NAME_CHARS = 256
 # Lone surrogates: JSON can encode them, UTF-8 cannot. Replace before output.
 SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
 
@@ -246,38 +249,83 @@ def _is_secret_field_name(name: str) -> bool:
     return decoded is not None and _has_credential_name_marker(decoded)
 
 
-def _names_a_secret_before(value: str, separator: int) -> bool:
-    """Return whether the field name ending at ``separator`` is a credential name.
+def _names_a_secret_before_without_colons(value: str, separator: int) -> bool:
+    """Check the field name ending at ``separator`` in text with no literal colon.
 
-    Walk back to ASCII whitespace or a structural delimiter rather than
-    guessing an identifier alphabet. A colon is a pair separator when scanning
-    a ``:`` value, but may be part of a query key before ``=``. For a colon
-    separator, also inspect the colon-joined candidate name so ``to:ken:SECRET``
-    does not hide a split ``token`` marker. Unicode compatibility/control
-    separators and array syntax can also occur in names.
+    Colon-bearing input uses the incremental views below so a malformed chain
+    cannot make every separator rescan the whole field-name prefix.
     """
     key_end = separator
     while key_end and value[key_end - 1].isspace():
         key_end -= 1
     if key_end and value[key_end - 1] in "'\"":
         key_end -= 1
-    delimiters = _DIAGNOSTIC_EQUALS_FIELD_DELIMITERS if value[separator] == "=" else _DIAGNOSTIC_FIELD_DELIMITERS
-    key_start = key_end
-    while key_start and value[key_start - 1] not in delimiters:
-        key_start -= 1
-    if _is_secret_field_name(value[key_start:key_end]):
-        return True
-    if value[separator] != ":":
-        return False
-
-    # The first colon in a label such as ``to:ken:SECRET`` also looks like a
-    # pair separator, leaving only ``ken`` before the value separator. Check
-    # the colon-joined name before the current separator so the obfuscated
-    # credential marker is still recognized in colon-delimited text.
     key_start = key_end
     while key_start and value[key_start - 1] not in _DIAGNOSTIC_EQUALS_FIELD_DELIMITERS:
         key_start -= 1
     return _is_secret_field_name(value[key_start:key_end])
+
+
+_DiagnosticNameState = tuple[int, str, bool, bool]
+
+
+def _advance_diagnostic_name_state(
+    value: str,
+    index: int,
+    state: _DiagnosticNameState,
+    delimiters: frozenset[str],
+) -> _DiagnosticNameState:
+    """Update a bounded rolling marker scan for one candidate field name."""
+    start, marker_tail, matched, encoded = state
+    char = value[index]
+    if char in delimiters:
+        return index + 1, "", False, False
+    if char == "%" and PERCENT_ESCAPE_RE.match(value, index) is not None:
+        encoded = True
+    if not matched:
+        for folded in fold_name_for_matching(char):
+            if folded == ":":
+                continue
+            marker_tail = (marker_tail + folded)[-_MAX_CREDENTIAL_NAME_MARKER_CHARS:]
+            if _CREDENTIAL_NAME_MARKER.search(marker_tail) is not None:
+                matched = True
+                break
+    return start, marker_tail, matched, encoded
+
+
+def _name_state_is_secret(
+    value: str,
+    end: int,
+    state: _DiagnosticNameState,
+    *,
+    bound_encoded_length: bool = False,
+) -> bool:
+    """Check a scanned candidate, optionally bounding repeated encoded-name checks."""
+    start, _marker_tail, matched, encoded = state
+    if matched:
+        return True
+    if not encoded:
+        return False
+    if bound_encoded_length and end - start > _MAX_ENCODED_COLON_JOINED_NAME_CHARS:
+        # The colon-joined view is rechecked at each colon; fail closed instead
+        # of repeatedly decoding its growing encoded prefix.
+        return True
+    return _is_secret_field_name(value[start:end])
+
+
+def _names_a_secret_in_scanned_states(
+    value: str,
+    separator: int,
+    end: int,
+    field_state: _DiagnosticNameState,
+    colon_joined_state: _DiagnosticNameState,
+) -> bool:
+    """Check the incremental name views corresponding to ``separator``."""
+    if value[separator] == "=":
+        return _name_state_is_secret(value, end, colon_joined_state)
+    return _name_state_is_secret(value, end, field_state) or _name_state_is_secret(
+        value, end, colon_joined_state, bound_encoded_length=True
+    )
 
 
 def _unquoted_value_end(value: str, start: int) -> int:
@@ -331,8 +379,65 @@ def _redact_diagnostic_secret_pairs(value: str) -> str:
     parts: list[str] = []
     copied_through = 0
     separator = 0
+    has_colon = ":" in value
+    state_index = 0
+    field_state: _DiagnosticNameState = (0, "", False, False)
+    colon_joined_state: _DiagnosticNameState = (0, "", False, False)
+    states_before_last_char = (field_state, colon_joined_state)
+    last_char: str | None = None
+    trailing_trim_states: tuple[_DiagnosticNameState, _DiagnosticNameState] | None = None
+
+    def advance_name_states(stop: int) -> None:
+        """Track both field-name views once as the scanner advances."""
+        nonlocal state_index, field_state, colon_joined_state, states_before_last_char
+        nonlocal last_char, trailing_trim_states
+        while state_index < stop:
+            char = value[state_index]
+            states_before_char = (field_state, colon_joined_state)
+            if char.isspace():
+                if last_char is None or not last_char.isspace():
+                    # The scanner trims trailing whitespace and one quote before
+                    # checking a name. Save the state at that exact boundary.
+                    trailing_trim_states = states_before_last_char if last_char in {"'", '"'} else states_before_char
+            else:
+                trailing_trim_states = None
+            field_state = _advance_diagnostic_name_state(value, state_index, field_state, _DIAGNOSTIC_FIELD_DELIMITERS)
+            colon_joined_state = _advance_diagnostic_name_state(
+                value, state_index, colon_joined_state, _DIAGNOSTIC_EQUALS_FIELD_DELIMITERS
+            )
+            states_before_last_char = states_before_char
+            last_char = char
+            state_index += 1
+
     while separator < len(value):
-        if value[separator] not in "=:" or not _names_a_secret_before(value, separator):
+        if has_colon:
+            advance_name_states(separator)
+        if value[separator] not in "=:":
+            separator += 1
+            continue
+
+        if not has_colon:
+            names_a_secret = _names_a_secret_before_without_colons(value, separator)
+        else:
+            preceding = value[separator - 1] if separator else ""
+            if preceding.isspace():
+                # ``advance_name_states`` stores a snapshot when each trailing
+                # whitespace run begins.
+                name_states = cast(tuple[_DiagnosticNameState, _DiagnosticNameState], trailing_trim_states)
+                name_end = separator
+                while name_end and value[name_end - 1].isspace():
+                    name_end -= 1
+                if name_end and value[name_end - 1] in "'\"":
+                    name_end -= 1
+            elif preceding in {"'", '"'}:
+                name_states = states_before_last_char
+                name_end = separator - 1
+            else:
+                name_states = field_state, colon_joined_state
+                name_end = separator
+            names_a_secret = _names_a_secret_in_scanned_states(value, separator, name_end, *name_states)
+
+        if not names_a_secret:
             separator += 1
             continue
         span = _secret_value_span(value, separator)
@@ -351,6 +456,14 @@ def _redact_diagnostic_secret_pairs(value: str) -> str:
         parts.extend((value[copied_through:value_start], REDACTED, trailing))
         copied_through = value_end
         separator = value_end
+        # The consumed value is no longer part of a candidate field name. Reset
+        # the incremental state rather than scanning its hidden contents again.
+        state_index = value_end
+        field_state = (value_end, "", False, False)
+        colon_joined_state = (value_end, "", False, False)
+        states_before_last_char = field_state, colon_joined_state
+        last_char = None
+        trailing_trim_states = None
 
     if not parts:
         return value
