@@ -2848,9 +2848,11 @@ class DocumentedLimitsTests(unittest.TestCase):
             f"[U:1:{1_000_000_000 + number}]" for number in range(report_module.MAX_REMOVED_TABLE_ROWS + 1)
         )
         table_bytes = len(
-            "\n".join(report_module.render_removed_table(widest_ids, report_module.MAX_REMOVED_TABLE_ROWS)).encode(
-                "utf-8"
-            )
+            "\n".join(
+                report_module._render_removed_table(
+                    widest_ids, report_module.MAX_REMOVED_TABLE_ROWS, sorted_prefix=None
+                )
+            ).encode("utf-8")
         )
         self.assertLessEqual(
             table_bytes,

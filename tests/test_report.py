@@ -1407,7 +1407,9 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
 
     def test_an_unusable_steamid_sorts_last_in_the_removed_table(self):
         """Numeric order, with anything unusable trailing (stably)."""
-        table = report_module.render_removed_table(["[U:1:20]", "nope", "[U:1:3]"])
+        table = report_module._render_removed_table(
+            ["[U:1:20]", "nope", "[U:1:3]"], report_module.MAX_REMOVED_TABLE_ROWS, sorted_prefix=None
+        )
         rows = [line for line in table if line.startswith("| `")]
         self.assertEqual(len(rows), 3)
         self.assertIn("[U:1:3]", rows[0])
@@ -1599,11 +1601,6 @@ class RemovedFromVorobeyTableTests(_ReportInfoMixin, unittest.TestCase):
         self.assertNotIn("nothing has changed", report)
         # The report ends with the removed-ID table; no closing summary follows.
         self.assertTrue(report.rstrip().endswith("|"), report[-200:])
-
-    def test_a_negative_row_limit_is_rejected_even_when_the_table_is_empty(self):
-        for steamids in ((), ("[U:1:2]",)):
-            with self.subTest(steamids=steamids), self.assertRaisesRegex(ValueError, "row limit must be nonnegative"):
-                report_module.render_removed_table(steamids, limit=-1)
 
     def test_removed_id_rows_do_not_render_player_names(self):
         report = render_report(self.info(removed_upstream=("[U:1:2]",)))

@@ -61,7 +61,6 @@ __all__ = [
     "diagnostic_code",
     "plural",
     "render_closing",
-    "render_removed_table",
     "render_report",
 ]
 
@@ -524,11 +523,8 @@ def _overflow_note(total: int, limit: int, singular: str, plural_form: str) -> s
     """Return an omission note when a table exceeds ``limit`` rows.
 
     Table builders render only the requested prefix, then use this helper to
-    describe omitted rows. Hidden rows therefore do not need report-row text;
-    negative limits are rejected instead of inheriting Python slice semantics.
+    describe omitted rows. Hidden rows therefore do not need report-row text.
     """
-    if limit < 0:
-        raise ValueError("table row limit must be nonnegative")
     if total <= limit:
         return None
     hidden = total - limit
@@ -626,21 +622,6 @@ def _steam_history_cell(steamid: str) -> str:
     name, so the target does not change when the name in the database changes.
     """
     return _permalink_cell(steam_history_url(steamid), "SteamHistory")
-
-
-def render_removed_table(steamids: Sequence[str], limit: int = MAX_REMOVED_TABLE_ROWS) -> list[str]:
-    """Render the capped "removed from the Vorobey list" table as Markdown.
-
-    The table receives removed IDs rather than source entries, so it has no
-    player-name column: ``| SteamID | Profile Link | SteamHistory |``. Each row
-    contains the supplied ID (normally canonical ``[U:1:x]`` from the index),
-    plus a Steam Community *permalink* and a SteamHistory URL, both built from
-    SteamID64 rather than a player-selected name. The default row limit is 300.
-    Callers may choose a smaller limit while shrinking the report; the overflow
-    note counts rows omitted by the table cap. A separate report-level cut can
-    omit later content and adds a truncation note.
-    """
-    return _render_removed_table(steamids, limit, sorted_prefix=None)
 
 
 def _render_removed_table(steamids: Sequence[str], limit: int, sorted_prefix: Sequence[str] | None) -> list[str]:
