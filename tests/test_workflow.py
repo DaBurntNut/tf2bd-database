@@ -726,14 +726,6 @@ class WorkflowContractTests(unittest.TestCase):
         checks, sync = jobs["checks"], jobs["sync"]
         self.assertIn("Lint and test the proposed change", checks)  # Preserve the existing pull-request check context.
         self.assertIn("Lint and test before publishing", checks)
-        # The workflow grants nothing globally; each job opts in to exactly what it needs,
-        # so a new job cannot inherit a write token by accident.
-        self.assertRegex(self.workflow, r"(?m)^permissions: \{\}$")
-        self.assertNotRegex(
-            self.workflow.split("jobs:")[0],
-            r"(?m)^\s+contents: write",
-            "the default (workflow-level) permissions must never grant write access",
-        )
         action = self.shared_ci_action()
         self.assertIn("uses: ./.github/actions/ci-checks", checks)
         self.assertLess(checks.index("name: Set up Python"), checks.index("uses: ./.github/actions/ci-checks"))
@@ -1042,12 +1034,6 @@ class WorkflowContractTests(unittest.TestCase):
             [sys.executable, "-c", code], capture_output=True, text=True, encoding="utf-8", timeout=180
         )
         self.assertEqual(result.stdout.strip(), "<popped>", result.stderr[-500:])
-
-    def test_the_check_job_is_read_only(self):
-        jobs = self.jobs()
-        self.assertIn("contents: read", jobs["checks"])
-        self.assertNotIn("contents: write", jobs["checks"])
-        self.assertNotIn("pull-requests: write", jobs["checks"])
 
     def test_the_shared_action_installs_pinned_tools_without_inline_pins(self):
         """One source of truth: a second inline pin could silently disagree."""

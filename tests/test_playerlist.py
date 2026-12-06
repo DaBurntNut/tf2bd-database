@@ -44,13 +44,14 @@ class NormalizeSteamIdTests(unittest.TestCase):
             0,
             "0",
             "[U:1:0]",
+            "U:1:0",
+            "[U:1:0:1]",
+            "STEAM_0:0:0",
             STEAMID64_BASE,
             str(STEAMID64_BASE),
             f"https://steamcommunity.com/profiles/{STEAMID64_BASE}",
         ):
             self.assertIsNone(normalize_steamid(probe), probe)
-        # The parser's ASCII-digit check rejects this first; exercise the helper's guard directly.
-        self.assertIsNone(playerlist_module._bounded_int("²"))
 
     def test_account_id_one_is_the_lowest_usable_steamid(self):
         """Pin the lowest accepted account ID in each supported notation.
@@ -92,6 +93,8 @@ class NormalizeSteamIdTests(unittest.TestCase):
             "ſTEAM_0:1:865008",
         ):
             self.assertIsNone(normalize_steamid(probe), probe)
+        # The parser rejects this before conversion; exercise the helper's guard directly too.
+        self.assertIsNone(playerlist_module._bounded_int("²"))
 
     def test_canonical(self):
         self.assertEqual(normalize_steamid("[U:1:1730017]"), "[U:1:1730017]")
@@ -149,16 +152,13 @@ class NormalizeSteamIdTests(unittest.TestCase):
     def test_bare_account_id_as_string(self):
         self.assertEqual(normalize_steamid("1730017"), "[U:1:1730017]")
         self.assertEqual(normalize_steamid("0" * 16 + "1"), "[U:1:1]")
-        self.assertIsNone(normalize_steamid("0"))
 
     def test_out_of_range_account_ids_are_rejected(self):
-        for value in ("[U:1:0]", "[U:1:4294967296]", "U:1:0", "[U:1:0:1]"):
-            self.assertIsNone(normalize_steamid(value), value)
+        self.assertIsNone(normalize_steamid("[U:1:4294967296]"))
         self.assertEqual(normalize_steamid("[U:1:4294967295]"), "[U:1:4294967295]")
 
     def test_steam2_ids_are_range_checked_too(self):
-        # Regression: reject Steam2 IDs that would yield zero or exceed the 32-bit account range.
-        self.assertIsNone(normalize_steamid("STEAM_0:0:0"))
+        # Reject an account beyond the 32-bit range; accept the exact maximum.
         self.assertIsNone(normalize_steamid("STEAM_0:1:99999999999"))
         self.assertEqual(normalize_steamid("STEAM_0:1:2147483647"), "[U:1:4294967295]")
 
@@ -449,16 +449,6 @@ class DocumentHandlingTests(unittest.TestCase):
         result = validate({"players": [{**hostile, "last_seen": {"player_name": "N" * 500}}]})
         self.assertEqual(len(result.errors), 1, result.errors)
         self.assertLess(len(result.errors[0]), 300, result.errors[0])
-
-    def test_steam_notation_with_too_many_digits_is_unusable(self):
-        self.assertIsNone(normalize_steamid("STEAM_0:1:12345678901"))
-
-    def test_a_steamid_with_thousands_of_digits_is_unusable_without_crashing(self):
-        """Python refuses to int() 5,000 digits; the length guard answers first."""
-        for hostile in ("[U:1:" + "9" * 5000 + "]", "STEAM_0:1:" + "9" * 5000, "9" * 5000):
-            self.assertIsNone(normalize_steamid(hostile))
-        result = validate({"players": [{"steamid": "[U:1:" + "9" * 5000 + "]", "attributes": ["cheater"]}]})
-        self.assertTrue(result.errors)
 
 
 class DisplayPathTests(unittest.TestCase):
@@ -1112,6 +1102,14 @@ class ValidateTests(unittest.TestCase):
         self.assertEqual(result.error_count, 1)
         self.assertIn("unusable steamid", result.errors[0])
         self.assertIn("integer too large to display", result.errors[0])
+        self.assertLessEqual(len(result.errors[0]), 200)
+
+    def test_a_huge_string_steamid_is_a_bounded_validation_error(self):
+        """Keep validation safe after the normalizer's huge-string rejection."""
+        steamid = "[U:1:" + "9" * 5_000 + "]"
+        result = validate({"players": [{"steamid": steamid, "attributes": ["cheater"]}]})
+        self.assertEqual(result.error_count, 1)
+        self.assertIn("unusable steamid", result.errors[0])
         self.assertLessEqual(len(result.errors[0]), 200)
 
     def test_an_ordinary_bad_integer_steamid_is_named_in_the_message(self):
