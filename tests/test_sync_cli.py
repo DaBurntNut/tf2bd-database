@@ -65,13 +65,14 @@ class WriteSnapshotTests(TempDirTestCase):
         sync_module.write_snapshot(self.path, b"new\n", changed=True, dry_run=False)
         self.assertEqual(self.path.read_bytes(), b"new\n")
 
-    def test_nothing_is_written_when_the_caller_says_nothing_changed(self):
-        sync_module.write_snapshot(self.path, b"same\n", changed=False, dry_run=False)
-        self.assertFalse(self.path.exists())  # No file is written when the snapshot already matches.
-
-    def test_a_dry_run_writes_nothing_even_though_it_changed(self):
-        sync_module.write_snapshot(self.path, b"new\n", changed=True, dry_run=True)
-        self.assertFalse(self.path.exists())
+    def test_no_change_and_dry_run_paths_write_nothing(self):
+        """Neither an unchanged snapshot nor a changed dry run writes bytes."""
+        cases = (("unchanged", False, False), ("dry run", True, True))
+        for name, changed, dry_run in cases:
+            with self.subTest(reason=name):
+                path = self.root / f"{name.replace(' ', '-')}.json"
+                sync_module.write_snapshot(path, b"new\n", changed=changed, dry_run=dry_run)
+                self.assertFalse(path.exists())
 
     def test_an_existing_snapshot_is_replaced_not_appended_to(self):
         self.path.write_bytes(b"old\n")
@@ -432,32 +433,18 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertEqual(target.read_bytes(), b"new\n")
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)  # Preserve the existing file mode.
 
-    def test_a_new_file_takes_the_umask_not_a_hardcoded_0644(self):
-        """Create a new file with permissions constrained by the process umask.
-
-        With ``umask 077``, group and other permissions must be cleared rather
-        than overridden by a fixed mode such as ``0o644``.
-        """
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "new.json"
-            previous = os.umask(0o077)
-            try:
-                sync_module._atomic_write_bytes(target, b"x\n")
-            finally:
-                os.umask(previous)
-            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
-            self.assertEqual(target.read_bytes(), b"x\n")
-
-    def test_a_new_file_under_a_permissive_umask_is_still_group_readable(self):
-        """With a permissive umask, a new file should retain mode 0644."""
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "new.json"
-            previous = os.umask(0o022)
-            try:
-                sync_module._atomic_write_bytes(target, b"x\n")
-            finally:
-                os.umask(previous)
-            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+    def test_a_new_file_respects_the_process_umask(self):
+        """A restrictive mask clears permissions; a permissive one keeps 0644."""
+        for name, mask, expected_mode in (("restrictive", 0o077, 0o600), ("permissive", 0o022, 0o644)):
+            with self.subTest(umask=name), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / "new.json"
+                previous = os.umask(mask)
+                try:
+                    sync_module._atomic_write_bytes(target, b"x\n")
+                finally:
+                    os.umask(previous)
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), expected_mode)
+                self.assertEqual(target.read_bytes(), b"x\n")
 
     def test_same_file_sees_two_hard_links_to_one_file(self):
         first = self.root / "a.json"
@@ -606,38 +593,29 @@ class ValidationLoggingTests(unittest.TestCase):
         self.assertNotIn(secret, output)
         self.assertIn("REDACTED", output)
 
-    def test_omitted_validation_messages_are_summarized(self):
-        result = playerlist_module.ValidationResult(
-            errors=["invalid entry"],
-            warnings=["unknown attribute"],
-            errors_omitted=2,
-            warnings_omitted=3,
+    def test_omitted_validation_messages_use_singular_or_plural_nouns(self):
+        """Keep warning and problem grammar aligned for one and multiple omissions."""
+        cases = (
+            ("singular", 1, 1, "warning", "problem"),
+            ("plural", 3, 2, "warnings", "problems"),
         )
-        with self.assertLogs(sync_module.LOGGER, level="WARNING") as captured:
-            sync_module._log_validation(result, "database validation")
-        output = "\n".join(captured.output)
-        self.assertIn("3 additional validation warnings omitted", output)
-        self.assertIn("database validation: 2 additional validation problems omitted", output)
-
-    def test_a_single_omitted_validation_message_reads_as_one(self):
-        """Use singular nouns for a count of one in validation log messages.
-
-        The previous format emitted ``warning(s)`` and ``problem(s)`` for all
-        counts, unlike the report. Pin the singular wording for validation
-        warnings and problems in the log.
-        """
-        result = playerlist_module.ValidationResult(
-            errors=["invalid entry"],
-            warnings=["unknown attribute"],
-            errors_omitted=1,
-            warnings_omitted=1,
-        )
-        with self.assertLogs(sync_module.LOGGER, level="WARNING") as captured:
-            sync_module._log_validation(result, "database validation")
-        output = "\n".join(captured.output)
-        self.assertIn("1 additional validation warning omitted", output)
-        self.assertIn("database validation: 1 additional validation problem omitted", output)
-        self.assertNotIn("(s)", output)
+        for name, warnings_omitted, errors_omitted, warning_noun, problem_noun in cases:
+            with self.subTest(count=name):
+                result = playerlist_module.ValidationResult(
+                    errors=["invalid entry"],
+                    warnings=["unknown attribute"],
+                    errors_omitted=errors_omitted,
+                    warnings_omitted=warnings_omitted,
+                )
+                with self.assertLogs(sync_module.LOGGER, level="WARNING") as captured:
+                    sync_module._log_validation(result, "database validation")
+                output = "\n".join(captured.output)
+                self.assertIn(f"{warnings_omitted} additional validation {warning_noun} omitted", output)
+                self.assertIn(
+                    f"database validation: {errors_omitted} additional validation {problem_noun} omitted", output
+                )
+                if name == "singular":
+                    self.assertNotIn("(s)", output)
 
     def test_the_summary_is_flushed_before_the_outcome_is_logged(self):
         """A piped stdout is block-buffered while stderr is not.

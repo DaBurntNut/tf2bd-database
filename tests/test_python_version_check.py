@@ -487,13 +487,15 @@ class WorkflowEditTests(unittest.TestCase):
     def test_it_reads_the_pinned_version(self):
         self.assertEqual(checker.current_series(WORKFLOW), "3.12")
 
-    def test_a_workflow_without_a_pin_is_an_error(self):
-        with self.assertRaises(SyncError):
-            checker.current_series("jobs:\n  checks:\n")
-
-    def test_two_pins_are_an_error_rather_than_a_guess(self):
-        with self.assertRaises(SyncError):
-            checker.current_series(WORKFLOW + '\nenv:\n  PYTHON_VERSION: "3.13"\n')
+    def test_current_series_requires_exactly_one_pin(self):
+        """Refuse both a missing declaration and an ambiguous duplicate."""
+        cases = (
+            ("missing", "jobs:\n  checks:\n"),
+            ("duplicate", WORKFLOW + '\nenv:\n  PYTHON_VERSION: "3.13"\n'),
+        )
+        for name, workflow in cases:
+            with self.subTest(case=name), self.assertRaises(SyncError):
+                checker.current_series(workflow)
 
     def test_the_rewrite_changes_only_the_major_minor_pin_line(self):
         """Patch releases remain automatic; only the Python series is rewritten."""

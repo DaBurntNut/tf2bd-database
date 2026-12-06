@@ -1808,9 +1808,24 @@ class ClosingSentenceShapeTests(unittest.TestCase):
             "entry is removed for this SteamID: [U:1:200]; nothing else is modified.",
         )
 
-    def test_a_promotion_never_mentions_proof(self):
-        change = Change("[U:1:100]", "a", ("suspicious", "racist"), ("cheater", "racist"), kind="promote")
-        self.assertNotIn("proof", render_closing([change], database="Garou3299"))
+    def test_proof_is_omitted_without_deleted_proofs(self):
+        """Promotions never list proof, and demotions do so only when a value was deleted."""
+        cases = (
+            (
+                "promotion",
+                Change("[U:1:100]", "a", ("suspicious", "racist"), ("cheater", "racist"), kind="promote"),
+                None,
+            ),
+            (
+                "demotion without deleted proof",
+                Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote"),
+                "Garou3299",
+            ),
+        )
+        for name, change, database in cases:
+            with self.subTest(change=name):
+                sentence = render_closing([change]) if database is None else render_closing([change], database=database)
+                self.assertNotIn("proof", sentence)
 
     def test_a_deleted_entry_is_never_also_listed_as_losing_proof(self):
         """Removing a cheater-only entry already removes its proof values."""
@@ -1898,12 +1913,18 @@ class RemovedProofTableTests(_ReportInfoMixin, unittest.TestCase):
 
 
 class ClosingMessageTests(unittest.TestCase):
-    def test_promote_singular(self):
-        change = Change("[U:1:400]", "a", ("suspicious",), ("cheater",), kind="promote")
-        self.assertEqual(
-            render_closing([change]),
-            "Attribute is changed for this SteamID: [U:1:400]; nothing else is modified.",
+    def test_single_attribute_changes_use_the_same_closing_sentence(self):
+        """Both promotion and partial demotion change one attribute, not an entry."""
+        cases = (
+            ("promotion", Change("[U:1:400]", "a", ("suspicious",), ("cheater",), kind="promote")),
+            ("partial demotion", Change("[U:1:200]", "a", ("cheater", "racist"), ("racist",), kind="demote")),
         )
+        for name, change in cases:
+            with self.subTest(change=name):
+                self.assertEqual(
+                    render_closing([change]),
+                    f"Attribute is changed for this SteamID: {change.steamid}; nothing else is modified.",
+                )
 
     def test_promote_plural(self):
         changes = [
@@ -1932,13 +1953,6 @@ class ClosingMessageTests(unittest.TestCase):
             "Entries are removed from the database for these SteamIDs: [U:1:100], [U:1:200]; nothing else is modified.",
         )
 
-    def test_demote_cheater_racist_keeps_racist(self):
-        change = Change("[U:1:200]", "a", ("cheater", "racist"), ("racist",), kind="demote")
-        self.assertEqual(
-            render_closing([change]),
-            "Attribute is changed for this SteamID: [U:1:200]; nothing else is modified.",
-        )
-
     def test_closing_sentence_admits_the_proof_it_deleted(self):
         """Demoting cheater+racist also removes proof values. Their authorship
         is not established by the filter, so the closing wording stays neutral
@@ -1951,20 +1965,23 @@ class ClosingMessageTests(unittest.TestCase):
             "nothing else is modified.",
         )
 
-    def test_one_deleted_proof_value_reads_as_singular(self):
-        """The noun follows the value count; the label follows the SteamID count."""
-        change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a",))
-        self.assertIn("Proof value is removed for this SteamID: [U:1:300]", render_closing([change]))
-
-    def test_several_values_off_one_player_stay_singular_on_the_steamid(self):
-        change = Change(
-            "[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a", "b", "c")
+    def test_proof_clause_pluralizes_values_but_not_one_steamid(self):
+        """Only the value noun changes when one entry loses multiple proofs."""
+        cases = (
+            ("one value", ("a",), "Proof value is removed"),
+            ("several values", ("a", "b", "c"), "Proof values are removed"),
         )
-        self.assertIn("Proof values are removed for this SteamID: [U:1:300]", render_closing([change]))
-
-    def test_closing_sentence_is_silent_when_no_proof_was_deleted(self):
-        change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote")
-        self.assertNotIn("proof", render_closing([change], database="Garou3299"))
+        for name, removed_proofs, wording in cases:
+            with self.subTest(count=name):
+                change = Change(
+                    "[U:1:300]",
+                    "b",
+                    ("cheater", "racist"),
+                    ("racist",),
+                    kind="demote",
+                    removed_proofs=removed_proofs,
+                )
+                self.assertIn(f"{wording} for this SteamID: [U:1:300]", render_closing([change]))
 
     def test_several_deleted_proofs_are_listed_together(self):
         changes = [
