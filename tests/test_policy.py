@@ -631,19 +631,16 @@ class DemoteTests(unittest.TestCase):
         self.assertEqual(database["players"][0]["proof"], kept)
         self.assertEqual([change.kind for change in changes], ["demote"])
 
-    def test_cheater_only_removes_whole_entry(self):
-        database, changes = self.demote([player("[U:1:200]", ["cheater"])])
-        self.assertEqual(database["players"], [])
-        self.assertEqual(len(changes), 1)
-        self.assertEqual(changes[0].kind, "demote")
-        self.assertEqual(changes[0].before, ("cheater",))
-        self.assertEqual(changes[0].after, ())
-
-    def test_cheater_and_exploiter_removes_whole_entry(self):
-        database, changes = self.demote([player("[U:1:200]", ["cheater", "exploiter"])])
-        self.assertEqual(database["players"], [])
-        self.assertEqual(len(changes), 1)
-        self.assertEqual(changes[0].kind, "demote")
+    def test_cheater_without_racist_removes_the_whole_entry(self):
+        """Delete cheater entries whether or not another non-racist tag remains."""
+        for attributes in (["cheater"], ["cheater", "exploiter"]):
+            with self.subTest(attributes=attributes):
+                database, changes = self.demote([player("[U:1:200]", attributes)])
+                self.assertEqual(database["players"], [])
+                self.assertEqual(len(changes), 1)
+                self.assertEqual(changes[0].kind, "demote")
+                self.assertEqual(changes[0].before, tuple(attributes))
+                self.assertEqual(changes[0].after, ())
 
     def test_cheater_outside_the_removed_id_set_is_untouched(self):
         """A cheater whose ID was not supplied as a removal is left alone.

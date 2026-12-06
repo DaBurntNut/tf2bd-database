@@ -2628,36 +2628,40 @@ class UnpublishableJsonTests(TempDirTestCase):
         if snapshot is None:
             self.assertFalse((self.root / "snap.json").exists())
 
-    def test_an_out_of_range_number_in_the_database_is_refused(self):
-        self.assert_refused(
-            database='{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"],"last_seen":{"time":1e999}}]}',
-            upstream=self.UPSTREAM,
+    def test_unpublishable_database_json_is_refused_without_writing(self):
+        """Reject parser extensions and duplicate keys before touching outputs."""
+        cases = (
+            (
+                "number overflows to infinity",
+                '{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"],"last_seen":{"time":1e999}}]}',
+            ),
+            (
+                "NaN constant",
+                '{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"],"last_seen":{"time":NaN}}]}',
+            ),
+            (
+                "duplicate database players key",
+                '{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"]}],"players":[]}',
+            ),
         )
+        for name, database in cases:
+            with self.subTest(case=name):
+                self.assert_refused(database=database, upstream=self.UPSTREAM)
 
-    def test_nan_in_the_database_is_refused(self):
-        self.assert_refused(
-            database='{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"],"last_seen":{"time":NaN}}]}',
-            upstream=self.UPSTREAM,
+    def test_unpublishable_upstream_json_is_refused_without_writing(self):
+        cases = (
+            (
+                "Infinity constant",
+                '{"players":[{"steamid":"[U:1:100]","attributes":["cheater"],"x":Infinity}]}',
+            ),
+            (
+                "duplicate upstream players key",
+                '{"players":[{"steamid":"[U:1:100]"}],"players":[{"steamid":"[U:1:200]"}]}',
+            ),
         )
-
-    def test_duplicate_players_key_in_the_database_is_refused(self):
-        """Reject duplicate top-level ``players`` keys instead of using the later array."""
-        self.assert_refused(
-            database='{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"]}],"players":[]}',
-            upstream=self.UPSTREAM,
-        )
-
-    def test_infinity_in_the_upstream_list_is_refused(self):
-        self.assert_refused(
-            database=self.database,
-            upstream='{"players":[{"steamid":"[U:1:100]","attributes":["cheater"],"x":Infinity}]}',
-        )
-
-    def test_duplicate_key_in_the_upstream_list_is_refused(self):
-        self.assert_refused(
-            database=self.database,
-            upstream='{"players":[{"steamid":"[U:1:100]"}],"players":[{"steamid":"[U:1:200]"}]}',
-        )
+        for name, upstream in cases:
+            with self.subTest(case=name):
+                self.assert_refused(database=self.database, upstream=upstream)
 
     def test_duplicate_key_in_the_snapshot_is_refused(self):
         self.assert_refused(
