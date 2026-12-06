@@ -28,12 +28,12 @@ from pathlib import Path
 from typing import IO, Any
 
 from playerlist import (
-    CREDENTIAL_NAME_MARKERS,
     ENCODED_HTTP_SCHEME_RE,
     MAX_FILE_BYTES,
     NESTED_URL_TOO_DEEP,
     PERCENT_ESCAPE_RE,
     REDACTED,
+    _has_credential_name_marker,
     _shown,
     display_path,
     error_reason,
@@ -395,10 +395,8 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
     return HackerpoliceIndex.build(document, what=f"the previous snapshot {display_path(path)}"), raw
 
 
-# Match credential-like parameter names broadly to avoid leaving tokens in output.
-# The shared normalizer and marker vocabulary keep URL and diagnostic redaction
-# consistent; substring matches may also classify benign names as sensitive.
-_SECRET_QUERY_PARAM = re.compile(CREDENTIAL_NAME_MARKERS, re.IGNORECASE)
+# Keep query-key display restricted to simple ASCII identifiers; the shared
+# credential marker matcher lives in playerlist.py so both redactors agree.
 _SAFE_QUERY_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 
 # Stable omission messages for malformed URLs, excessive encoding, and
@@ -435,7 +433,7 @@ def _normalized_query_name(name: str) -> str | None:
 def _has_sensitive_query_name(name: str) -> bool:
     """Fail closed if a parameter name is secret-looking or too encoded to inspect."""
     normalized = _normalized_query_name(name)
-    return normalized is None or _SECRET_QUERY_PARAM.search(normalized) is not None
+    return normalized is None or _has_credential_name_marker(normalized)
 
 
 def _html_unescape_bounded(value: str) -> str | None:

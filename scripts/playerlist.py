@@ -124,12 +124,13 @@ REDACTED = "REDACTED"
 
 # Substrings used to identify credential-like field and query-parameter names.
 # Both redactors use this vocabulary. Substring matching also catches compound
-# names such as ``api_key`` and ``passphrase``, but may redact benign names such
-# as ``monkey`` when they contain a marker.
+# names such as ``api_key`` and ``passphrase``, and a colon-split view catches
+# names such as ``to:ken``; benign names such as ``monkey`` may also match.
 CREDENTIAL_NAME_MARKERS = (
     r"token|secret|pass|pwd|auth|credential|session|sid|cookie|csrf|xsrf|code|sig|key|"
     r"jwt|bearer|hmac|nonce|state|ticket|otp|mfa|assertion|saml|x-amz|x-goog"
 )
+_CREDENTIAL_NAME_MARKER = re.compile(CREDENTIAL_NAME_MARKERS, re.IGNORECASE | re.ASCII)
 
 # Shared percent-escape patterns used by both redactors.
 PERCENT_ESCAPE_PATTERN = r"%[0-9a-f]{2}"
@@ -145,11 +146,12 @@ NOT_A_REGULAR_FILE = "not a regular file"
 
 # Diagnostics can contain free-form values, not just URLs. Redact common
 # credential fields and authorization headers even when they appear in prose.
-_DIAGNOSTIC_SECRET_MARKER = re.compile(CREDENTIAL_NAME_MARKERS, re.IGNORECASE | re.ASCII)
 _DIAGNOSTIC_VALUE_DELIMITERS = frozenset(",;&\r\n\t ")
 # ASCII prose boundaries plus pair separators; compatibility/control separators
-# remain in field candidates so fold_name_for_matching can remove them.
+# remain in field candidates so fold_name_for_matching can remove them. A colon
+# may be inside a query key when the following pair separator is ``=``.
 _DIAGNOSTIC_FIELD_DELIMITERS = frozenset("=?:#&;,\t\n\r\v\f ")
+_DIAGNOSTIC_EQUALS_FIELD_DELIMITERS = _DIAGNOSTIC_FIELD_DELIMITERS - {":"}
 _AUTHORIZATION_HEADER = re.compile(r"(?i)(?P<header>\b(?:proxy-)?authorization\s*:\s*)[^\r\n]*", re.ASCII)
 # ``Bearer <token>``, also written ``Bearer = <token>`` or ``Bearer: <token>``.
 # Capture the separator so _looks_like_credential can distinguish explicit
@@ -184,8 +186,6 @@ _SPLIT_USERINFO_IN_DIAGNOSTIC = re.compile(
 # Identify nested percent-encoded URL schemes before they are clipped out of view.
 ENCODED_HTTP_SCHEME_RE = re.compile(ENCODED_HTTP_SCHEME_PATTERN, re.IGNORECASE | re.ASCII)
 PERCENT_ESCAPE_RE = re.compile(PERCENT_ESCAPE_PATTERN, re.IGNORECASE | re.ASCII)
-# Field names keep plain characters plus percent escapes and HTML references.
-_FIELD_NAME_CHARS = re.compile(r"[A-Za-z0-9_.%-]+", re.ASCII)
 # A query-style pair anywhere in free text: find the name, then its value.
 _QUERY_PAIR_IN_TEXT = re.compile(r"[?&#;](?P<name>[^\s=&?#;]+)=(?P<value>[^\s&;#]*)", re.ASCII)
 _MAX_DIAGNOSTIC_DECODE_DEPTH = 8
@@ -211,6 +211,13 @@ def fold_name_for_matching(name: str) -> str:
     return "".join(char for char in folded if unicodedata.category(char)[0] not in {"C", "Z"}).casefold()
 
 
+def _has_credential_name_marker(name: str) -> bool:
+    """Match the shared marker vocabulary, including a colon-split spelling."""
+    if _CREDENTIAL_NAME_MARKER.search(name) is not None:
+        return True
+    return ":" in name and _CREDENTIAL_NAME_MARKER.search(name.replace(":", "")) is not None
+
+
 def _decode_field_name(name: str) -> str | None:
     """Return the folded, bounded-decoding view, or ``None`` if it stays encoded too long."""
     decoded = name
@@ -220,52 +227,41 @@ def _decode_field_name(name: str) -> str | None:
             break
         decoded = next_decoded
     else:
-        # Still decoding at the depth limit; do not classify a partial spelling.
-        return None
+        # The eighth pass may have completed decoding. Peek once to distinguish
+        # that case from a name that would need a ninth transformation.
+        if html.unescape(urllib.parse.unquote(decoded)) != decoded:
+            return None
     return fold_name_for_matching(decoded)
 
 
-def _normalized_field_name(name: str) -> str | None:
-    """Decode and normalize a field name, or return ``None`` if it is unsafe to classify.
-
-    Applies up to ``_MAX_DIAGNOSTIC_DECODE_DEPTH`` rounds of percent-decoding
-    and HTML entity decoding, then applies ``fold_name_for_matching``. Returns
-    ``None`` if decoding continues at the limit or the result contains
-    characters outside the field-name alphabet.
-    """
-    decoded = _decode_field_name(name)
-    if decoded is None or not _FIELD_NAME_CHARS.fullmatch(decoded):
-        # A non-name such as an embedded URL is not returned as a field name.
-        return None
-    return decoded
-
-
 def _is_secret_field_name(name: str) -> bool:
-    """Match credential markers in a field name, including unusual punctuation."""
+    """Match credential markers in a field name, including colon-split forms."""
     if not name:
         return False
-    if _DIAGNOSTIC_SECRET_MARKER.search(name) is not None:
+    if _has_credential_name_marker(name):
         return True
     decoded = _decode_field_name(name)
     # A known marker is still sensitive when array syntax or other punctuation
     # makes the value unsuitable as a conventional identifier.
-    return decoded is not None and _DIAGNOSTIC_SECRET_MARKER.search(decoded) is not None
+    return decoded is not None and _has_credential_name_marker(decoded)
 
 
 def _names_a_secret_before(value: str, separator: int) -> bool:
     """Return whether the field name ending at ``separator`` is a credential name.
 
     Walk back to ASCII whitespace or a structural delimiter rather than
-    guessing an identifier alphabet. Unicode compatibility/control separators,
-    array suffixes, and encoded characters can all occur in real field names.
+    guessing an identifier alphabet. A colon is a pair separator when scanning
+    a ``:`` value, but may be part of a query key before ``=``. Unicode
+    compatibility/control separators and array syntax can also occur in names.
     """
     key_end = separator
     while key_end and value[key_end - 1].isspace():
         key_end -= 1
     if key_end and value[key_end - 1] in "'\"":
         key_end -= 1
+    delimiters = _DIAGNOSTIC_EQUALS_FIELD_DELIMITERS if value[separator] == "=" else _DIAGNOSTIC_FIELD_DELIMITERS
     key_start = key_end
-    while key_start and value[key_start - 1] not in _DIAGNOSTIC_FIELD_DELIMITERS:
+    while key_start and value[key_start - 1] not in delimiters:
         key_start -= 1
     return _is_secret_field_name(value[key_start:key_end])
 
@@ -358,7 +354,7 @@ def _redact_encoded_query_pairs(value: str) -> str:
     copied_through = 0
     for match in _QUERY_PAIR_IN_TEXT.finditer(value):
         name = match.group("name")
-        if _DIAGNOSTIC_SECRET_MARKER.search(name) is not None:
+        if _has_credential_name_marker(name):
             continue  # Plain names were already redacted by the scanner above.
         if not _is_secret_field_name(name):
             continue

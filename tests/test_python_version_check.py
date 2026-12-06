@@ -1122,11 +1122,6 @@ class ReportTests(unittest.TestCase):
         self.assertIn("| mypy | 2.4.1 | yes |", body)
         self.assertNotIn("Only the Python version changes", body)
 
-    def test_the_table_marks_the_blocking_tool(self):
-        body = checker.render_report(self.decide(None, supported=False), "2026-12-01 06:00 UTC")
-        self.assertIn("| ruff | 0.17.6 | **no** |", body)
-        self.assertIn("| mypy | 2.4.1 | yes |", body)
-
     def test_no_newer_series_says_so_without_a_table(self):
         verdicts = (checker.ToolVerdict("ruff", "0.17.6", False), checker.ToolVerdict("mypy", "2.4.1", False))
         decision = checker.Decision("3.14", "3.14", None, None, verdicts, {"3.14": "3.14.10"})

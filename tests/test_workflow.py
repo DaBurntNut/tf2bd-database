@@ -1216,11 +1216,9 @@ class RepositoryDataTests(unittest.TestCase):
     def test_a_shared_literal_is_written_down_only_once(self):
         """Verify that shared patterns and published sentences have one source definition.
 
-        ``playerlist`` and ``sources`` redact the same input and must use
-        identical patterns. Comparing compiled objects is insufficient because
-        ``re.compile`` caches compiled patterns: duplicate source literals can
-        return the same object and pass an identity check. Counting
-        the literals in the source detects that duplication.
+        ``playerlist`` and ``sources`` redact the same input and must share
+        one credential-marker vocabulary. Counting the literal in source keeps
+        a second independently maintained copy from drifting between them.
 
         The refusal messages also appear in public Actions logs and pull-request
         bodies. Keeping one definition prevents the descriptions from drifting

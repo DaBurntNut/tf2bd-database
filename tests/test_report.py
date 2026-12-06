@@ -2823,9 +2823,11 @@ class UnreadableRowTests(_ReportInfoMixin, unittest.TestCase):
     ID was meant to be removed.
     """
 
-    def test_the_unreadable_value_is_published(self):
-        body = render_report(self.info(source_skipped=1, source_skipped_examples=("[U:1:-836357311]",)))
-        self.assertIn("- Unusable ID in Vorobey hackerpolice: `[U:1:-836357311]`", body)
+    def test_unreadable_steamid_examples_are_published_as_code(self):
+        for steamid in ("[U:1:-836357311]", "[U:1:1001]"):
+            with self.subTest(steamid=steamid):
+                body = render_report(self.info(source_skipped=1, source_skipped_examples=(steamid,)))
+                self.assertIn(f"- Unusable ID in Vorobey hackerpolice: `{steamid}`", body)
 
     def test_several_values_read_as_a_sentence(self):
         """Format multiple examples as a comma-separated list with an ampersand before the final item."""
@@ -2850,14 +2852,6 @@ class UnreadableRowTests(_ReportInfoMixin, unittest.TestCase):
         body = render_report(self.info(source_skipped=9, source_skipped_examples=("[U:1:-1]",)))
         self.assertIn("- Unusable IDs in Vorobey hackerpolice: `[U:1:-1]`, ...and 8 more", body)
         self.assertNotIn("&", body)
-
-    def test_a_steamid_survives_the_rendering(self):
-        """Render the complete bracketed SteamID example as code.
-
-        Preserve the brackets and full account number in the displayed example.
-        """
-        body = render_report(self.info(source_skipped=1, source_skipped_examples=("[U:1:1001]",)))
-        self.assertIn("`[U:1:1001]`", body)
 
     def test_nothing_unreadable_adds_no_line(self):
         self.assertNotIn("Unusable ID", render_report(self.info(source_skipped=0)))

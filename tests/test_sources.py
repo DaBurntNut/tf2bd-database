@@ -667,6 +667,8 @@ class SourceFetchTests(unittest.TestCase):
             "xsrf",
             "X-CSRF-Token",
             "X-XSRF-Token",
+            "to:ken",
+            "to%3Aken",
             "client_assertion",
             "assertion",
             "otp",
@@ -2641,14 +2643,7 @@ class CredentialVocabularyTests(unittest.TestCase):
         "saml",
         "x-amz-date",
     )
-    HARMLESS_NAMES = ("steamid", "attributes", "proof", "players", "v", "si", "list", "page")
-
-    def test_both_redactors_use_the_one_shared_vocabulary(self):
-        self.assertIs(sources._SECRET_QUERY_PARAM.pattern, playerlist_module.CREDENTIAL_NAME_MARKERS)
-        self.assertIs(
-            playerlist_module._DIAGNOSTIC_SECRET_MARKER.pattern,
-            playerlist_module.CREDENTIAL_NAME_MARKERS,
-        )
+    HARMLESS_NAMES = ("steamid", "attributes", "proof", "players", "v", "si", "list", "page", "foo:bar")
 
     def test_every_credential_name_is_caught_by_both_modules(self):
         for name in self.CREDENTIAL_NAMES:
@@ -2683,10 +2678,9 @@ class CredentialVocabularyTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFalse(playerlist_module._is_secret_field_name(name))
 
-    # A credential name hidden behind an invisible character or a look-alike
-    # letter. Each of these was printed in the clear by the diagnostic
-    # redactor; the soft hyphen was missing from a hand-written character
-    # list, and the look-alikes survived because nothing folded them onto the
+    # Credential names hidden by control/format characters, compatibility
+    # lookalikes, encoding, or punctuation. The soft hyphen was missing from a
+    # hand-written character list, and compatibility forms must fold onto the
     # ASCII letters they imitate.
     DISGUISED_NAMES = (
         ("soft hyphen", "to\u00adken"),
@@ -2698,6 +2692,8 @@ class CredentialVocabularyTests(unittest.TestCase):
         ("long s", "\u017fecret"),
         ("percent-encoded", "to%6Ben"),
         ("html reference", "to&#107;en"),
+        ("colon separator", "to:ken"),
+        ("percent-encoded colon", "to%3Aken"),
     )
 
     def test_a_disguised_credential_name_is_still_redacted(self):

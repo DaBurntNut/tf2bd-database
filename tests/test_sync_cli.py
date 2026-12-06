@@ -2375,18 +2375,15 @@ class CliTests(TempDirTestCase):
             self.assertEqual(target.read_text(encoding="utf-8"), "original\n")
             self.assertEqual(os.listdir(tmp), ["playerlist.json"])
 
-    def test_plain_http_source_is_a_clean_error(self):
-        code, _, stderr = self.run_cli("--source", "http://example.invalid/list.json")
-        self.assertEqual(code, 2)
-        self.assertIn("refusing to fetch a non-HTTPS URL", stderr)
-        self.assertNotIn("Traceback", stderr)
-
-    def test_an_uppercase_http_source_is_refused_as_non_https_not_as_a_missing_path(self):
-        """Recognize uppercase HTTP(S) schemes instead of treating them as paths."""
-        code, _, stderr = self.run_cli("--source", "HTTP://example.invalid/list.json")
-        self.assertEqual(code, 2)
-        self.assertIn("refusing to fetch a non-HTTPS URL", stderr)
-        self.assertNotIn("cannot read", stderr)
+    def test_http_source_schemes_are_refused_as_clean_errors(self):
+        """Reject HTTP case-insensitively instead of treating uppercase as a path."""
+        for source in ("http://example.invalid/list.json", "HTTP://example.invalid/list.json"):
+            with self.subTest(source=source):
+                code, _, stderr = self.run_cli("--source", source)
+                self.assertEqual(code, 2)
+                self.assertIn("refusing to fetch a non-HTTPS URL", stderr)
+                self.assertNotIn("cannot read", stderr)
+                self.assertNotIn("Traceback", stderr)
 
     def test_unwritable_report_path_is_a_clean_error(self):
         report_dir = self.root / "report-dir"

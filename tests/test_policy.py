@@ -444,18 +444,6 @@ class PromoteTests(unittest.TestCase):
         self.assertEqual(database["players"][0]["attributes"], ["cheater"])
         self.assertEqual(len(changes), 1)
 
-    def test_players_end_up_in_steamid_order(self):
-        database = {
-            "$schema": "x",
-            "file_info": {"title": "t"},
-            "players": [
-                player("[U:1:20]", ["cheater"]),
-                player("[U:1:3]", ["cheater"]),
-            ],
-        }
-        sync(database, self.index)
-        self.assertEqual([p["steamid"] for p in database["players"]], ["[U:1:3]", "[U:1:20]"])
-
 
 class RemovedSteamIdsTests(unittest.TestCase):
     def test_removed_is_previous_minus_current(self):
@@ -719,11 +707,6 @@ class DemoteTests(unittest.TestCase):
         self.assertEqual(database["players"][0]["proof"], kept)
         self.assertEqual([change.kind for change in changes], ["demote"])
 
-    def test_cheater_and_racist_with_non_list_proof_drops_the_proof(self):
-        database, _ = self.demote([player("[U:1:200]", ["cheater", "racist"], proof="Silent Aim & ESP")])
-        self.assertEqual(database["players"][0]["attributes"], ["racist"])
-        self.assertNotIn("proof", database["players"][0])
-
     def test_cheater_only_removes_whole_entry(self):
         database, changes = self.demote([player("[U:1:200]", ["cheater"])])
         self.assertEqual(database["players"], [])
@@ -769,29 +752,12 @@ class DemoteTests(unittest.TestCase):
         self.assertEqual(sync(database, self.index, removed_ids={"[U:1:200]"}), [])
         self.assertEqual(database["players"][0]["attributes"], ["cheater"])
 
-    def test_not_a_cheater_is_untouched(self):
-        database, changes = self.demote([player("[U:1:200]", ["suspicious"])])
-        self.assertEqual(database["players"][0]["attributes"], ["suspicious"])
-        self.assertEqual(changes, [])
-
-    def test_racist_without_cheater_is_untouched(self):
-        database, changes = self.demote([player("[U:1:200]", ["racist"])])
-        self.assertEqual(database["players"][0]["attributes"], ["racist"])
-        self.assertEqual(changes, [])
-
-    def test_players_end_up_in_steamid_order(self):
-        database = {
-            "$schema": "x",
-            "file_info": {"title": "t"},
-            "players": [
-                player("[U:1:200]", ["cheater"]),
-                player("[U:1:20]", ["cheater", "racist"]),
-                player("[U:1:100]", ["cheater", "racist"]),
-            ],
-        }
-        sync(database, self.index, enable_demote=True, removed_ids={"[U:1:20]", "[U:1:200]"})
-        steamids = [p["steamid"] for p in database["players"]]
-        self.assertEqual(steamids, ["[U:1:20]", "[U:1:100]"])
+    def test_an_entry_without_cheater_is_untouched(self):
+        for attributes in (["suspicious"], ["racist"]):
+            with self.subTest(attributes=attributes):
+                database, changes = self.demote([player("[U:1:200]", attributes)])
+                self.assertEqual(database["players"][0]["attributes"], attributes)
+                self.assertEqual(changes, [])
 
 
 class MalformedProofTests(unittest.TestCase):
@@ -973,6 +939,39 @@ class SyncInvariantTests(unittest.TestCase):
         self.assertEqual(database["players"][0]["attributes"], ["cheater", "racist"])
         # A second sync must be a no-op.
         self.assertEqual(sync(database, index, enable_demote=True, removed_ids={"[U:1:100]"}), [])
+
+    def test_sync_sorts_once_after_both_promotion_and_demotion(self):
+        index = index_of(hackerpolice_entry("[U:1:3]"), hackerpolice_entry("[U:1:20]"))
+        database = {
+            "players": [
+                player("[U:1:20]", ["cheater"]),
+                player("[U:1:10]", ["cheater"]),
+                player("[U:1:7]", ["suspicious"]),
+                player("[U:1:3]", ["suspicious"]),
+                player("[U:1:5]", ["cheater", "racist"]),
+            ]
+        }
+        with mock.patch.object(policy, "sort_players", wraps=policy.sort_players) as sort_players:
+            changes = sync(
+                database,
+                index,
+                enable_demote=True,
+                removed_ids={"[U:1:5]", "[U:1:10]"},
+            )
+
+        sort_players.assert_called_once()
+        self.assertEqual(
+            [(change.kind, change.steamid) for change in changes],
+            [("promote", "[U:1:3]"), ("demote", "[U:1:10]"), ("demote", "[U:1:5]")],
+        )
+        self.assertEqual(
+            [entry["steamid"] for entry in database["players"]],
+            ["[U:1:3]", "[U:1:5]", "[U:1:7]", "[U:1:20]"],
+        )
+        self.assertEqual(
+            [entry["attributes"] for entry in database["players"]],
+            [["cheater"], ["racist"], ["suspicious"], ["cheater"]],
+        )
 
 
 class MalformedEntryTests(unittest.TestCase):

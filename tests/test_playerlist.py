@@ -827,6 +827,9 @@ class DisplayPathTests(unittest.TestCase):
             ("token[]=ARRAY_FIELD_SECRET", "ARRAY_FIELD_SECRET"),
             ("?token[foo]=INDEXED_FIELD_SECRET", "INDEXED_FIELD_SECRET"),
             ("token$=PUNCTUATED_FIELD_SECRET", "PUNCTUATED_FIELD_SECRET"),
+            ("to:ken=COLON_SPLIT_FIELD_SECRET", "COLON_SPLIT_FIELD_SECRET"),
+            ("?to:ken=COLON_SPLIT_QUERY_SECRET", "COLON_SPLIT_QUERY_SECRET"),
+            ("?to%3Aken=ENCODED_COLON_FIELD_SECRET", "ENCODED_COLON_FIELD_SECRET"),
             ("to\u200bken=INVISIBLE_IN_FIELD_SECRET", "INVISIBLE_IN_FIELD_SECRET"),
             ("to\u2000ken=SEPARATOR_IN_FIELD_SECRET", "SEPARATOR_IN_FIELD_SECRET"),
             ("to%6ben%5B%5D=ENCODED_ARRAY_FIELD_SECRET", "ENCODED_ARRAY_FIELD_SECRET"),
@@ -839,17 +842,15 @@ class DisplayPathTests(unittest.TestCase):
                 self.assertNotIn(secret, shown)
                 self.assertIn("REDACTED", shown)
 
-    def test_a_field_name_that_never_finishes_decoding_is_not_guessed(self):
-        # Nested escapes deeper than the decode budget are not classified from
-        # a partial decode; no plain field name is guessed.
-        deep = "%" + "25" * (playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH + 4) + "74oken"
-        self.assertIsNone(playerlist_module._normalized_field_name(deep))
-        # And a name that decodes to something that is not a field name at all.
-        self.assertIsNone(playerlist_module._normalized_field_name("tok%3Aen"))
-        self.assertIsNone(playerlist_module._normalized_field_name("a/b"))
-        # Plain names still decode to themselves.
-        self.assertEqual(playerlist_module._normalized_field_name("access_token"), "access_token")
-        self.assertEqual(playerlist_module._normalized_field_name("to%0Aken"), "token")
+    def test_field_name_matching_observes_its_decode_budget_boundary(self):
+        """Accept a name resolved on the last pass, but not one needing another."""
+        at_limit = "%74oken"
+        for _ in range(playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH - 1):
+            at_limit = at_limit.replace("%", "%25")
+        beyond_limit = at_limit.replace("%", "%25")
+
+        self.assertTrue(playerlist_module._is_secret_field_name(at_limit))
+        self.assertFalse(playerlist_module._is_secret_field_name(beyond_limit))
 
     def test_an_encoded_benign_key_is_left_alone(self):
         for value in ("?q=hello", "?ref=ma%69n", "/a%20b/list.json"):
