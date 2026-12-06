@@ -256,7 +256,7 @@ def _name_cell(change: Change) -> str:
     """Last-known-name cell, linked to the player's Steam profile permalink.
 
     Clicking the name in the pull request opens the profile directly.
-    A player with no recorded name shows as ``UNKNOWN`` -- still linked,
+    A player with no nonblank name shows as ``UNKNOWN`` -- still linked,
     since the SteamID (and therefore the profile) is known even when the
     name is not; only an unusable SteamID renders as plain text.
     """

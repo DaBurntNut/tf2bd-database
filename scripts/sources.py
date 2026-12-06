@@ -128,6 +128,10 @@ def http_scheme(value: str) -> str:
     classified as HTTP(S). Comparing a lower-cased scheme keeps our own checks
     in step with the library's. A local path is not classified as HTTP(S), so
     it also answers ``""``.
+
+    Values longer than ``_MAX_URL_PARSE_CHARS`` are classified from their ASCII
+    ``http://`` or ``https://`` prefix alone. A matching prefix does not validate
+    the rest of an oversized value as a URL.
     """
     if len(value) > _MAX_URL_PARSE_CHARS:
         # URI schemes are ASCII; classify oversized inputs from their prefix,

@@ -708,7 +708,7 @@ def read_bounded_regular_file(path: Path, max_bytes: int) -> bytes:
 
 
 class PlayerListError(Exception):
-    """Raised when a playerlist cannot be read or is structurally invalid."""
+    """Raised when a playerlist file cannot be read or parsed as a JSON object."""
 
 
 class Player(TypedDict, total=False):

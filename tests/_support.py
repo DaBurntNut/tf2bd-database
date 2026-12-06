@@ -77,11 +77,11 @@ def _tick_the_clock_on_every_read() -> None:
     between renders.
 
     Enabled only by TF2BD_TICKING_CLOCK=1, which CI sets for a second pass
-    over the suite. Only ``gmtime`` moves, and only when called with no
-    argument: those reads generate the sync and version-check report
-    timestamps, while timeouts, retries, and logging keep their real time. A
-    call that passes an explicit timestamp is converting a known moment, not
-    reading the clock, and is answered truthfully.
+    over the suite. Only ``gmtime`` moves, and only when called without a
+    timestamp (including an explicit ``None``): those reads generate the sync
+    and version-check report timestamps, while timeouts, retries, and logging
+    keep their real time. A call that passes a numeric timestamp is converting
+    a known moment, not reading the clock, and is answered truthfully.
     """
     real_gmtime = _time.gmtime
     elapsed = itertools.count(60, 60)
