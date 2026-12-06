@@ -115,14 +115,15 @@ profile and [SteamHistory](https://steamhistory.net/) links; the renderer may
 lower that cap to fit the body and includes an overflow count for rows omitted
 by the table limit. If a final report-level cut is needed, it can omit later
 content and is marked with a truncation note. `snapshot/playerlist.vorobey-hackerpolice.json`
-is the last accepted byte-for-byte copy of Vorobey's list. When it can safely
-advance the baseline, the sync refreshes the snapshot with the current upstream
-bytes. If upstream removals are present while demotion is disabled, or the
-guard vetoes those candidates, the baseline stays put so the IDs remain
-candidates. When refreshed, the snapshot is published with any database
-changes from that run (in the same pull request or direct commit). Selected
-upstream proof values may appear in the report as review evidence, but none are
-written into the database.
+is the last accepted byte-for-byte copy of Vorobey's list. When the baseline
+can safely advance and `--no-update-snapshot` is not set, the sync creates a
+missing snapshot or replaces an existing one only when its bytes differ from
+the current upstream file. If upstream removals are present while demotion is
+disabled, or the guard vetoes those candidates, the baseline stays put so the
+IDs remain candidates. When refreshed, the snapshot is published with any
+database changes from that run (in the same pull request or direct commit).
+Selected upstream proof values may appear in the report as review evidence,
+but none are written into the database.
 
 For the promoted entry, the policy changes `attributes` and never writes
 local `proof`. The policy orders attributes on entries it changes, and the sync
@@ -159,9 +160,10 @@ an `… and N more` overflow note. To fit the budget, the renderer first reduces
 the removed-ID table to 100 rows, then reduces change tables, and finally can
 reduce the removed-ID table further; the removed-proof table also shrinks with
 the change tables. If the smallest tables still exceed the budget, a last-resort
-60,000-byte cap uses a line-boundary cut and adds a truncation note, so it can
-omit later report content. The tables aid review; the committed database and
-snapshot still contain the complete persisted state.
+60,000-byte cap prefers a line-boundary cut, falls back within a line if needed,
+and adds a truncation note; later report content can be omitted. The tables aid
+review; the committed database and snapshot still contain the complete
+persisted state.
 
 Entry totals in the header count the raw rows the upstream file contains, so a
 duplicated row is visible; the added/removed counts and the `net` beside them
@@ -196,24 +198,25 @@ than from the raw totals, so the line can never contradict itself.
   at all is refused
   before the requested report, database, or snapshot is written.
 - **Strict JSON** — non-standard `NaN`/`Infinity`, floats that overflow to
-  infinity, integer tokens over 4,300 digits and duplicate keys are rejected;
+  infinity, integer tokens over 4,300 digits, and duplicate keys are rejected;
   duplicate keys are not silently resolved by keeping the last value. Finite
   floats retain normal Python conversion behavior, including rounding and
   underflow to zero. A file that is not UTF-8 is reported as an encoding
-  problem rather than as invalid JSON, and a UTF-8 byte-order mark is accepted
-  (and preserved in the snapshot).
+  problem rather than as invalid JSON. A UTF-8 byte-order mark is accepted;
+  when present in an upstream file, its bytes are preserved in the snapshot.
 - **Bounded reads** — remote sources must use HTTPS, and URLs over 4,096
   characters are refused. An API-provided `download_url` is accepted only on
   the source's HTTPS origin, except for GitHub Contents API downloads from
   `api.github.com` to `raw.githubusercontent.com`. A fetched URL may redirect
   to another HTTPS host; downgrades are refused, and authorization/cookie
   headers are stripped on cross-origin redirects, including same-host hops to
-  a different port. Responses are capped at 64 MiB; each request uses a
-  30-second socket timeout. Transient failures get up to 3 attempts before the
-  next fallback. Database, snapshot and local-source files share the same
-  64 MiB cap. FIFOs and devices are refused
-  before reading: a FIFO cannot block the run, and a device cannot stream
-  without bound.
+  a different port. Responses are capped at 64 MiB; each blocking network
+  operation uses a 30-second timeout, not an overall request deadline. Each
+  HTTPS request gets up to 3 attempts for transient failures before the loader
+  tries the next configured source or API endpoint fallback. Database,
+  snapshot, and local-source files share the same 64 MiB cap. FIFOs and
+  devices are refused before reading: a FIFO cannot block the run, and a device
+  cannot stream without bound.
   Recognized URL credentials—userinfo and sensitive-named query or fragment
   parameters, including in nested proof links—are redacted in log/report output.
   If a URL cannot be inspected safely, it or its unsafe component is omitted;
@@ -228,7 +231,7 @@ than from the raw totals, so the line can never contradict itself.
   lines or terminal control sequences. The report neutralizes bidirectional
   controls and most invisible format characters, preserving joiners used in
   scripts and emoji; Markdown escaping keeps names and paths from creating
-  formatting, links or active HTML entities. Per-value caps keep a bad entry
+  formatting, links, or active HTML entities. Per-value caps keep a bad entry
   from flooding the log or burying its diagnostic.
 - **Atomic writes** — each destination is replaced only after a same-directory
   temporary file is written and synced, so a failed write does not leave a
@@ -353,8 +356,8 @@ The interface (`--help` prints the long version):
 - `--source URL_OR_PATH` — the hackerpolice list, an HTTPS URL or a local path;
   repeat it for fallbacks (default: the built-in GitHub URLs)
 - `--snapshot PATH` — the previous list used as the demotion baseline; when it
-  is safe to advance and the bytes differ, refresh it with the exact upstream
-  bytes (unless `--no-update-snapshot`; default
+  is safe to advance, create it if missing or replace it with the exact upstream
+  bytes if they differ (unless `--no-update-snapshot`; default
   `snapshot/playerlist.vorobey-hackerpolice.json`)
 - `--report PATH` — also write the Markdown summary to this file
 - `--demote` — demote IDs in the snapshot but absent from the current usable-ID
@@ -371,10 +374,11 @@ Exit `0` means success. Exit `130` means you interrupted it (Ctrl-C; atomic
 replacement keeps destinations from being partially written, and the writer
 attempts to remove its temporary file). Exit `2` means the run refused or failed:
 bad input, two paths pointing at the same file, an invalid/unreadable source
-(plain HTTP is refused), or an output that cannot be written. File writes occur
-in report → database → snapshot order. A failure can leave an earlier atomic
-output updated (including the report, or the database if the final snapshot
-write fails), but the snapshot can never advance before the database.
+(plain HTTP is refused), or an output that cannot be written. The CLI writes
+the report first (if requested), then the database, then the snapshot. A later
+failure does not roll back earlier atomic writes: the report may exist if a
+database write fails, and the database may be updated if the snapshot write
+fails. The snapshot never advances before the database.
 A closed or broken stdout is suppressed so it cannot abort the file writes. In
 CI, `--report` carries the same summary independently of stdout.
 Keeping the old snapshot lets pending removals be re-evaluated on the next run;

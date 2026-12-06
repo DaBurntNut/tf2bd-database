@@ -10,12 +10,13 @@ is a removal candidate only if it is in the previous snapshot (``--snapshot``,
 default ``snapshot/playerlist.vorobey-hackerpolice.json``) and absent from the
 current usable-ID index. IDs outside the previous snapshot are not candidates,
 regardless of how a local entry was created. On a non-dry run, when it is
-safe to advance and ``--no-update-snapshot`` is not set, differing upstream
-file-content bytes refresh the snapshot. The loader decodes a separate UTF-8
-view for parsing but passes the retained bytes through unchanged, so the
-snapshot is an exact copy of the upstream file rather than a re-serialized
-document. Pull-request mode proposes the resulting file changes; manual
-direct-commit mode publishes them on the default branch. A held-back snapshot
+safe to advance and ``--no-update-snapshot`` is not set, a missing snapshot
+is created and an existing one is replaced only when its bytes differ from
+the upstream file. The loader decodes a separate UTF-8 view for parsing but
+passes the retained bytes through unchanged, so the snapshot is an exact copy
+of the upstream file rather than a re-serialized document. Pull-request mode
+proposes the resulting file changes; manual direct-commit mode publishes them
+on the default branch. A held-back snapshot
 remains unchanged even if other safe database changes are published.
 
 The snapshot is not advanced when the run cannot apply removals it found:
@@ -200,9 +201,10 @@ def _open_github_output(path: str) -> TextIO:
 def _write_failure_summary(message: str, details: Sequence[str] = (), *, protected_paths: Sequence[Path] = ()) -> None:
     """Put the reason a failed sync stopped on the run's summary page.
 
-    The workflow appends a report to the summary only when that file exists.
-    A sync failure can happen before the report is written, so this helper
-    publishes the diagnostic instead of leaving it buried in the step log.
+    When ``$GITHUB_STEP_SUMMARY`` is set, the workflow appends the report only
+    if the report file exists. A sync can fail before creating that file, so
+    this helper puts the diagnostic on the job summary instead of leaving it
+    only in the step log.
     A later failure may occur after an earlier output was written, so the note
     says only that some outputs may already have been written.
 

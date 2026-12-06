@@ -212,7 +212,7 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('--database "$DATABASE"', invocation)
         self.assertIn('--snapshot "$SNAPSHOT"', invocation)
 
-    def test_every_step_output_it_reads_is_one_the_run_writes(self):
+    def test_every_step_output_read_by_the_workflow_is_written_by_the_sync_run(self):
         written = run_sync_and_read_outputs(
             database=dumps({"players": [player("[U:1:1]", ["cheater"])]}),
             snapshot=dumps({"players": []}),
@@ -423,7 +423,7 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIsNotNone(body, "the pull request must use the report as its body")
         self.assertEqual(body.group(1), reported.group(1))
 
-    def test_every_action_is_pinned_to_a_commit_and_says_which_release_it_is(self):
+    def test_every_third_party_action_is_pinned_to_a_commit_and_says_which_release_it_is(self):
         """Scan every bot-owned workflow, not just the sync.
 
         The sync and monthly version-check workflows both run bot code, so
@@ -1227,8 +1227,8 @@ class RepositoryDataTests(unittest.TestCase):
 
     def test_shipped_database_is_canonically_formatted(self):
         database, original = load(self.ROOT / "playerlist.garou3299.json")
-        # Schema validation is pinned alongside the shipped database's shape;
-        # keep this check focused on formatting rather than repeating it.
+        # The declared schema and shipped database shape are checked in
+        # test_playerlist.py; keep this assertion focused on canonical formatting.
         self.assertEqual(dumps(database), original)
 
     # rules.garou3299.json is deliberately outside these repository-data checks.

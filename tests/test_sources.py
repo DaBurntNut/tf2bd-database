@@ -1081,7 +1081,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("https://example.invalid/watch", shown)
 
     def test_a_semicolon_after_a_link_stays_with_the_sentence(self):
-        """Preserve a sentence-ending semicolon after redacting a URL.
+        """Preserve a semicolon after the URL in prose.
 
         The prose matcher may include trailing punctuation in its URL match.
         This case checks that redaction trims the semicolon before parsing the
@@ -1119,7 +1119,7 @@ class SourceFetchTests(unittest.TestCase):
             (")", prose, 0),
             ("]", prose, 0),
             ("}", prose, 0),
-            # The one difference between the two lists.
+            # Semicolons end prose URLs but remain query-parameter separators.
             ("a;", prose, 1),
             ("a;", query, 2),
             ("a.", query, 1),
@@ -2097,14 +2097,14 @@ class SourceFetchTests(unittest.TestCase):
             with self.subTest(header=name):
                 self.assertNotIn("REDIRECT_TOKEN", value, f"{name} followed the redirect off-host")
         self.assertGreaterEqual(len(carried), 1, "the redirected request kept no headers at all")
-        # The identifying header is not a credential and must survive.
+        # The configured User-Agent is a fixed client label, not an auth header; retain it across redirects.
         self.assertEqual(moved.get_header("User-agent"), "tf2bd")
 
     def test_a_redirect_within_the_same_host_keeps_its_credentials(self):
         """Stripping on every redirect would break ordinary same-host hops.
 
-        The comparison ignores letter case and the implied :443, because a
-        Location may spell either differently without changing the host.
+        The comparison treats hostnames case-insensitively and an omitted
+        HTTPS port as 443, so these Location values retain the same origin.
         """
         handler = sources._HttpsOnlyRedirectHandler()
         request = urllib.request.Request(
@@ -2427,8 +2427,7 @@ class SourceFetchTests(unittest.TestCase):
             (599, sources.FETCH_ATTEMPTS),
             (600, 1),
             (404, 1),
-            # Rate limiting is the one 4xx worth waiting out: GitHub answers
-            # 429 under load, and the next attempt can legitimately succeed.
+            # Retry 429 rate-limit responses; a later attempt may succeed.
             (sources.TOO_MANY_REQUESTS, sources.FETCH_ATTEMPTS),
             (428, 1),
         ):
@@ -2571,7 +2570,7 @@ class SnapshotReadTests(unittest.TestCase):
             self.assertTrue("symbolic link loop" in message or "too many levels of symbolic links" in message)
             self.assertTrue(path.is_symlink())
 
-    def test_a_loop_resolve_reports_is_a_read_error_not_a_missing_snapshot(self):
+    def test_a_symlink_loop_from_path_resolve_is_a_read_error_not_a_missing_snapshot(self):
         """Translate ``Path.resolve()`` loop errors into the standard read error.
 
         The preceding test covers the filesystem's symlink-loop error. Mock

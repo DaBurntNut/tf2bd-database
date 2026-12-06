@@ -224,8 +224,8 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         """Treat the snapshot path in the demotion note as untrusted data.
 
         A path containing ``a[x](https://evil.example)`` must not create a live
-        link in the pull request. Table escaping does not protect header notes,
-        which are built in another module and include the snapshot path.
+        link in the pull request. The sync CLI puts the snapshot path in the
+        demotion note; table-cell escaping does not protect this header text.
         """
         note = "skipped - no snapshot at /tmp/a[x](https://evil.example)/s.json yet"
         report = render_report(self.info(demotion_note=note))
@@ -424,7 +424,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         promote = Change("[U:1:100]", "a", ("suspicious",), ("cheater",))
         demote = Change("[U:1:200]", "b", ("cheater",), ("racist",), kind="demote")
         report = render_report(self.info([promote, demote]))
-        self.assertIn("| SteamHistory |", report)  # Header used by both tables.
+        self.assertIn("| SteamHistory |", report)  # Shared by the promotion and demotion tables.
         rows = [line for line in report.splitlines() if line.startswith("| `[U:1:")]
         self.assertEqual(len(rows), 2)
         self.assertTrue(rows[0].endswith("| [SteamHistory](https://steamhistory.net/id/76561197960265828) |"))
@@ -1789,7 +1789,7 @@ class ClosingSentenceShapeTests(unittest.TestCase):
         )
 
     def test_proof_is_omitted_without_deleted_proofs(self):
-        """Promotions never list proof, and demotions do so only when a value was deleted."""
+        """Mention removed proof in the closing sentence only when a value was deleted."""
         cases = (
             (
                 "promotion",
@@ -2839,7 +2839,7 @@ class DatabaseWarningTests(_ReportInfoMixin, unittest.TestCase):
         self.assertIn("**2 problems found in", body)
 
     def test_the_box_makes_no_claim_about_the_rest_of_the_run(self):
-        """Keep the warning callout limited to the demotion refusal.
+        """Keep the validation callout from implying what happened to other changes.
 
         It must not claim whether unrelated changes were applied or published.
         The report describes computed changes; later workflow steps control

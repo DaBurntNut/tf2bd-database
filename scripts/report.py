@@ -9,8 +9,9 @@ non-empty database label, when supplied, prefixes the closing sentence once.
 
 When those sections have content, the report orders them as follows: header,
 promotions, demotions, removed proof values, upstream removals, closing
-sentence, and proof-link attribution. Empty sections are omitted; a no-change
-status line replaces the change tables and closing sentence.
+sentence, and proof-link attribution. Empty sections are omitted. If there are
+no promotion or demotion records, a status line replaces those tables and the
+closing sentence; an upstream-removal table may still appear.
 """
 
 from __future__ import annotations
@@ -721,8 +722,8 @@ class RunInfo:
     source_skipped: int  # Rows without usable SteamIDs.
     dry_run: bool
     changes: tuple[Change, ...] = ()
-    # Bounded previews of upstream rows skipped for an unusable SteamID or
-    # non-object shape. They help a reader inspect the input, but do not show
+    # Bounded previews of non-object rows or the unusable SteamID values from
+    # object rows. They help a reader inspect the input, but cannot identify
     # which prior SteamID a skipped row might have represented.
     source_skipped_examples: tuple[str, ...] = ()
     # Snapshot provenance and reasons a requested demotion was skipped.
@@ -750,11 +751,12 @@ class RunInfo:
     # report in the job summary and uses it as a PR body when one is opened;
     # validation warnings are also logged by the sync CLI.
     database_warnings: tuple[str, ...] = ()
-    # Warnings validate() counted but did not keep, so the report can say so.
+    # Warning problems validate() counted but did not retain as messages;
+    # grouped warnings can represent several entries at once.
     database_warnings_omitted: int = 0
-    # Entries the warnings speak for, when that is more than the number of
-    # warnings: one message can name several SteamIDs. Left at None, the
-    # count falls back to one problem per message.
+    # Warning problems represented, including grouped findings that name
+    # multiple entries. If None, the renderer counts one problem per retained
+    # message and adds the omitted-problem count.
     database_warning_count: int | None = None
 
     @property

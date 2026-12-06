@@ -145,7 +145,7 @@ def http_scheme(value: str) -> str:
         return ""
     try:
         scheme = urllib.parse.urlsplit(value).scheme
-    except ValueError:  # Invalid URLs have no usable HTTP scheme.
+    except ValueError:  # urlsplit rejected this value; it has no usable HTTP scheme.
         return ""
     if not scheme.isascii():
         return ""
@@ -995,6 +995,7 @@ def _fetch_bytes(url: str) -> bytes:
                 )
             request = urllib.request.Request(url, headers=headers)
             # HTTPS is enforced above; this handler prevents redirect downgrades.
+            # Bandit B310 is safe here: HTTPS is required and redirects cannot downgrade.
             with _OPENER.open(request, timeout=FETCH_TIMEOUT_SECONDS) as response:  # nosec B310
                 # Reject oversized responses before reading when Content-Length is available.
                 declared = _declared_length(response)

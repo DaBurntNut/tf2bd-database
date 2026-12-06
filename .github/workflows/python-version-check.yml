@@ -129,8 +129,8 @@ jobs:
       - name: Download today's upstream list ONCE
         if: steps.check.outputs.upgrade == 'true'
         # Downloaded a single time and reused by both runs below. Fetching it
-        # twice would compare two Pythons against two different files, and
-        # upstream edits this list daily -- the comparison would report the
+        # twice could compare two Pythons against different files if upstream
+        # changes the list between requests; the comparison would report the
         # list's own changes as a Python regression.
         run: |
           python3 -c '
@@ -150,9 +150,8 @@ jobs:
         if: steps.check.outputs.upgrade == 'true'
         # Run a real sync, not a dry run, so the comparison includes serialized
         # database and snapshot outputs. Each interpreter works on a separate
-        # copy in its own directory, using the same relative paths; the report
-        # includes those paths, so different absolute paths would create a false
-        # comparison failure.
+        # copy but receives the same path arguments; those path strings appear in
+        # the report, so differing arguments would create a false comparison failure.
         #
         # Keep --demote to match the scheduled sync's behavior.
         run: |

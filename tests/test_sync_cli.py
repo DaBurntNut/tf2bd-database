@@ -577,7 +577,7 @@ class ValidationLoggingTests(unittest.TestCase):
         self.assertIn("example.invalid", output)
         self.assertIn("REDACTED", output)
 
-    def test_the_context_a_validation_error_is_logged_under_is_redacted_too(self):
+    def test_input_derived_validation_context_is_redacted(self):
         """The context is a file path, and a path can carry a credential.
 
         The preceding logging test uses a fixed context, so it would not detect
@@ -1120,13 +1120,12 @@ class FailureSummaryTests(unittest.TestCase):
         self.assertEqual(summary.count("\n> - "), exact)
         self.assertNotIn("...and", summary)
 
-    def test_a_newline_cannot_break_out_of_the_quote_block(self):
-        """Every line must start with '>' or it stops being part of the block.
+    def test_a_newline_stays_on_one_quoted_summary_line(self):
+        """Keep each diagnostic on one explicitly quoted summary line.
 
         Validation messages quote the database through repr(), which escapes
-        a newline today, so this guards the flattening rather than a reachable
-        input: the day a message interpolates a raw value, the summary must
-        not grow a line that escapes the callout.
+        a newline today. This defensive case passes a raw newline directly and
+        verifies that it stays visible without becoming another physical line.
         """
         with tempfile.TemporaryDirectory() as tmp:
             summary = Path(tmp) / "summary.md"

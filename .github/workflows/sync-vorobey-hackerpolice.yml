@@ -8,14 +8,16 @@ name: Sync Vorobey hackerpolice
 # provide BOT_TOKEN with contents and pull-requests write access.
 # If automatic PR creation or update fails, the fallback tries to push a branch
 # and adds a compare link if the push succeeds.
-# Pin actions to commit SHAs; Dependabot updates each SHA and version comment.
+# Pin third-party actions to commit SHAs; Dependabot updates each SHA and
+# version comment.
 
 on:
   schedule:
     # Nominally 05:23 UTC. GitHub may delay scheduled jobs, so read this as a
     # daily run, not a precise time; nothing here depends on the time of day.
     - cron: "23 5 * * *"
-  # Reconcile only when a data file changes on the default branch. Unrelated pushes do not run the sync.
+  # For pushes, run only when a data file changes on the default branch.
+  # A snapshot change stops for review before the sync script runs.
   push:
     branches:
       - master
