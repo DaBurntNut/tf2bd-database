@@ -31,9 +31,10 @@ counts every distinct ID in its difference with the current usable-ID index;
 on the first run, all current usable IDs count as added. The
 ``| SteamID | Profile Link | SteamHistory |`` table lists up to 300 removed IDs,
 or fewer when the body budget requires; an overflow note counts rows omitted
-by the table cap. If the report still exceeds the byte budget, a final
-line-boundary cut can omit later content and add a truncation note. The
-removed-ID table lists SteamIDs rather than player names; each row includes a
+by the table cap. If the report still exceeds the byte budget, a final cut
+adds a truncation note, preferring the last available line boundary but
+falling back within a line if needed; it can omit later content. The removed-ID
+table lists SteamIDs rather than player names; each row includes a
 Steam profile permalink and a SteamHistory page.
 
 Usage:

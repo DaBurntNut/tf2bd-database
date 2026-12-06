@@ -763,8 +763,9 @@ class RunInfo:
 
         ``playerlist.garou3299.json`` becomes ``Garou3299``: the owner part of
         the usual ``playerlist.<owner>.json`` shape. Any other filename uses
-        its stem (``mylist.json`` becomes ``Mylist``). The label is shortened to
-        ``MAX_DATABASE_LABEL_CHARS`` when needed, then its first character is
+        its stem (``mylist.json`` becomes ``Mylist``). The label is bounded to
+        ``MAX_DATABASE_LABEL_CHARS`` characters; if a safe truncated preview
+        cannot be shown, it uses an omission marker. Its first character is then
         uppercased. It is a display name, not the full path.
         """
         stem = self.database_path.stem
@@ -1149,9 +1150,10 @@ def render_report(info: RunInfo) -> str:
     """Render the PR body / job summary as Markdown.
 
     Tables are capped and, if necessary, re-rendered with fewer rows. If the
-    smallest row limits still exceed the byte budget, a final line-boundary cut
-    adds a truncation note and can omit later content, including the closing
-    sentence or part of the removed-ID table.
+    smallest row limits still exceed the byte budget, a final cut adds a
+    truncation note, preferring the last available line boundary but falling
+    back within a line if needed. It can omit later content, including the
+    closing sentence or part of the removed-ID table.
     """
     promotions, demotions = _prepare_changes(info)
     closing_sentence = render_closing(info.changes, database=info.database_label)

@@ -764,8 +764,9 @@ def _redact_url_occurrence(match: re.Match[str], depth: int) -> str:
 def _redact_userinfo_span(match: re.Match[str]) -> str:
     """Replace a userinfo span the URL patterns cannot match as one token.
 
-    Serves both the line-break and the quote/bracket cases: either way the
-    span between ``//`` and ``@`` is dropped whole rather than parsed.
+    Serves both the line-break and quote/bracket cases. It replaces everything
+    after the matched URL prefix through the ``@`` credential delimiter rather
+    than trying to parse malformed userinfo.
     """
     return f"{match.group('prefix')}{REDACTED}@"
 
