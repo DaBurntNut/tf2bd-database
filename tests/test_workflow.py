@@ -1214,8 +1214,9 @@ class RepositoryDataTests(unittest.TestCase):
         workflow files are checked only for bot-owned entry-point paths by the
         ownership test.
 
-        Paths are included only when the matching file exists. Unrelated
-        repository assets, binaries, and non-UTF-8 data are not read.
+        Paths are included only when the matching file exists. The scanner reads
+        those selected text files as UTF-8; unrelated assets, binaries, and data
+        files are outside its scope.
         """
         paths = sorted(
             path
