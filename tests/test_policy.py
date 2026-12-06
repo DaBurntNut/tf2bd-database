@@ -359,16 +359,15 @@ class PromoteTests(unittest.TestCase):
         self.assertEqual(changes[0].before, ("racist",))
         self.assertEqual(changes[0].after, ("cheater", "racist"))
 
-    def test_promotion_cannot_write_a_proof_at_all(self):
-        """Confirm the removed proof-writing option is not part of promotion.
+    def test_promotion_has_no_opt_in_proof_writing_argument(self):
+        """Keep the removed proof-writing option out of the promotion API.
 
-        ``include_proof`` is no longer accepted, and the former helper and
-        limit are absent from the policy module.
+        Other promotion cases verify the behavior: upstream proof is never
+        copied into the local database. This guards against reintroducing the
+        old opt-in argument without coupling the test to private helpers.
         """
         with self.assertRaises(TypeError):
             policy.promote({"players": []}, index_of(), include_proof=True)
-        self.assertFalse(hasattr(policy, "_write_proof"))
-        self.assertFalse(hasattr(policy, "MAX_EMBEDDED_PROOFS"))
 
     def test_membership_alone_decides_regardless_of_upstream_attributes(self):
         """The sync uses ID membership, not the upstream ``attributes`` field.
