@@ -493,6 +493,135 @@ class BadInputTests(unittest.TestCase):
         body = json.dumps({"encoding": "base64", "content": payload}).encode()
         self.assertEqual(checker.newest_releases(checker.fetch_manifest(lambda _url: body)), {"3.14": "3.14.10"})
 
+    def test_the_raw_manifest_mirror_is_used_when_the_api_is_unavailable(self):
+        content = manifest("3.14.10")
+        seen = []
+
+        def fetch(url):
+            seen.append(url)
+            if url == checker.MANIFEST_URL:
+                raise SyncError("GitHub API unavailable")
+            if url == checker.MANIFEST_RAW_URL:
+                return content
+            raise AssertionError(f"unexpected fetch: {url}")
+
+        self.assertEqual(checker.fetch_manifest(fetch), json.loads(content))
+        self.assertEqual(seen, [checker.MANIFEST_URL, checker.MANIFEST_RAW_URL])
+
+    def test_a_large_manifest_uses_its_allowed_download_url(self):
+        """The Contents API stops embedding base64 after its file-size threshold."""
+        content = manifest("3.14.10")
+        download_url = "https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json"
+        body = json.dumps({"encoding": "none", "content": "", "download_url": download_url}).encode()
+        seen = []
+
+        def fetch(url):
+            seen.append(url)
+            if url == checker.MANIFEST_URL:
+                return body
+            if url == download_url:
+                return content
+            raise AssertionError(f"unexpected fetch: {url}")
+
+        self.assertEqual(checker.fetch_manifest(fetch), json.loads(content))
+        self.assertEqual(seen, [checker.MANIFEST_URL, download_url])
+
+    def test_malformed_inline_manifest_data_uses_the_download_fallback(self):
+        content = manifest("3.14.10")
+        download_url = checker.MANIFEST_RAW_URL
+        malformed = base64.b64encode(b"not JSON").decode()
+        body = json.dumps({"encoding": "base64", "content": malformed, "download_url": download_url}).encode()
+        seen = []
+
+        def fetch(url):
+            seen.append(url)
+            if url == checker.MANIFEST_URL:
+                return body
+            if url == download_url:
+                return content
+            raise AssertionError(f"unexpected fetch: {url}")
+
+        self.assertEqual(checker.fetch_manifest(fetch), json.loads(content))
+        self.assertEqual(seen, [checker.MANIFEST_URL, download_url])
+
+    def test_a_blob_response_may_be_a_base64_envelope(self):
+        sha = "b" * 40
+        blob_url = f"https://api.github.com/repos/actions/python-versions/git/blobs/{sha}"
+        body = json.dumps({"encoding": "none", "content": "", "download_url": blob_url, "sha": sha}).encode()
+        content = manifest("3.14.10")
+        envelope = json.dumps({"encoding": "base64", "content": base64.b64encode(content).decode()}).encode()
+
+        def fetch(url):
+            if url == checker.MANIFEST_URL:
+                return body
+            if url == blob_url:
+                return envelope
+            raise AssertionError(f"unexpected fetch: {url}")
+
+        self.assertEqual(checker.fetch_manifest(fetch), json.loads(content))
+
+    def test_malformed_download_envelope_falls_through_to_git_blob(self):
+        sha = "c" * 40
+        blob_url = f"https://api.github.com/repos/actions/python-versions/git/blobs/{sha}"
+        body = json.dumps(
+            {"encoding": "none", "content": "", "download_url": checker.MANIFEST_RAW_URL, "sha": sha}
+        ).encode()
+        malformed_envelope = json.dumps(
+            {"encoding": "base64", "content": base64.b64encode(b"not JSON").decode()}
+        ).encode()
+        content = manifest("3.14.10")
+
+        def fetch(url):
+            if url == checker.MANIFEST_URL:
+                return body
+            if url == checker.MANIFEST_RAW_URL:
+                return malformed_envelope
+            if url == blob_url:
+                return content
+            raise AssertionError(f"unexpected fetch: {url}")
+
+        self.assertEqual(checker.fetch_manifest(fetch), json.loads(content))
+
+    def test_a_manifest_download_falls_back_to_its_git_blob(self):
+        """A large-file download failure should not block the independent blob endpoint."""
+        sha = "a" * 40
+        download_url = "https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json"
+        blob_url = f"https://api.github.com/repos/actions/python-versions/git/blobs/{sha}"
+        body = json.dumps({"encoding": "none", "content": "", "download_url": download_url, "sha": sha}).encode()
+        content = manifest("3.14.10")
+        seen = []
+
+        def fetch(url):
+            seen.append(url)
+            if url == checker.MANIFEST_URL:
+                return body
+            if url == download_url:
+                raise SyncError("download temporarily unavailable")
+            if url == blob_url:
+                return content
+            raise AssertionError(f"unexpected fetch: {url}")
+
+        self.assertEqual(checker.fetch_manifest(fetch), json.loads(content))
+        self.assertEqual(seen, [checker.MANIFEST_URL, download_url, blob_url])
+
+    def test_an_untrusted_manifest_download_url_is_never_fetched(self):
+        content = manifest("3.14.10")
+        body = json.dumps(
+            {"encoding": "none", "content": "", "download_url": "https://attacker.invalid/manifest.json"}
+        ).encode()
+        seen = []
+
+        def fetch(url):
+            seen.append(url)
+            if url == checker.MANIFEST_URL:
+                return body
+            if url == checker.MANIFEST_RAW_URL:
+                return content
+            raise AssertionError(f"untrusted URL was fetched: {url}")
+
+        self.assertEqual(checker.fetch_manifest(fetch), json.loads(content))
+        self.assertEqual(seen, [checker.MANIFEST_URL, checker.MANIFEST_RAW_URL])
+
 
 class WorkflowEditTests(unittest.TestCase):
     """The checker must change only the workflow's Python-version declaration."""

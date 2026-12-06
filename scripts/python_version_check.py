@@ -58,6 +58,7 @@ LOGGER = logging.getLogger("python_version_check")
 # Read available releases from actions/python-versions instead of hard-coding
 # a release calendar that can go stale.
 MANIFEST_URL = "https://api.github.com/repos/actions/python-versions/contents/versions-manifest.json"
+MANIFEST_RAW_URL = "https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json"
 PYPI_URL = "https://pypi.org/pypi/{name}/{version}/json"
 
 DEFAULT_WORKFLOW = Path(".github/workflows/sync-vorobey-hackerpolice.yml")
@@ -292,24 +293,71 @@ def _default_fetch(url: str) -> bytes:
 
 
 def fetch_manifest(fetch: Fetch) -> object:
-    """Read the actions/python-versions manifest, unwrapping GitHub's base64 envelope."""
-    document = _decode_json(fetch(MANIFEST_URL), MANIFEST_URL)
-    if isinstance(document, dict):
-        # The Contents API answers with the file wrapped, not the file itself.
-        # Anything else shaped like an object is an API error, not the manifest.
-        unwrapped = sources._unwrap_github_contents_envelope(document)
-        if unwrapped is None:
-            detail = document.get("message") if isinstance(document.get("message"), str) else None
-            if detail:
-                # The API message is remote input: redact credentials and bound
-                # it to one printable line before including it in the workflow log.
-                detail = display_raw(sources.redact_urls_in_text(detail))
-                reason = f"the Python version manifest endpoint returned an object, not the manifest: {detail}"
-            else:
-                reason = "the Python version manifest endpoint returned an object this check cannot read"
-            raise SyncError(reason)
-        document = _decode_json(unwrapped, MANIFEST_URL)
-    return document
+    """Read the actions/python-versions manifest, including large-file API responses.
+
+    The Contents API embeds base64 file content only below its size threshold.
+    Larger files return an empty/unsupported inline payload and a ``download_url``;
+    keep the raw mirror and Git Blob endpoint as bounded fallbacks. All
+    untrusted download URLs are checked against the API origin before fetching.
+    """
+    try:
+        document = _decode_json(fetch(MANIFEST_URL), MANIFEST_URL)
+    except SyncError as api_error:
+        # The raw mirror is an independent fallback when the API itself is
+        # unavailable or returns an unreadable response.
+        try:
+            return _decode_json(fetch(MANIFEST_RAW_URL), MANIFEST_RAW_URL)
+        except SyncError as raw_error:
+            raise api_error from raw_error
+    if not isinstance(document, dict):
+        return document
+
+    # Small Contents API files arrive as a base64 envelope. If its payload is
+    # malformed, continue to the URL fallbacks rather than treating the
+    # envelope as the manifest or giving up on a recoverable response.
+    inline = sources._unwrap_github_contents_envelope(document)
+    if inline is not None:
+        try:
+            return _decode_json(inline, MANIFEST_URL)
+        except SyncError:
+            pass
+
+    candidates: list[str] = []
+    download_url = document.get("download_url")
+    if isinstance(download_url, str) and sources._allowed_download_url(MANIFEST_URL, download_url):
+        candidates.append(download_url)
+    if sources._allowed_download_url(MANIFEST_URL, MANIFEST_RAW_URL) and MANIFEST_RAW_URL not in candidates:
+        candidates.append(MANIFEST_RAW_URL)
+    blob_url = sources._github_blob_url(MANIFEST_URL, document.get("sha"))
+    if blob_url is not None and blob_url not in candidates:
+        candidates.append(blob_url)
+
+    for url in candidates:
+        try:
+            candidate = _decode_json(fetch(url), url)
+        except SyncError:
+            continue
+        if isinstance(candidate, dict):
+            # A blob can itself arrive as a GitHub base64 envelope when the
+            # server ignores the raw media-type preference.
+            content = sources._unwrap_github_contents_envelope(candidate)
+            if content is None:
+                continue
+            try:
+                candidate = _decode_json(content, url)
+            except SyncError:
+                continue
+        return candidate
+
+    detail = document.get("message") if isinstance(document.get("message"), str) else None
+    if detail:
+        # API messages are remote input: redact credentials and bound the
+        # result to one printable line before including it in the workflow log.
+        detail = display_raw(sources.redact_urls_in_text(detail))
+        reason = f"the Python version manifest endpoint returned an object, not the manifest: {detail}"
+    else:
+        reason = "the Python version manifest endpoint returned an object this check cannot read"
+    raise SyncError(reason)
 
 
 def gather(workflow_text: str, config_text: str, fetch: Fetch) -> Decision:
