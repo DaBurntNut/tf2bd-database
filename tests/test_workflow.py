@@ -222,12 +222,14 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertTrue(read, "the workflow reads no step output at all")
         self.assertEqual(read - set(written), set(), "the workflow reads an output nothing writes")
 
-    def test_the_publish_steps_require_a_successful_sync(self):
-        """Require every publishing action to remain gated on successful sync.
+    def test_every_downstream_step_requires_a_successful_sync(self):
+        """Gate every publisher, no-op report, and stale-PR cleanup on sync success.
 
-        Identify publishing steps both by configured name and by effect (pull
+        Identify publishers both by configured name and by effect (pull
         request creation or a Git push) so renaming a step cannot remove it
-        from the gate check.
+        from the check. The sync writes outputs before its report and data files,
+        so a failure can leave a misleading ``changed`` value; require success
+        before any downstream action, and a changed result before publishing.
         """
         steps = [step for step in self.workflow.split("\n      - ") if step.startswith("name: ")]
 
@@ -242,29 +244,40 @@ class WorkflowContractTests(unittest.TestCase):
         # Any step that opens or updates a pull request or pushes a branch
         # publishes changes. Finding publishers by effect catches renamed
         # steps and new publishing steps that are missing from the name scan.
-        by_effect = [
+        publishers = [
             step
             for step in steps
             if "uses: peter-evans/create-pull-request@" in step
             or re.search(r"^\s*git push\b", step, re.MULTILINE) is not None
         ]
+        publisher_names = {
+            "Open or update pull request",
+            "Push branch and link a manual pull request",
+            "Commit directly to the default branch",
+        }
         self.assertEqual(
             {step_name(step) for step in by_name},
-            {step_name(step) for step in by_effect},
+            {step_name(step) for step in publishers},
             "a step publishes without being one of the three the gate expects, or a publisher was renamed",
         )
         self.assertEqual(
-            {step_name(step) for step in by_effect},
-            {
-                "Open or update pull request",
-                "Push branch and link a manual pull request",
-                "Commit directly to the default branch",
-            },
+            {step_name(step) for step in publishers},
+            publisher_names,
             "expected the pull request, the fallback push and the direct commit",
         )
-        for block in by_effect:
-            self.assertIn("steps.sync.outcome == 'success'", block, "publishing must not run after a failed sync")
-            self.assertIn("steps.sync.outputs.changed == 'true'", block)
+        downstream = [(step_name(step), step) for step in publishers]
+        for name in ("Nothing to do", "Close a stale bot pull request"):
+            block = next((step for step in steps if step.startswith(f"name: {name}")), None)
+            self.assertIsNotNone(block, f"workflow step not found: {name}")
+            assert block is not None
+            downstream.append((name, block))
+
+        for name, block in downstream:
+            condition = [line for line in block.splitlines() if line.strip().startswith("if:")]
+            self.assertEqual(len(condition), 1, f"{name} must have exactly one condition")
+            self.assertIn("steps.sync.outcome == 'success'", condition[0], f"{name} can run after a failed sync")
+            if name in publisher_names:
+                self.assertIn("steps.sync.outputs.changed == 'true'", condition[0])
 
     def test_a_refused_removal_is_announced_above_the_report(self):
         """Make a blocked removal conspicuous without calling it a sync failure.
@@ -946,20 +959,31 @@ class WorkflowContractTests(unittest.TestCase):
 
         Merging it later would undo a manual fix or newer upstream state. The
         cleanup must not fire on a dry run, and must not turn a clean sync red
-        if the token cannot manage pull requests.
+        if the token cannot manage pull requests. Check both the exact gate and
+        the command that finds and closes the stale request.
         """
         steps = self.workflow.split("\n      - ")
         block = next((step for step in steps if step.startswith("name: Close a stale bot pull request")), None)
         self.assertIsNotNone(block, "the workflow must close a stale bot pull request")
         assert block is not None  # Keep the narrowed value explicit for type checkers.
-        self.assertIn("steps.sync.outcome == 'success'", block)
-        self.assertIn("steps.sync.outputs.changed != 'true'", block)
-        self.assertIn("env.MODE == 'commit'", block)
-        self.assertIn("steps.direct_commit.outcome == 'success'", block)
-        self.assertIn("||", block)
-        self.assertIn("env.DRY_RUN_INPUT != 'true'", block)
+        condition = next(line.strip() for line in block.splitlines() if line.strip().startswith("if:"))
+        self.assertIn("steps.sync.outcome == 'success'", condition)
+        self.assertIn("env.DRY_RUN_INPUT != 'true'", condition)
+        self.assertIn(
+            "(steps.sync.outputs.changed != 'true' || "
+            "(env.MODE == 'commit' && steps.direct_commit.outcome == 'success'))",
+            condition,
+        )
         self.assertIn("continue-on-error: true", block)
         self.assertIn('gh pr list --repo "$REPOSITORY" --head "$BOT_BRANCH" --state open', block)
+
+        commit_step = next(step for step in steps if step.startswith("name: Commit directly"))
+        self.assertIn("id: direct_commit", commit_step)
+        close_command = "\n".join(line for line in block.splitlines() if "gh pr close" in line or "--comment" in line)
+        self.assertIn("gh pr close", close_command)
+        self.assertIn("--repo", close_command)
+        self.assertIn("--comment", close_command)
+        self.assertIn("superseded", close_command)
 
     def test_both_jobs_read_the_same_single_python_version(self):
         """Keep the checks and sync jobs on the same supported Python series.
@@ -1567,57 +1591,6 @@ class RepositoryDataTests(unittest.TestCase):
                 git(root, "--git-dir", str(remote), "rev-parse", f"refs/heads/{branch}"),
                 git(fresh, "rev-parse", "HEAD"),
             )
-
-    def test_stale_bot_pr_is_closed_after_noop_or_a_successful_direct_commit(self):
-        workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
-        sync_block = self.job_block(workflow, "sync")
-        stale_step = next(
-            block
-            for block in sync_block.split("\n      - ")
-            if block.startswith("name: Close a stale bot pull request")
-        )
-        condition = next(line.strip() for line in stale_step.splitlines() if line.strip().startswith("if:"))
-        self.assertIn("steps.sync.outcome == 'success'", condition)
-        self.assertIn("env.DRY_RUN_INPUT != 'true'", condition)
-        self.assertIn(
-            "(steps.sync.outputs.changed != 'true' || "
-            "(env.MODE == 'commit' && steps.direct_commit.outcome == 'success'))",
-            condition,
-        )
-        commit_step = next(
-            block for block in sync_block.split("\n      - ") if block.startswith("name: Commit directly")
-        )
-        self.assertIn("id: direct_commit", commit_step)
-        close_command = "\n".join(
-            line for line in stale_step.splitlines() if "gh pr close" in line or "--comment" in line
-        )
-        self.assertIn("--repo", close_command)
-        self.assertIn("--comment", close_command)
-        self.assertIn("superseded", close_command)
-
-    def test_every_publishing_step_requires_a_successful_sync(self):
-        """Tie publishing, no-op reporting and stale-PR cleanup to sync success.
-
-        The sync appends its outputs before writing the report and data files,
-        so the step can fail after exposing a `changed` value. Keep each
-        downstream condition tied to the sync's actual outcome as well as its
-        outputs; that way, a later status-check change cannot mistake partial
-        output for an intentional no-op or run cleanup after a failed sync.
-        """
-        workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
-        steps = workflow.split("\n      - ")
-        for name in (
-            "Open or update pull request",
-            "Push branch and link a manual pull request",
-            "Commit directly to the default branch",
-            "Nothing to do",
-            "Close a stale bot pull request",
-        ):
-            block = next((step for step in steps if step.startswith(f"name: {name}")), None)
-            self.assertIsNotNone(block, f"workflow step not found: {name}")
-            condition = [line for line in block.splitlines() if line.strip().startswith("if:")]
-            self.assertEqual(len(condition), 1, f"{name} must have exactly one condition")
-            self.assertIn("steps.sync.outcome == 'success'", condition[0], f"{name} can run after a failed sync")
 
     @unittest.skipUnless(_HAS_CHECKER, _NEEDS_CHECKER)
     def test_the_shell_and_the_checker_are_equally_strict_about_PYTHON_VERSION(self):
