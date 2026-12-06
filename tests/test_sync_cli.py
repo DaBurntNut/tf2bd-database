@@ -745,29 +745,17 @@ class UnusableStdoutTests(TempDirTestCase):
         (self.root / "up.json").write_text(dumps({"players": [player("[U:1:1]", ["cheater"])]}), encoding="utf-8")
         (self.root / "db.json").write_text(dumps({"players": [player("[U:1:1]", ["suspicious"])]}), encoding="utf-8")
 
-    def test_the_parser_is_built_without_consulting_stdout(self):
-        """Set argparse's color policy before parser construction.
-
-        Python 3.14 may inspect ``sys.stdout.fileno()`` while deciding whether
-        to colorize help and error text. A redirected stream without a usable
-        file descriptor can fail during ``ArgumentParser`` construction,
-        before the CLI's output handling or file writes. The guard sets the
-        default ``PYTHON_COLORS=0`` before ``build_parser()``, preventing that
-        terminal check when no caller override is present.
-
-        This test pins the ordering: moving the guard below parser construction
-        restores the failure.
-        """
-        source = Path(sync_module.__file__).read_text(encoding="utf-8")
-        body = source[source.index("\ndef main(") :]
-        guard = body.index("_force_plain_output()")
-        parser = body.index("build_parser()")
-        self.assertLess(guard, parser, "the color guard must run before the parser is built")
-
     def test_a_closed_stdout_still_lets_the_database_and_report_be_written(self):
+        """Exercise argparse's color guard and later output handling behaviorally."""
         stdout = io.StringIO()
         stdout.close()  # Writes to this closed StringIO raise ValueError.
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+        environment = os.environ.copy()
+        environment.pop("PYTHON_COLORS", None)  # Force argparse to need the pre-parser default.
+        with (
+            mock.patch.dict(os.environ, environment, clear=True),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
             code = main(
                 [
                     "--database",

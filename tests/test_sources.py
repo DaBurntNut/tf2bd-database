@@ -1368,11 +1368,19 @@ class SourceFetchTests(unittest.TestCase):
         url = "https://example.invalid/list.json?ref=main&page=2"
         self.assertEqual(sources.redact_url(url), url)
 
-    def test_redact_url_bounds_a_long_but_parseable_url(self):
-        """A long-but-safe URL is truncated after inspection for credentials."""
-        shown = sources.redact_url("https://example.invalid/" + "a" * 3_000)
-        self.assertEqual(len(shown), sources.MAX_URL_DISPLAY_CHARS + 1)
-        self.assertTrue(shown.endswith("…"))
+    def test_redact_url_obeys_its_display_limit(self):
+        """Keep a URL exactly at the cap and bound both small and large overflows."""
+        prefix = "https://example.invalid/"
+        at_limit = prefix + "x" * (sources.MAX_URL_DISPLAY_CHARS - len(prefix))
+        self.assertEqual(sources.redact_url(at_limit), at_limit)
+
+        just_over = sources.redact_url(at_limit + "x")
+        self.assertEqual(len(just_over), sources.MAX_URL_DISPLAY_CHARS + 1)
+        self.assertTrue(just_over.endswith("…"))
+
+        long_url = sources.redact_url(prefix + "a" * 3_000)
+        self.assertEqual(len(long_url), sources.MAX_URL_DISPLAY_CHARS + 1)
+        self.assertTrue(long_url.endswith("…"))
 
     def test_redact_url_omits_oversized_queries_and_fragments_before_parsing(self):
         """A tiny display limit must not hide a huge parse_qsl allocation."""
@@ -1796,22 +1804,6 @@ class SourceFetchTests(unittest.TestCase):
             self.assertEqual(source, str(local))
             self.assertEqual(raw, local.read_bytes())
             self.assertEqual(document["players"][0]["steamid"], "[U:1:7]")
-
-    def test_a_byte_order_mark_in_the_database_is_accepted(self):
-        """The database loader strips a leading UTF-8 BOM before JSON parsing.
-
-        The upstream-list parser accepts the same signature. Rejecting it here
-        would make a database saved by an editor that adds a BOM fail to load.
-        """
-        document = {"players": [{"steamid": "[U:1:5]", "attributes": ["cheater"]}]}
-        with tempfile.TemporaryDirectory() as tmp:
-            path = Path(tmp) / "playerlist.json"
-            body = dumps(document).encode("utf-8")
-            path.write_bytes(b"\xef\xbb\xbf" + body)
-            loaded, original = load(path)
-            self.assertEqual(loaded, document)
-            self.assertEqual(original, body.decode("utf-8"))
-            self.assertFalse(original.startswith("\ufeff"))
 
     def test_unreadable_snapshot_is_an_error_but_missing_one_is_not(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -2543,6 +2535,19 @@ class SourceFetchTests(unittest.TestCase):
 
 
 class SnapshotReadTests(unittest.TestCase):
+    def test_the_snapshot_file_limit_is_exact(self):
+        body = b'{"players": [{"steamid": "[U:1:1]"}]}'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "snap.json"
+            path.write_bytes(body + b" " * (200 - len(body)))
+            with mock.patch.object(sources, "MAX_FILE_BYTES", 200):
+                index, raw = sources.load_snapshot(path)
+                self.assertEqual(len(index.by_steamid), 1)
+                self.assertEqual(raw, body + b" " * (200 - len(body)))
+                path.write_bytes(body + b" " * (201 - len(body)))
+                with self.assertRaises(SyncError):
+                    sources.load_snapshot(path)
+
     def test_snapshot_path_errors_redact_url_like_credentials_before_clipping(self):
         secret = "SNAPSHOT_SECRET"
         path = Path("https:/user:" + secret + "x" * 180 + "@example.invalid/snapshot.json")

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 import urllib.parse
 from pathlib import Path
+from unittest import mock
 
 from _support import (
     player,
@@ -19,6 +20,7 @@ from playerlist import (
     KNOWN_ATTRIBUTES,
     MAX_CONTRADICTION_IDS,
     MAX_SHOWN_PATH_CHARS,
+    MAX_SHOWN_VALUE_CHARS,
     MAX_VALIDATION_MESSAGES,
     STEAMID64_BASE,
     PlayerListError,
@@ -394,6 +396,30 @@ class StrictJsonTests(unittest.TestCase):
 
 
 class DocumentHandlingTests(unittest.TestCase):
+    def test_a_byte_order_mark_in_the_database_is_accepted(self):
+        """Strip the UTF-8 signature before parsing a database as JSON."""
+        document = {"players": [{"steamid": "[U:1:5]", "attributes": ["cheater"]}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "playerlist.json"
+            body = dumps(document).encode("utf-8")
+            path.write_bytes(b"\xef\xbb\xbf" + body)
+            loaded, original = load(path)
+            self.assertEqual(loaded, document)
+            self.assertEqual(original, body.decode("utf-8"))
+            self.assertFalse(original.startswith("\ufeff"))
+
+    def test_the_database_file_limit_is_exact(self):
+        body = b'{"players": []}'
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "list.json"
+            path.write_bytes(body + b" " * (200 - len(body)))
+            with mock.patch.object(playerlist_module, "MAX_FILE_BYTES", 200):
+                database, _ = load(path)
+                self.assertEqual(database["players"], [])
+                path.write_bytes(body + b" " * (201 - len(body)))
+                with self.assertRaises(PlayerListError):
+                    load(path)
+
     def test_non_object_json_is_a_clean_error(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "list.json"
@@ -451,6 +477,55 @@ class DocumentHandlingTests(unittest.TestCase):
         self.assertLess(len(result.errors[0]), 300, result.errors[0])
 
 
+class PreviewTests(unittest.TestCase):
+    """Bound diagnostic previews before they can reach logs or summaries."""
+
+    def test_shown_values_are_exact_at_the_limit(self):
+        """The limit applies to the quoted text, i.e. the repr including quotes."""
+        at_limit = "x" * (MAX_SHOWN_VALUE_CHARS - 2)
+        self.assertEqual(len(repr(at_limit)), MAX_SHOWN_VALUE_CHARS)
+        self.assertEqual(playerlist_module._shown(at_limit), repr(at_limit))
+        self.assertTrue(playerlist_module._shown(at_limit + "x").endswith("…"))
+
+    def test_shown_large_strings_are_sliced_before_repr(self):
+        value = "\n" * (MAX_SHOWN_VALUE_CHARS * 100_000)
+        builtin_repr = repr
+        seen = []
+
+        def record_repr(argument):
+            seen.append(argument)
+            return builtin_repr(argument)
+
+        with mock.patch("builtins.repr", side_effect=record_repr):
+            shown = playerlist_module._shown(value)
+        self.assertLessEqual(len(seen[0]), MAX_SHOWN_VALUE_CHARS)
+        self.assertLessEqual(len(shown), MAX_SHOWN_VALUE_CHARS + 1)
+        self.assertTrue(shown.endswith("…"))
+
+    def test_shown_json_containers_are_summarized_without_rendering_values(self):
+        secret = "DO_NOT_ECHO" * MAX_SHOWN_VALUE_CHARS
+        self.assertEqual(playerlist_module._shown({"secret": secret}), "<object with 1 key>")
+        self.assertEqual(playerlist_module._shown([secret]), "<array with 1 item>")
+        self.assertEqual(playerlist_module._shown(None), "None")
+        # The counted noun agrees with its number on both sides of one.
+        self.assertEqual(playerlist_module._shown({}), "<object with 0 keys>")
+        self.assertEqual(playerlist_module._shown({"a": secret, "b": secret}), "<object with 2 keys>")
+        self.assertEqual(playerlist_module._shown([]), "<array with 0 items>")
+        self.assertEqual(playerlist_module._shown([secret, secret]), "<array with 2 items>")
+
+    def test_the_displayable_integer_size_is_exact_at_the_limit(self):
+        """An integer of exactly the allowed width is printed, not summarized."""
+        bits = playerlist_module._MAX_SHOWN_INT_BITS
+        at_limit = 1 << (bits - 1)
+        self.assertEqual(at_limit.bit_length(), bits)
+        self.assertNotEqual(playerlist_module._shown(at_limit), "<integer too large to display>")
+        self.assertEqual(playerlist_module._shown(at_limit << 1), "<integer too large to display>")
+
+    def test_shorten_preview_is_exact_at_the_limit(self):
+        self.assertEqual(playerlist_module._shorten_preview("abc", 3), "abc")
+        self.assertEqual(playerlist_module._shorten_preview("abcd", 3), "abc…")
+
+
 class DisplayPathTests(unittest.TestCase):
     """Paths are operator input too: one line, printable, bounded."""
 
@@ -505,10 +580,15 @@ class DisplayPathTests(unittest.TestCase):
         self.assertNotIn("\udcff", shown)
         shown.encode("utf-8")  # The escaped path remains UTF-8 encodable.
 
-    def test_a_very_long_path_is_clipped(self):
-        shown = display_path("/tmp/" + "d" * 5_000)
-        self.assertEqual(len(shown), MAX_SHOWN_PATH_CHARS + 1)
-        self.assertTrue(shown.endswith("…"))
+    def test_display_path_is_readable_and_clipped_at_its_limit(self):
+        at_limit = "/tmp/" + "d" * (MAX_SHOWN_PATH_CHARS - 5)
+        self.assertEqual(display_path(at_limit), at_limit)
+        self.assertTrue(display_path(at_limit + "d").endswith("…"))
+
+        very_long = display_path("/tmp/" + "d" * 5_000)
+        self.assertEqual(len(very_long), MAX_SHOWN_PATH_CHARS + 1)
+        self.assertTrue(very_long.endswith("…"))
+        self.assertEqual(display_path("/tmp/über.json"), "/tmp/über.json")
 
     def test_bare_secrets_and_url_credentials_are_redacted_before_clipping(self):
         nested_secret = "NESTED_ENCODED_PATH_SECRET"

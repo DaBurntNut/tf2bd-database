@@ -6,7 +6,6 @@ import ast
 import builtins
 import fnmatch
 import importlib
-import inspect
 import os
 import re
 import shutil
@@ -16,7 +15,9 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
+from unittest import mock
 
 from _support import (
     player,
@@ -357,25 +358,25 @@ class WorkflowContractTests(unittest.TestCase):
         )
 
     def test_the_blocked_demotion_note_matches_the_manual_input_description(self):
-        """Keep the report's override instruction and workflow metadata aligned.
+        """Keep generated operator guidance aligned with the workflow input."""
+        previous = sources.HackerpoliceIndex.build(
+            {"players": [{"steamid": f"[U:1:{number}]"} for number in range(1, 101)]}
+        )
+        removed = {f"[U:1:{number}]" for number in range(1, 52)}
+        args = SimpleNamespace(demote=True, allow_mass_demotion=False, no_update_snapshot=False)
+        with mock.patch.object(sync_module.LOGGER, "warning"):
+            _, _, note, _ = sync_module._plan_demotion(args, previous, removed, Path("snapshot.json"))
 
-        The skipped-demotion note tells a maintainer which override to use.
-        The manual-dispatch input description starts with the same phrase, so
-        the two configured sources of guidance stay consistent. This checks
-        the workflow text itself; it does not assume how GitHub renders that
-        description in the dispatch form.
-        """
-        source = inspect.getsource(sync_module._plan_demotion)
-        quoted = re.search(r'again with "([^"]+)" ', source)
-        self.assertIsNotNone(quoted, "the skipped-demotion note must name the option to tick")
-        control_name = quoted.group(1)
+        self.assertIsNotNone(note, "the mass-removal case must generate a blocked-demotion note")
+        control_name = "Allow mass demotion"
+        self.assertIn(f'"{control_name}" ticked', note)
+        self.assertIn("--allow-mass-demotion", note)
         description = re.search(r"allow_mass_demotion:\n(?:\s*#[^\n]*\n)*\s*description: \"([^\"]+)\"", self.workflow)
         self.assertIsNotNone(description, "the workflow must offer the override as an input")
         self.assertTrue(
             description.group(1).lower().startswith(control_name.lower()),
             f"the note says to tick {control_name!r}, the configured input description is {description.group(1)!r}",
         )
-        self.assertIn("--allow-mass-demotion", source, "keep the flag for anyone running it by hand")
 
     def test_post_sync_failure_marks_the_report_as_unconfirmed(self):
         """A computed report does not prove that its changes were published.
