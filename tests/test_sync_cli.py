@@ -2575,27 +2575,26 @@ class CliTests(TempDirTestCase):
             [p.name for p in self.root.iterdir() if ".tmp" in p.name], []
         )  # Refuse before creating any output files.
 
-    def test_a_report_without_a_trailing_newline_gets_exactly_one(self):
-        """Exercise the defensive branch that adds a missing final newline.
+    def test_report_output_has_exactly_one_trailing_newline(self):
+        """Pin both outcomes of the CLI's conditional final-newline fallback.
 
-        The production renderer returns a report ending in a newline, so the
-        CLI's conditional normally takes its other path. Conditional
-        expressions do not create coverage branch arcs, so a direct assertion
-        pins this fallback. Without the newline, Git shows a
-        ``\\ No newline at end of file`` marker when the report is diffed.
+        The production renderer already ends reports with a newline, so the
+        missing-newline case exercises a defensive path. Keeping both cases
+        together makes the single-output-format contract explicit: add one
+        when absent, and never add a second. Conditional expressions do not
+        create coverage branch arcs, so assert the written bytes directly.
         """
-        report_path = self.root / "report.md"
-        with mock.patch.object(sync_module, "render_report", return_value="no newline here"):
-            code, _, _ = self.run_cli("--source", str(self.source), "--report", str(report_path))
-        self.assertEqual(code, 0)
-        self.assertEqual(report_path.read_text(encoding="utf-8"), "no newline here\n")
-
-    def test_a_report_that_already_ends_in_a_newline_does_not_gain_another(self):
-        report_path = self.root / "report.md"
-        with mock.patch.object(sync_module, "render_report", return_value="ends already\n"):
-            code, _, _ = self.run_cli("--source", str(self.source), "--report", str(report_path))
-        self.assertEqual(code, 0)
-        self.assertEqual(report_path.read_text(encoding="utf-8"), "ends already\n")
+        cases = (
+            ("missing", "no newline here", "no newline here\n"),
+            ("present", "ends already\n", "ends already\n"),
+        )
+        for label, rendered, expected in cases:
+            with self.subTest(newline=label):
+                report_path = self.root / f"report-{label}.md"
+                with mock.patch.object(sync_module, "render_report", return_value=rendered):
+                    code, _, _ = self.run_cli("--source", str(self.source), "--report", str(report_path))
+                self.assertEqual(code, 0)
+                self.assertEqual(report_path.read_text(encoding="utf-8"), expected)
 
     def test_missing_database_is_an_error(self):
         self.database.unlink()
