@@ -189,25 +189,14 @@ jobs:
       - name: Run the full CI checks on the proposed version
         id: suite
         if: steps.check.outputs.upgrade == 'true'
-        # Run the same pinned tools and gates as the sync workflow here instead
-        # of relying on a pull_request event from the created PR. Events created
+        # Run the same local check action as the sync workflow instead of
+        # relying on a pull_request event from the created PR. Events created
         # with GITHUB_TOKEN generally do not start follow-on workflows, so the
         # proposed interpreter must be checked before the proposal is opened.
         # Continue after failure so the PR body can record the result; the final
         # gate still fails this workflow run.
         continue-on-error: true
-        run: |
-          set -euo pipefail
-          python3 -m pip install --quiet --disable-pip-version-check --upgrade "pip>=25.1"
-          python3 -m pip install --quiet --disable-pip-version-check --group ci
-          python3 -m ruff check scripts tests
-          python3 -m ruff format --check scripts tests
-          python3 -m mypy scripts
-          python3 -m bandit -q -r scripts
-          python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m unittest discover -s tests -v
-          python3 -m coverage report
-          TF2BD_TICKING_CLOCK=1 python3 -m unittest discover -s tests -q
-          python3 -m vulture scripts tests --min-confidence 60
+        uses: ./.github/actions/ci-checks
 
       - name: Run the real sync on the PROPOSED version
         id: sync_proposed

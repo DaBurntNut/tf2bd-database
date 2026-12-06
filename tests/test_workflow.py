@@ -48,6 +48,19 @@ except ImportError:
 _HAS_CHECKER = checker is not None
 _NEEDS_CHECKER = "needs scripts/python_version_check.py, which the daily sync never imports"
 
+CI_CHECK_COMMANDS = (
+    'python3 -m pip install --quiet --disable-pip-version-check --upgrade "pip>=25.1"',
+    "python3 -m pip install --quiet --disable-pip-version-check --group ci",
+    "python3 -m ruff check scripts tests",
+    "python3 -m ruff format --check scripts tests",
+    "python3 -m mypy scripts",
+    "python3 -m bandit -q -r scripts",
+    "python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m unittest discover -s tests -v",
+    "python3 -m coverage report",
+    "python3 -m unittest discover -s tests -q",
+    "python3 -m vulture scripts tests --min-confidence 60",
+)
+
 
 class WorkflowContractTests(unittest.TestCase):
     """Verify workflow contracts that affect bot behavior, publishing, and security.
@@ -129,6 +142,12 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertTrue(body, "the workflow must declare jobs")
         parts = re.split(r"^  ([a-z][a-z-]*):$", body, flags=re.MULTILINE)
         return {parts[index]: parts[index + 1] for index in range(1, len(parts) - 1, 2)}
+
+    def shared_ci_action(self) -> str:
+        """Read the action called by both workflows to run the same CI gate."""
+        path = self.root / ".github" / "actions" / "ci-checks" / "action.yml"
+        self.assertTrue(path.is_file(), "the shared CI action is missing")
+        return path.read_text(encoding="utf-8")
 
     def python_version(self) -> str:
         """The single Python version the workflow pins, read from its one home."""
@@ -402,10 +421,14 @@ class WorkflowContractTests(unittest.TestCase):
         total = 0
         for path in workflows:
             uses = re.findall(r"uses:\s*(\S+)\s*(#[^\n]*)?", path.read_text(encoding="utf-8"))
-            total += len(uses)
             for reference, comment in uses:
-                repository, _, sha = reference.partition("@")
                 with self.subTest(workflow=path.name, action=reference):
+                    if reference.startswith("./"):
+                        local_action = self.root / reference[2:] / "action.yml"
+                        self.assertTrue(local_action.is_file(), f"local action {reference} does not exist")
+                        continue
+                    total += 1
+                    repository, _, sha = reference.partition("@")
                     self.assertRegex(repository, r"^[\w.-]+/[\w.-]+$")
                     self.assertRegex(sha, r"^[0-9a-f]{40}$", f"{reference} is not pinned to a commit SHA")
                     self.assertRegex(comment or "", r"#\s*v\d", f"{reference} needs its release tag in a comment")
@@ -420,6 +443,8 @@ class WorkflowContractTests(unittest.TestCase):
         pins: dict[str, set[str]] = {}
         for path in self.workflow_files():
             for reference, _ in re.findall(r"uses:\s*(\S+)\s*(#[^\n]*)?", path.read_text(encoding="utf-8")):
+                if reference.startswith("./"):
+                    continue
                 repository, _, sha = reference.partition("@")
                 pins.setdefault(repository, set()).add(sha)
         for repository, shas in sorted(pins.items()):
@@ -638,7 +663,9 @@ class WorkflowContractTests(unittest.TestCase):
         The ownership scan inspects workflow YAML for bot entry-point paths, so
         every workflow file must trigger it; this does not apply the full
         contract rules to maintainer workflows. ``workflow_files()`` keeps that
-        stricter contract scope to the two explicitly bot-owned workflows.
+        stricter contract scope to the two explicitly bot-owned workflows. The
+        shared CI action must trigger checks too because both workflows depend
+        on its tool installation and gates.
         """
         block = self.workflow.split("  pull_request:\n", 1)[1].split("\npermissions:", 1)[0]
         patterns = re.findall(r'^\s+- "([^"]+)"', block, re.MULTILINE)
@@ -654,6 +681,7 @@ class WorkflowContractTests(unittest.TestCase):
         for name in (
             *workflows,
             ".github/workflows/future-bot-workflow.yml",
+            ".github/actions/future/action.yml",
             ".github/depend" + chr(97) + "bot.yml",
             "rules.garou" + "3299.json",
             "pyproj" + chr(101) + "ct.toml",
@@ -693,17 +721,18 @@ class WorkflowContractTests(unittest.TestCase):
             r"(?m)^\s+contents: write",
             "the default (workflow-level) permissions must never grant write access",
         )
-        for command in (
-            "python3 -m ruff check scripts tests",
-            "python3 -m ruff format --check scripts tests",
-            "python3 -m mypy scripts",
-            "python3 -m bandit -q -r scripts",
-            "python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m unittest discover -s tests -v",
-            "python3 -m coverage report",
-            "python3 -m vulture scripts tests --min-confidence 60",
-            "python3 -m unittest discover -s tests -q",
-        ):
-            self.assertIn(command, checks)
+        action = self.shared_ci_action()
+        self.assertIn("uses: ./.github/actions/ci-checks", checks)
+        self.assertLess(checks.index("name: Set up Python"), checks.index("uses: ./.github/actions/ci-checks"))
+        self.assertIn("using: composite", action)
+        action_steps = re.split(r"(?m)^    - name: ", action)[1:]
+        self.assertTrue(action_steps, "the shared composite action must run its check steps")
+        for step in action_steps:
+            self.assertRegex(step, r"(?m)^      shell: bash$")
+            self.assertRegex(step, r"(?m)^      run:")
+        for command in CI_CHECK_COMMANDS:
+            self.assertIn(command, action)
+            self.assertNotIn(command, checks)
             self.assertNotIn(command, sync)
         self.assertIn("needs: checks", sync)
         self.assertIn("contents: read", checks)
@@ -776,8 +805,8 @@ class WorkflowContractTests(unittest.TestCase):
         timestamps between reads; without it, the second pass would not test
         behavior across a minute boundary. Pin the variable and command together.
         """
-        checks = self.jobs()["checks"]
-        step = checks.split("No test may depend on the clock standing still", 1)[-1]
+        action = self.shared_ci_action()
+        step = action.split("name: No test may depend on the clock standing still", 1)[-1]
         self.assertIn('TF2BD_TICKING_CLOCK: "1"', step)
         self.assertIn("python3 -m unittest discover -s tests -q", step)
         self.assertIn(
@@ -855,8 +884,7 @@ class WorkflowContractTests(unittest.TestCase):
 
         for marker in (
             "python3 scripts/python_version_check.py",
-            "python3 -m pip install",
-            "python3 -m ruff check",
+            "uses: ./.github/actions/ci-checks",
             "name: Run the full CI checks on the proposed version",
             "name: Run the real sync on the CURRENT version",
             "name: Run the real sync on the PROPOSED version",
@@ -866,6 +894,11 @@ class WorkflowContractTests(unittest.TestCase):
             assert step is not None
             self.assertNotIn("GH_TOKEN", step)
             self.assertNotIn("secrets.BOT_TOKEN", step)
+
+        action = self.shared_ci_action()
+        self.assertNotIn("GH_TOKEN", action)
+        self.assertNotIn("secrets.", action)
+        self.assertNotIn("github.token", action)
 
         fallback = next(
             (step for step in steps if step.startswith("name: Push the branch and link a manual pull request")), None
@@ -992,19 +1025,20 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertNotIn("contents: write", jobs["checks"])
         self.assertNotIn("pull-requests: write", jobs["checks"])
 
-    def test_the_workflow_installs_the_pinned_tools_and_pins_nothing_inline(self):
+    def test_the_shared_action_installs_pinned_tools_without_inline_pins(self):
         """One source of truth: a second inline pin could silently disagree."""
-        self.assertIn("--group ci", self.workflow)
+        action = self.shared_ci_action()
+        self.assertIn("--group ci", action)
         for tool in ("ruff", "mypy", "bandit", "coverage", "vulture"):
-            self.assertNotRegex(self.workflow, rf'"{tool}==[^"]*"', f"{tool} is also pinned inline")
+            self.assertNotRegex(action, rf'"{tool}==[^"]*"', f"{tool} is also pinned inline")
 
-    def test_the_workflow_raises_pip_before_asking_for_a_dependency_group(self):
+    def test_the_shared_action_raises_pip_before_installing_a_dependency_group(self):
         """``--group`` arrives in pip 25.1; setup-python can ship an older pip.
 
         Without the upgrade, an older pip fails with "no such option: --group"
         instead of reporting why the required install option is unavailable.
         """
-        install = self.workflow.split("--group ci", 1)[0]
+        install = self.shared_ci_action().split("--group ci", 1)[0]
         self.assertIn('--upgrade "pip>=25.1"', install)
 
     def test_checks_run_for_all_events_and_only_pull_requests_run_no_sync(self):
@@ -1013,7 +1047,7 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("if: github.event_name != 'pull_request'", jobs["sync"])
         self.assertIn("needs: checks", jobs["sync"])
         pull_request = self.workflow.split("  pull_request:\n", 1)[1].split("\npermissions:", 1)[0]
-        for watched in ("scripts/**", "tests/**", ".github/workflows/**"):
+        for watched in ("scripts/**", "tests/**", ".github/workflows/**", ".github/actions/**"):
             self.assertIn(f'      - "{watched}"', pull_request)
 
     def test_default_branch_push_trigger_matches_only_the_two_data_paths(self):
@@ -1137,17 +1171,18 @@ class RepositoryDataTests(unittest.TestCase):
         "whilst": "while",
     }
 
-    #: Python files and bot-owned workflows included in the US-English check.
-    #: Do not glob the directory; it may also contain maintainer-owned workflows.
+    #: Python files and bot-owned workflows/action files included in the US-English check.
+    #: Do not glob workflow directories; they may also contain maintainer-owned files.
     OWN_SOURCES: ClassVar[tuple[tuple[str, str], ...]] = (
         ("scripts", "*.py"),
         ("tests", "*.py"),
         (".github/workflows", "python-version-check.yml"),
         (".github/workflows", "sync-vorobey-hackerpolice.yml"),
+        (".github/actions/ci-checks", "action.yml"),
     )
 
     def test_the_project_is_written_in_us_english(self):
-        """Check US English spellings in Python files and bot-owned workflows.
+        """Check US English spellings in Python and bot-owned action/workflow files.
 
         The scan includes comments and docstrings as well as executable text.
         Its scope is ``OWN_SOURCES``: maintainer-owned workflows, README, rules
@@ -1728,19 +1763,13 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertIsNotNone(gate, "the upgrade workflow must run the full CI gate itself")
         assert setup is not None and gate is not None
 
-        for command in (
-            'python3 -m pip install --quiet --disable-pip-version-check --upgrade "pip>=25.1"',
-            "python3 -m pip install --quiet --disable-pip-version-check --group ci",
-            "python3 -m ruff check scripts tests",
-            "python3 -m ruff format --check scripts tests",
-            "python3 -m mypy scripts",
-            "python3 -m bandit -q -r scripts",
-            "python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m unittest discover -s tests -v",
-            "python3 -m coverage report",
-            "TF2BD_TICKING_CLOCK=1 python3 -m unittest discover -s tests -q",
-            "python3 -m vulture scripts tests --min-confidence 60",
-        ):
-            self.assertIn(command, gate)
+        action_path = self.ROOT / ".github" / "actions" / "ci-checks" / "action.yml"
+        self.assertTrue(action_path.is_file(), "the shared CI action is missing")
+        action = action_path.read_text(encoding="utf-8")
+        self.assertIn("uses: ./.github/actions/ci-checks", gate)
+        for command in CI_CHECK_COMMANDS:
+            self.assertIn(command, action)
+        self.assertIn('TF2BD_TICKING_CLOCK: "1"', action)
         self.assertIn("continue-on-error: true", gate, "record failure evidence before the final gate")
         self.assertLess(check.index(setup), check.index(gate))
         self.assertLess(check.index(gate), check.index("name: Run the real sync on the PROPOSED version"))

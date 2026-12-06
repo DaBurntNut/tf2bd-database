@@ -60,11 +60,11 @@ on:
       # tests/test_python_version_check.py and by the dependency install; that
       # test skips when the file is absent. README.md is intentionally not listed.
       - ".github/dependabot.yml"
-      # The ownership check scans workflow YAML for references to our entry-point
-      # scripts, so include the directory: a new or renamed bot workflow must
-      # trigger that check. Full workflow-contract rules apply only to the
-      # explicitly named bot-owned workflows.
+      # The ownership check scans workflows for references to our entry-point
+      # scripts, and the CI suite is shared from a local composite action. Keep
+      # both directories in the filter so changes to either are checked.
       - ".github/workflows/**"
+      - ".github/actions/**"
 
 # Grant no workflow-level token permissions; each job declares what it needs.
 permissions: {}
@@ -109,46 +109,10 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
-      - name: Install the pinned check tooling
-        # Versions live in pyproject.toml's [dependency-groups] so Dependabot
-        # can track them; installing once gives every step identical tooling.
-        # pip only learned --group in 25.1 and setup-python can ship an older
-        # one, so raise pip first -- without this the install fails with
-        # "no such option: --group".
-        run: |
-          python3 -m pip install --quiet --disable-pip-version-check --upgrade "pip>=25.1"
-          python3 -m pip install --quiet --disable-pip-version-check --group ci
-
-      - name: Lint (ruff)
-        run: |
-          python3 -m ruff check scripts tests
-          python3 -m ruff format --check scripts tests
-
-      - name: Type-check (mypy, strict)
-        run: python3 -m mypy scripts
-
-      - name: Security scan (bandit)
-        run: python3 -m bandit -q -r scripts
-
-      - name: Run unit tests under the coverage gate
-        # Require at least 95% measured coverage, as set by fail_under in
-        # pyproject.toml; the gate does not require complete coverage.
-        run: |
-          python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m unittest discover -s tests -v
-          python3 -m coverage report
-
-      - name: No test may depend on the clock standing still
-        # Second pass with the displayed clock advancing on every read. This
-        # makes a test that compares renders across different wall-clock
-        # minutes fail deterministically instead of only when a minute boundary
-        # falls between them. See _tick_the_clock_on_every_read in
-        # tests/_support.py; a failure below is fixed with frozen_clock().
-        env:
-          TF2BD_TICKING_CLOCK: "1"
-        run: python3 -m unittest discover -s tests -q
-
-      - name: Dead code (vulture)
-        run: python3 -m vulture scripts tests --min-confidence 60
+      # This local action shares the pinned tool install and full check suite
+      # with the Python-upgrade workflow, so the two gates cannot drift apart.
+      - name: Run the shared CI check suite
+        uses: ./.github/actions/ci-checks
 
   sync:
     name: Check Vorobey hackerpolice list
