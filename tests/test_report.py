@@ -24,6 +24,7 @@ from playerlist import (
     MAX_SHOWN_PATH_CHARS,
     MAX_SHOWN_VALUE_CHARS,
     PlayerListError,
+    _shorten_preview,
     display_path,
     load,
 )
@@ -42,7 +43,6 @@ from report import (
     RunInfo,
     _demotion_lines,
     _promotion_lines,
-    _shorten,
     plural,
     render_closing,
     render_report,
@@ -236,18 +236,6 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
                 self.assertIn(link, cell)
                 self.assertNotIn("youtu.be", cell)
 
-    def test_ansi_control_bytes_are_removed_from_the_markdown_report(self):
-        """Keep raw ESC control bytes out of the summary and pull-request body.
-
-        The sync workflow appends this Markdown to ``GITHUB_STEP_SUMMARY`` and
-        uses it as a pull-request body. The report should preserve the name's
-        readable text without including the terminal-control byte.
-        """
-        change = Change("[U:1:100]", "\x1b[31mRED\x1b[0m", ("suspicious",), ("cheater",))
-        report = render_report(self.info([change]))
-        self.assertNotIn("\x1b", report)
-        self.assertIn("RED", report)  # The name remains readable.
-
     def test_a_snapshot_path_cannot_forge_a_link_in_the_demotion_note(self):
         """Treat the snapshot path in the demotion note as untrusted data.
 
@@ -272,6 +260,21 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         line = next(line for line in report.splitlines() if line.startswith("- Snapshot: **"))
         self.assertIn("**not refreshed**", line)
         self.assertIn("`--demote`", line)
+
+    def test_c0_and_c1_controls_cannot_hide_report_text(self):
+        """Remove ESC, bell, backspace, and C1 CSI controls from untrusted names."""
+        cases = (
+            ("ANSI escape", "\x1b[31mRED\x1b[0m", ("\x1b",), "RED"),
+            ("bell and backspace", "good\x07\x08BAD", ("\x07", "\x08"), "good  BAD"),
+            ("C1 CSI", "Good\u009b31mBAD", ("\u009b",), "Good 31mBAD"),
+        )
+        for name, value, controls, visible in cases:
+            with self.subTest(control=name):
+                change = Change("[U:1:100]", value, ("suspicious",), ("cheater",))
+                report = render_report(self.info([change]))
+                for control in controls:
+                    self.assertNotIn(control, report)
+                self.assertIn(visible, report)
 
     def test_bidi_overrides_cannot_reverse_the_rest_of_the_line(self):
         """U+202E would display "abcDEF" as "abcFED" and flip the next column."""
@@ -312,19 +315,6 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         report = render_report(self.info([change]))
         self.assertIn("\u200c", report)
         self.assertNotIn("\ufffd", report)
-
-    def test_bell_and_backspace_cannot_hide_what_was_written(self):
-        change = Change("[U:1:100]", "good\x07\x08BAD", ("suspicious",), ("cheater",))
-        report = render_report(self.info([change]))
-        self.assertNotIn("\x07", report)
-        self.assertNotIn("\x08", report)
-
-    def test_c1_controls_in_names_are_neutralized(self):
-        """U+009B is the 8-bit CSI control, not a printable name character."""
-        change = Change("[U:1:100]", "Good\u009b31mBAD", ("suspicious",), ("cheater",))
-        report = render_report(self.info([change]))
-        self.assertNotIn("\u009b", report)
-        self.assertIn("Good 31mBAD", report)
 
     def test_legitimate_unicode_is_left_alone(self):
         """Hardening must not mangle real names: Cyrillic, emoji, ZWJ sequences."""
@@ -411,6 +401,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         self.assertIn("**No changes.**", report)
         self.assertIn("10 entries", report)
         self.assertNotIn("| SteamID |", report)
+        self.assertNotIn("[!WARNING]", report)
 
     def test_report_links_the_human_friendly_blob_page_and_names_the_fetch_source(self):
         report = render_report(self.info())
@@ -497,31 +488,19 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
             ["[U:1:100]", "[U:1:500]", "[U:1:900]"],
         )
 
-    def test_dry_run_says_the_database_and_snapshot_are_untouched(self):
-        report = render_report(self.info(dry_run=True))
-        self.assertIn("**dry run** (no database or snapshot written)", report)
+    def test_the_dry_run_note_is_shown_with_or_without_changes(self):
+        """The report must state the no-write guarantee on either output path."""
+        change = Change("[U:1:1]", "a", ("suspicious",), ("cheater",))
+        cases = (("no changes", ()), ("changes", (change,)))
+        for name, changes in cases:
+            with self.subTest(case=name):
+                report = render_report(self.info(changes, dry_run=True))
+                self.assertIn("**dry run** (no database or snapshot written)", report)
 
     def test_custom_snapshot_path_is_reported_verbatim(self):
         report = render_report(self.info(snapshot_changed=True, snapshot_path=Path("mirror/vorobey.json")))
         self.assertIn("- Snapshot: `mirror/vorobey.json` updated to an exact copy", report)
         self.assertNotIn("snapshot/playerlist.vorobey-hackerpolice.json", report)
-
-    def test_proof_note_is_the_last_line(self):
-        changes = (
-            Change(
-                steamid="[U:1:100]",
-                name="a",
-                before=("suspicious",),
-                after=("cheater",),
-                evidence=("https://example.invalid/p",),
-            ),
-        )
-        report = render_report(self.info(changes))
-        lines = [line for line in report.splitlines() if line.strip()]
-        self.assertEqual(
-            lines[-1],
-            "Proof link comes from the Vorobey hackerpolice list and is shown for review only.",
-        )
 
     def test_normalized_file_is_reported_instead_of_no_changes(self):
         """The sync serializes database writes in its canonical JSON format.
@@ -564,20 +543,41 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
             report,
         )
 
-    def test_snapshot_diff_singular_and_negative_net(self):
-        report = render_report(
-            self.info(
-                source_total=99,
-                previous_source_total=100,
-                source_ids=99,
-                previous_source_ids=100,
-                added_to_source=1,
-                removed_from_source=2,
-            )
+    def test_a_single_steamid_net_is_singular_in_both_directions(self):
+        """Use singular wording for a net of +1 or -1 distinct SteamID."""
+        cases = (
+            (
+                "negative",
+                {
+                    "source_total": 99,
+                    "previous_source_total": 100,
+                    "source_ids": 99,
+                    "previous_source_ids": 100,
+                    "added_to_source": 1,
+                    "removed_from_source": 2,
+                },
+                "-1",
+                "**1 new SteamID added**, **2 SteamIDs removed** (100 → 99 SteamIDs; net -1 distinct SteamID)",
+            ),
+            (
+                "positive",
+                {
+                    "source_total": 101,
+                    "previous_source_total": 100,
+                    "source_ids": 101,
+                    "previous_source_ids": 100,
+                    "added_to_source": 1,
+                    "removed_from_source": 0,
+                },
+                "+1",
+                "(100 → 101 SteamIDs; net +1 distinct SteamID)",
+            ),
         )
-        self.assertIn(
-            "**1 new SteamID added**, **2 SteamIDs removed** (100 → 99 SteamIDs; net -1 distinct SteamID)", report
-        )
+        for name, info, net, expected in cases:
+            with self.subTest(direction=name):
+                report = render_report(self.info(**info))
+                self.assertIn(expected, report)
+                self.assertNotIn(f"net {net} distinct SteamIDs", report)
 
     def test_the_net_change_agrees_with_the_distinct_ids_beside_it(self):
         """The diff arrow counts distinct SteamIDs, so its subtraction holds.
@@ -600,21 +600,6 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         self.assertIn("(2 → 2 SteamIDs; no net change)", report)
         # The raw row total is still reported, just not inside the subtraction.
         self.assertIn("- Previous snapshot: 3 entries", report)
-
-    def test_a_net_of_one_reads_as_a_singular_steamid(self):
-        """The net agrees with the singular/plural of the counts beside it."""
-        report = render_report(
-            self.info(
-                source_total=101,
-                previous_source_total=100,
-                source_ids=101,
-                previous_source_ids=100,
-                added_to_source=1,
-                removed_from_source=0,
-            )
-        )
-        self.assertIn("(100 → 101 SteamIDs; net +1 distinct SteamID)", report)
-        self.assertNotIn("net +1 distinct SteamIDs", report)
 
     def test_every_count_in_the_header_agrees_with_its_own_noun(self):
         """Check singular and plural nouns for row and SteamID counts.
@@ -1242,10 +1227,11 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         uncapped_report = report_module._render_body(info, len(changes), MAX_REMOVED_TABLE_ROWS)
         self.assertLessEqual(len(uncapped_report.encode("utf-8")), MAX_REPORT_BYTES)
 
-    def test_a_huge_report_shrinks_its_tables_instead_of_losing_its_tail(self):
-        """This input fits after row reduction, preserving its 100-ID table and closing sentence."""
+    def test_a_huge_report_shrinks_its_tables_to_the_largest_fit_and_keeps_its_tail(self):
+        """Reduce rows only as far as needed, preserving the removed-ID table and closing sentence."""
         changes = [Change(f"[U:1:{1000 + n}]", "x" * 900, ("suspicious",), ("cheater",)) for n in range(200)]
-        report = render_report(self.info(changes, removed_upstream=tuple(f"[U:1:{5000 + n}]" for n in range(100))))
+        info = self.info(changes, removed_upstream=tuple(f"[U:1:{5000 + n}]" for n in range(100)))
+        report = render_report(info)
         self.assertShrankWithoutLosingItsTail(report)
         # Preserve the removed-ID table too.
         self.assertIn("100 SteamIDs removed from the Vorobey hackerpolice list", report)
@@ -1253,7 +1239,16 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         # Reduced change-table rows are announced; the removed-ID list is preserved.
         self.assertIn("more entries not shown here", report)
         self.assertEqual(report.count("| [Profile]("), 100)
-        report.encode("utf-8")
+
+        # This is the largest configured change-row cap that fits the same body.
+        shown = sum(1 for line in report.splitlines() if line.startswith("| `[U:1:1"))
+        caps = (MAX_CHANGE_TABLE_ROWS, 100, 50, 25, 10, 5, 1)
+        largest_that_fits = next(
+            cap
+            for cap in caps
+            if len(report_module._render_body(info, cap, MAX_REMOVED_TABLE_ROWS).encode("utf-8")) <= MAX_REPORT_BYTES
+        )
+        self.assertEqual(shown, largest_that_fits)
 
     def test_the_closing_sentence_escapes_a_steamid_it_cannot_vouch_for(self):
         """Render canonical SteamIDs verbatim and escape other untrusted values.
@@ -1270,20 +1265,6 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         self.assertNotIn(hostile, sentence)
         for raw in ("@admin", "#1", "<b>"):
             self.assertNotIn(raw, sentence)
-
-    def test_report_uses_largest_change_row_cap_that_fits(self):
-        """Keep the largest configured change-row cap that fits this fixture."""
-        changes = [Change(f"[U:1:{1000 + n}]", "x" * 900, ("suspicious",), ("cheater",)) for n in range(200)]
-        info = self.info(changes, removed_upstream=tuple(f"[U:1:{5000 + n}]" for n in range(100)))
-        report = render_report(info)
-        shown = sum(1 for line in report.splitlines() if line.startswith("| `[U:1:1"))
-        caps = (MAX_CHANGE_TABLE_ROWS, 100, 50, 25, 10, 5, 1)
-        largest_that_fits = next(
-            cap
-            for cap in caps
-            if len(report_module._render_body(info, cap, MAX_REMOVED_TABLE_ROWS).encode("utf-8")) <= MAX_REPORT_BYTES
-        )
-        self.assertEqual(shown, largest_that_fits)
 
     def test_a_huge_demotion_table_shrinks_like_the_promotion_one(self):
         changes = [Change(f"[U:1:{2000 + n}]", "y" * 900, ("cheater",), (), kind="demote") for n in range(200)]
@@ -1539,11 +1520,6 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
             )
         self.assertNotIn("more entries not shown here", render_report(info))
 
-    def test_dry_run_note(self):
-        change = Change("[U:1:1]", "a", ("suspicious",), ("cheater",))
-        report = render_report(self.info([change], dry_run=True))
-        self.assertIn("**dry run**", report)
-
     def test_the_report_never_has_a_double_blank_line(self):
         """Markdown quality: blocks are separated by exactly one blank line."""
         changes = (
@@ -1662,13 +1638,23 @@ class RemovedFromVorobeyTableTests(_ReportInfoMixin, unittest.TestCase):
                     self.assertIn(markers[2], report)
 
     def test_closing_sentence_and_proof_note_are_always_last(self):
+        """Keep the proof note after the closing sentence, with or without a removed-ID table."""
         change = Change("[U:1:400]", "a", ("suspicious",), ("cheater",), ("https://x/1",))
-        report = render_report(self.info(changes=(change,), removed_upstream=("[U:1:5]",)))
-        lines = [line for line in report.splitlines() if line.strip()]
-        self.assertIn("Proof link", lines[-1])
-        self.assertIn("nothing else is modified.", lines[-2])
-        # The removed table precedes the closing sentence.
-        self.assertLess(report.index("| Profile Link | SteamHistory |"), report.index("nothing else is modified."))
+        cases = (("no removed IDs", ()), ("removed IDs", ("[U:1:5]",)))
+        for name, removed in cases:
+            with self.subTest(case=name):
+                report = render_report(self.info(changes=(change,), removed_upstream=removed))
+                lines = [line for line in report.splitlines() if line.strip()]
+                self.assertEqual(
+                    lines[-1],
+                    "Proof link comes from the Vorobey hackerpolice list and is shown for review only.",
+                )
+                self.assertIn("nothing else is modified.", lines[-2])
+                if removed:
+                    # The removed table precedes the closing sentence.
+                    self.assertLess(
+                        report.index("| Profile Link | SteamHistory |"), report.index("nothing else is modified.")
+                    )
 
     def test_closing_sentence_names_the_database_that_changed(self):
         change = Change("[U:1:400]", "a", ("suspicious",), ("cheater",))
@@ -2645,9 +2631,9 @@ class CapBoundaryTests(unittest.TestCase):
         # urlsplit raises on a malformed IPv6 authority; the target must not.
         self.assertIsNone(report_module._youtube_short_url("http://[::1youtube.com/watch?v=X"))
 
-    def test_shorten_is_exact_at_the_limit(self):
-        self.assertEqual(_shorten("abc", 3), "abc")
-        self.assertEqual(_shorten("abcd", 3), "abc…")
+    def test_shorten_preview_is_exact_at_the_limit(self):
+        self.assertEqual(_shorten_preview("abc", 3), "abc")
+        self.assertEqual(_shorten_preview("abcd", 3), "abc…")
 
     def test_evidence_links_are_exact_at_the_limit(self):
         prefix = "https://example.invalid/"
@@ -2832,12 +2818,11 @@ class UnreadableRowTests(_ReportInfoMixin, unittest.TestCase):
         self.assertIn("- Unusable IDs in Vorobey hackerpolice: `[U:1:-1]`, ...and 8 more", body)
         self.assertNotIn("&", body)
 
-    def test_nothing_unreadable_adds_no_line(self):
-        self.assertNotIn("Unusable ID", render_report(self.info(source_skipped=0)))
-
-    def test_a_count_with_no_examples_adds_no_line(self):
-        """Older callers pass only the count; the line must not appear empty."""
-        self.assertNotIn("Unusable ID", render_report(self.info(source_skipped=3)))
+    def test_unreadable_ids_without_examples_add_no_line(self):
+        """Avoid an empty line both for zero skips and count-only legacy callers."""
+        for name, count in (("none", 0), ("count only", 3)):
+            with self.subTest(case=name):
+                self.assertNotIn("Unusable ID", render_report(self.info(source_skipped=count)))
 
     def test_the_overflow_is_counted_not_printed(self):
         shown = tuple(f"bad{n}" for n in range(5))
@@ -2863,16 +2848,17 @@ class DatabaseWarningTests(_ReportInfoMixin, unittest.TestCase):
 
     WARNING = "[U:1:2002] is marked both 'cheater' and 'suspicious'"
 
-    def test_a_warning_is_published(self):
-        body = render_report(self.info(database_warnings=(self.WARNING,)))
-        self.assertIn("[!WARNING]", body)
-        self.assertIn("1 problem found in", body)
-        self.assertIn(self.WARNING, body)
+    def test_a_warning_and_no_change_message_share_the_database_heading_and_steamid(self):
+        """Keep the warning visible on the no-change path without splitting its SteamID.
 
-    def test_the_heading_names_the_database_the_same_way_the_rest_does(self):
-        """Every other block says "the Garou3299 database"; so does this one."""
+        Treating ``U:1:2002`` as a URI scheme would insert formatting into the
+        warning text; the full warning assertion keeps it intact.
+        """
         body = render_report(self.info(database_warnings=(self.WARNING,)))
+        self.assertIn("**No changes.**", body)
+        self.assertIn("[!WARNING]", body)
         self.assertIn("**1 problem found in the Garou3299 database.**", body)
+        self.assertIn(self.WARNING, body)
 
     def test_the_named_database_cannot_inject_markup(self):
         """The database label is derived from an untrusted file name."""
@@ -2887,18 +2873,6 @@ class DatabaseWarningTests(_ReportInfoMixin, unittest.TestCase):
         heading = next(line for line in render_report(info).splitlines() if "problem found in" in line)
         self.assertIn("&lt;b&gt;x database", heading)
         self.assertNotIn("<b>", heading)
-
-    def test_no_warnings_adds_nothing(self):
-        self.assertNotIn("[!WARNING]", render_report(self.info()))
-
-    def test_the_steamid_survives_rendering(self):
-        """_text() reads 'U:1:2002' as a URI scheme and fences part of it.
-
-        That mangles the one value a reader needs to find the row, so these
-        lines go through _code() instead.
-        """
-        body = render_report(self.info(database_warnings=(self.WARNING,)))
-        self.assertIn("[U:1:2002] is marked", body)
 
     def test_a_backtick_cannot_escape_the_code_span(self):
         """The database label may contain Markdown metacharacters."""
@@ -2981,12 +2955,6 @@ class DatabaseWarningTests(_ReportInfoMixin, unittest.TestCase):
             body,
         )
         self.assertNotIn("nothing was blocked", body)
-
-    def test_it_shows_up_even_when_there_is_nothing_else_to_report(self):
-        """The no-changes path returns early; the warning must survive it."""
-        body = render_report(self.info(database_warnings=(self.WARNING,)))
-        self.assertIn("**No changes.**", body)
-        self.assertIn("[!WARNING]", body)
 
     def test_an_over_long_warning_is_replaced_rather_than_published(self):
         """Redaction cannot inspect a value this long, so it publishes none of it."""

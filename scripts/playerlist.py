@@ -529,6 +529,22 @@ def _can_truncate_without_exposing_credentials(value: str, limit: int) -> bool:
     return _redact_diagnostic_preview(value, limit) == value[: limit + 1]
 
 
+def _shorten_preview(value: str, limit: int) -> str:
+    """Return a bounded text preview without exposing a truncated credential.
+
+    Values at or below ``limit`` are kept intact. For longer text, a redaction-
+    aware inspection checks the full input before display escaping; if the cut
+    is unsafe, return the fixed omission marker. A safe cut strips trailing
+    whitespace and appends an ellipsis, so the shortened result can be one
+    character longer than the cap.
+    """
+    if len(value) <= limit:
+        return value
+    if not _can_truncate_without_exposing_credentials(value, limit):
+        return _UNSAFE_TRUNCATION_PREVIEW
+    return value[:limit].rstrip() + "…"
+
+
 def _shown(value: Any) -> str:
     """Return a bounded preview so one malformed entry cannot flood logs or memory.
 

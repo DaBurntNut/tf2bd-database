@@ -26,8 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from playerlist import (
-    _UNSAFE_TRUNCATION_PREVIEW,
-    _can_truncate_without_exposing_credentials,
+    _shorten_preview,
     display_path,
     display_raw,
     join_with_and,
@@ -172,22 +171,6 @@ def _neutralize_characters(value: str) -> str:
     )
 
 
-def _shorten(value: str, limit: int) -> str:
-    """Keep a bounded preview, omitting values whose cut could expose a credential.
-
-    Trailing whitespace at the cut is stripped before the ellipsis is added.
-    The ellipsis is extra, so a shortened result can be one character longer
-    than ``limit``. Truncation happens before Markdown escaping, but only after
-    the full input is checked for recognized credentials; an unsafe boundary
-    returns a fixed omission marker instead of a partial secret.
-    """
-    if len(value) <= limit:
-        return value
-    if not _can_truncate_without_exposing_credentials(value, limit):
-        return _UNSAFE_TRUNCATION_PREVIEW
-    return value[:limit].rstrip() + "…"
-
-
 def _cell(value: str) -> str:
     """Make a string safe inside a Markdown table cell."""
     return _data_text(value, in_table=True).strip() or "-"
@@ -257,7 +240,7 @@ def _attributes_cell(attributes: Sequence[str]) -> str:
     contributed by one pathological attribute list.
     """
     shown = attributes[:MAX_ATTRIBUTE_CELLS]
-    cell = ", ".join(_code(_shorten(attribute, MAX_ATTRIBUTE_CHARS), in_table=True) for attribute in shown)
+    cell = ", ".join(_code(_shorten_preview(attribute, MAX_ATTRIBUTE_CHARS), in_table=True) for attribute in shown)
     hidden = len(attributes) - len(shown)
     if hidden:
         cell += f", and {_count(hidden)} more"
@@ -277,7 +260,7 @@ def _name_cell(change: Change) -> str:
     since the SteamID (and therefore the profile) is known even when the
     name is not; only an unusable SteamID renders as plain text.
     """
-    name = _shorten(change.name, MAX_NAME_CHARS)
+    name = _shorten_preview(change.name, MAX_NAME_CHARS)
     label = "UNKNOWN" if not name.strip() else _cell(name)
     url = steam_profile_url(change.steamid)
     if url is None:
@@ -492,7 +475,7 @@ def _evidence_cell(links: Sequence[str], omitted: int = 0) -> str:
             target = _youtube_short_url(link) or link
             rendered.append(_markdown_link(target, label))
         else:
-            preview = _shorten(safe_link, MAX_EVIDENCE_LINK_CHARS)
+            preview = _shorten_preview(safe_link, MAX_EVIDENCE_LINK_CHARS)
             if safe_link != link or _AUTOLINK_IN_TEXT.search(link):
                 rendered.append(_code(preview, in_table=True))
             else:
@@ -787,7 +770,7 @@ class RunInfo:
         stem = self.database_path.stem
         head, _, owner = stem.partition(".")
         name = owner if head == "playerlist" and owner else stem
-        name = _shorten(name, MAX_DATABASE_LABEL_CHARS)
+        name = _shorten_preview(name, MAX_DATABASE_LABEL_CHARS)
         return name[:1].upper() + name[1:]
 
 
@@ -998,7 +981,7 @@ def _removed_proof_lines(
         for value in change.removed_proofs:
             if len(rows) == limit:
                 break
-            rows.append(_row((_steamid_cell(change.steamid), _cell(_shorten(value, MAX_PROOF_CHARS)))))
+            rows.append(_row((_steamid_cell(change.steamid), _cell(_shorten_preview(value, MAX_PROOF_CHARS)))))
         if len(rows) == limit:
             break
     headline = (

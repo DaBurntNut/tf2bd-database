@@ -133,16 +133,6 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertEqual(source, SOURCE_URL)  # Report the I/O error as a skipped source.
         open_file.assert_called_once()  # The first local-source read failed before fallback.
 
-    def test_blob_url_is_only_derived_from_a_contents_api_url(self):
-        sha = "a" * 40
-        self.assertIsNone(sources._github_blob_url("https://api.github.com/repos/x/y/git/refs/main", sha))
-        self.assertIsNone(sources._github_blob_url("https://example.invalid/repos/x/y/contents/f.json", sha))
-        self.assertIsNone(sources._github_blob_url(SOURCE_API_URL, "not-a-sha"))
-        self.assertEqual(
-            sources._github_blob_url(SOURCE_API_URL, sha),
-            f"https://api.github.com/repos/Nocrex/Tom/git/blobs/{sha}",
-        )
-
     def test_running_the_module_as_a_script_uses_main(self):
         # Match the workflow's direct script invocation.
         output = io.StringIO()
@@ -171,12 +161,6 @@ class UntouchedPathTests(TempDirTestCase):
             sources._unwrap_github_contents_envelope({"encoding": "base64", "content": encoded}), b'{"players": []}'
         )
 
-    def test_redact_url_omits_a_url_it_cannot_parse(self):
-        # A malformed IPv6 literal makes urlsplit() raise; redaction must not
-        # crash or expose credentials from the malformed URL.
-        broken = "https://user:secret@[::1/list.json"
-        self.assertEqual(sources.redact_url(broken), "[malformed URL omitted]")
-
     def test_indirect_document_skips_a_candidate_that_is_not_a_playerlist(self):
         # Reject follow-up JSON that is neither a playerlist nor a base64
         # envelope.
@@ -202,29 +186,6 @@ class UntouchedPathTests(TempDirTestCase):
             self.assertRaises(SyncError),
         ):
             load_first_available_raw([SOURCE_API_URL])
-
-    def test_an_empty_username_still_hides_the_token(self):
-        """Redact basic-auth credentials even when the username is empty.
-
-        ``urlsplit`` returns ``""`` rather than ``None`` for this form. The
-        redactor must still remove the token and preserve any port number.
-        """
-        self.assertEqual(
-            sources.redact_url("https://:ghp_secret@example.invalid/list.json"),
-            "https://example.invalid/list.json",
-        )
-        # The empty-username case must also preserve a non-default port.
-        self.assertEqual(
-            sources.redact_url("https://:s3cret@example.invalid:8443/x"),
-            "https://example.invalid:8443/x",
-        )
-
-    def test_redact_url_keeps_the_port_and_drops_the_credentials(self):
-        self.assertEqual(
-            sources.redact_url("https://user:secret@example.invalid:8443/list.json"),
-            "https://example.invalid:8443/list.json",
-        )
-        self.assertNotIn("secret", sources.redact_url("https://user:secret@example.invalid/x"))
 
     def test_a_directory_that_cannot_be_fsynced_does_not_fail_the_write(self):
         # Some platforms cannot fsync directories. The atomic rename is already

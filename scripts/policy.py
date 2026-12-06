@@ -30,6 +30,7 @@ from playerlist import (
     Player,
     PlayerList,
     _can_truncate_without_exposing_credentials,
+    _shorten_preview,
     _shown,
     normalize_steamid,
     order_attributes,
@@ -133,11 +134,7 @@ def _shown_proof(value: Any) -> str:
     it with an omission marker.
     """
     text = value if isinstance(value, str) else _shown(value)
-    if len(text) <= MAX_REMOVED_PROOF_CHARS:
-        return text
-    if not _can_truncate_without_exposing_credentials(text, MAX_REMOVED_PROOF_CHARS):
-        return _UNSAFE_TRUNCATION_PREVIEW
-    return text[:MAX_REMOVED_PROOF_CHARS].rstrip() + "…"
+    return _shorten_preview(text, MAX_REMOVED_PROOF_CHARS)
 
 
 def _filter_racist_proofs(proofs: Any) -> list[str]:

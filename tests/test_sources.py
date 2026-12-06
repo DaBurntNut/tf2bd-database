@@ -101,18 +101,21 @@ class HackerpoliceIndexTests(unittest.TestCase):
                     document["file_info"] = file_info
                 self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "")
 
-    def test_a_date_shaped_substring_is_found_in_a_reformatted_title(self):
-        document = {"file_info": {"title": "Updated list on 2026-11-22 (version 7)"}, "players": []}
-        self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "2026-11-22")
+    def test_date_stamp_uses_the_shape_not_title_layout_or_calendar_validity(self):
+        """Find the first ASCII YYYY-MM-DD shape anywhere, without calendar validation."""
+        cases = (
+            ("reformatted title", "Updated list on 2026-11-22 (version 7)", "2026-11-22"),
+            ("non-calendar date", "Last update: 2026-02-31", "2026-02-31"),
+        )
+        for name, title, expected in cases:
+            with self.subTest(name=name):
+                document = {"file_info": {"title": title}, "players": []}
+                self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, expected)
 
     def test_a_date_uses_ascii_digits(self):
         title = "Updated list on \u0662\u0660\u0662\u0666-\u0661\u0661-\u0662\u0662"
         document = {"file_info": {"title": title}, "players": []}
         self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "")
-
-    def test_a_date_shaped_substring_is_not_calendar_validated(self):
-        document = {"file_info": {"title": "Last update: 2026-02-31"}, "players": []}
-        self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "2026-02-31")
 
     def test_what_could_not_be_read_is_kept_for_the_reader(self):
         """Unusable rows upstream are named, not just counted.
@@ -351,12 +354,23 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertEqual(len(document["players"]), 1)
                 self.assertEqual(calls, 2)
 
-    def test_redact_url_strips_credentials_only(self):
-        self.assertEqual(sources.redact_url("https://u:secret@h.example/x?y=1"), "https://h.example/x?y=1")
-        self.assertEqual(sources.redact_url("https://u:secret@[::1]/x"), "https://[::1]/x")
-        self.assertEqual(sources.redact_url("https://u:secret@[::1]:8443/x"), "https://[::1]:8443/x")
-        self.assertEqual(sources.redact_url("https://h.example:8443/x"), "https://h.example:8443/x")
-        self.assertEqual(sources.redact_url("playerlist.garou3299.json"), "playerlist.garou3299.json")
+    def test_redact_url_removes_userinfo_and_preserves_the_authority(self):
+        cases = (
+            ("https://u:secret@h.example/x?y=1", "https://h.example/x?y=1"),
+            ("https://u:secret@[::1]/x", "https://[::1]/x"),
+            ("https://u:secret@[::1]:8443/x", "https://[::1]:8443/x"),
+            ("https://:ghp_secret@example.invalid/list.json", "https://example.invalid/list.json"),
+            ("https://:s3cret@example.invalid:8443/x", "https://example.invalid:8443/x"),
+            (
+                "https://user:secret@example.invalid:8443/list.json",
+                "https://example.invalid:8443/list.json",
+            ),
+            ("https://h.example:8443/x", "https://h.example:8443/x"),
+            ("playerlist.garou3299.json", "playerlist.garou3299.json"),
+        )
+        for url, expected in cases:
+            with self.subTest(url=url):
+                self.assertEqual(sources.redact_url(url), expected)
 
     def test_all_unicode_format_characters_are_visible_in_url_output(self):
         """Future or rarely used format characters must not disguise targets."""
@@ -1651,6 +1665,10 @@ class SourceFetchTests(unittest.TestCase):
         # would point at an unrelated endpoint on the same trusted host.
         self.assertIsNone(sources._github_blob_url("https://api.github.com/repos/o/r/git/blobs/x", "a" * 40))
         self.assertIsNone(sources._github_blob_url("https://api.github.com/o/r/contents/x.json", "a" * 40))
+        self.assertEqual(
+            sources._github_blob_url(self.API_URL, "a" * 40),
+            "https://api.github.com/repos/Nocrex/Tom/git/blobs/" + "a" * 40,
+        )
         self.assertEqual(
             sources._github_blob_url(self.API_URL, "c" * 64),
             "https://api.github.com/repos/Nocrex/Tom/git/blobs/" + "c" * 64,

@@ -20,7 +20,6 @@ import io
 import json
 import logging
 import os
-import random
 import runpy
 import tempfile
 import unittest
@@ -496,18 +495,14 @@ class WorkflowEditTests(unittest.TestCase):
         with self.assertRaises(SyncError):
             checker.current_series(WORKFLOW + '\nenv:\n  PYTHON_VERSION: "3.13"\n')
 
-    def test_the_rewrite_changes_exactly_one_line(self):
+    def test_the_rewrite_changes_only_the_major_minor_pin_line(self):
+        """Patch releases remain automatic; only the Python series is rewritten."""
         updated = checker.rewrite_version(WORKFLOW, "3.14")
         before, after = WORKFLOW.splitlines(), updated.splitlines()
         self.assertEqual(len(before), len(after))
         differing = [index for index, (old, new) in enumerate(zip(before, after, strict=True)) if old != new]
         self.assertEqual(len(differing), 1)
         self.assertEqual(after[differing[0]], '  PYTHON_VERSION: "3.14"')
-
-    def test_the_rewrite_writes_two_numbers_and_never_a_patch(self):
-        """Pinning the patch would stop security releases arriving on their own."""
-        updated = checker.rewrite_version(WORKFLOW, "3.14")
-        self.assertIn('PYTHON_VERSION: "3.14"', updated)
         self.assertNotRegex(updated, r'PYTHON_VERSION: "\d+\.\d+\.\d+"')
 
     def test_the_rewrite_refuses_a_file_it_cannot_identify(self):
@@ -636,27 +631,11 @@ class ComparisonTests(unittest.TestCase):
         """With no differing character, the offset is where one text ran out."""
         old = self.REPORT
         new = self.REPORT.rstrip("\n")
-        shorter = len(checker.mask_clock(new, "proposed"))
+        masked_old = checker.mask_clock(old, "current")
+        masked_new = checker.mask_clock(new, "proposed")
         lines = checker.compare_reports(old, new)
-        self.assertIn(f"  first difference at character {shorter}", lines)
-
-    def test_the_readable_diff_is_only_ever_a_nicety(self):
-        """The verdict must not depend on difflib producing output.
-
-        ``splitlines(keepends=True)`` round-trips exactly, so two texts with
-        equal line lists are equal texts -- which is what lets an empty diff
-        be replaced by a description instead of being trusted.
-        """
-        alphabet = "ab\n\r\u2028\u2029\u000b\u000c\u0085 "
-        random.seed(20261114)
-        for _ in range(2000):
-            text = "".join(random.choice(alphabet) for _ in range(random.randrange(12)))
-            self.assertEqual("".join(text.splitlines(keepends=True)), text)
-
-    def test_the_description_points_at_the_offset(self):
-        diff = checker.compare_reports(self.REPORT, self.REPORT.rstrip("\n"))
-        self.assertTrue(any("first difference at character" in line for line in diff))
-        self.assertTrue(any("lengths:" in line for line in diff))
+        self.assertIn(f"  first difference at character {len(masked_new)}", lines)
+        self.assertIn(f"  lengths: current {len(masked_old)}, proposed {len(masked_new)}", lines)
 
 
 def _command_args(default_workflow: Path, default_pins: Path, **overrides: object) -> argparse.Namespace:

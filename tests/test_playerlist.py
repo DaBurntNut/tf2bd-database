@@ -1436,17 +1436,15 @@ class DeclaredSchemaTests(unittest.TestCase):
     def test_declared_schema_steamid_digits_are_ascii(self):
         self.assertIsNone(playerlist_module.SCHEMA_STEAMID.fullmatch("[U:1:١٢٣]"))
 
-    def test_the_rejected_spelling_warning_names_the_spelling_to_change(self):
-        """Include the stored spelling and expected canonical form in the warning.
-
-        The diagnostic must distinguish the rejected legacy spelling from the
-        normalized SteamID it recommends.
-        """
-        warnings = self._only_warnings({"steamid": "STEAM_0:0:250", "attributes": ["cheater"]})
-        self.assertEqual(
-            warnings,
-            ["'STEAM_0:0:250' stores a steamid the declared schema rejects, expected [U:1:500]"],
-        )
+    def test_rejected_steamid_warnings_name_the_original_and_canonical_forms(self):
+        """Include each stored legacy spelling and its normalized player ID."""
+        for spelling, canonical in (("STEAM_0:0:250", "[U:1:500]"), ("STEAM_0:1:123", "[U:1:247]")):
+            with self.subTest(spelling=spelling):
+                warnings = self._only_warnings({"steamid": spelling, "attributes": ["cheater"]})
+                self.assertEqual(
+                    warnings,
+                    [f"'{spelling}' stores a steamid the declared schema rejects, expected {canonical}"],
+                )
 
     def test_the_canonical_spellings_are_not_flagged(self):
         for spelling in ("[U:1:123]", "[U:1:123:2]", 76561197960531246):
@@ -1474,10 +1472,6 @@ class DeclaredSchemaTests(unittest.TestCase):
                 result = validate({"players": [{"steamid": spelling, "attributes": ["cheater"]}]})
                 self.assertEqual(len(result.errors), 1, result.errors)
                 self.assertEqual(result.warnings, [], "the error already covers this field")
-
-    def test_a_steamid_warning_names_the_canonical_form_to_use(self):
-        (warning,) = self._only_warnings({"steamid": "STEAM_0:1:123", "attributes": ["cheater"]})
-        self.assertIn("expected [U:1:247]", warning)
 
     def test_last_seen_must_carry_an_integer_time(self):
         for last_seen in ({"player_name": "x"}, {"time": "1"}, {"time": 1.5}, {"time": True}, {"time": None}):
