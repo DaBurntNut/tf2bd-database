@@ -97,8 +97,9 @@ class SyncError(Exception):
     """An expected sync failure that can be reported to an operator.
 
     ``details`` holds itemized context behind a summary such as "the file has
-    3 problems." Callers attach those lines; the sync CLI includes them in its
-    log and job summary, while other callers may report only the summary.
+    3 problems." The sync CLI passes these lines to its best-effort failure
+    summary. Logging of individual details is handled by the code that detects
+    the failure; other callers may report only the summary.
     """
 
     def __init__(self, *args: object, details: Sequence[str] = ()) -> None:
