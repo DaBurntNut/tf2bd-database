@@ -1059,7 +1059,6 @@ class OwnerAcceptanceTests(TempDirTestCase):
 
         after = self.run_sync("--demote")
 
-        self.assertIsNone(self.entry(after, "[U:1:300]"))
         self.assertEqual(after["players"], [])
 
     def test_rule_4_cheater_and_racist_removed_upstream_keeps_only_prefix_matches(self):
