@@ -310,7 +310,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          # Checkout credentials are disabled. Configure Git auth only for this publisher.
+          # Checkout credentials are disabled. Configure a Git credential helper
+          # for this publisher; the helper configuration remains after the step.
           gh auth setup-git --hostname github.com
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"

@@ -107,8 +107,9 @@ MAX_SUMMARY_DETAILS = 20
 # Snapshot-relative safeguard: require both a minimum count and fraction.
 MASS_DEMOTION_MIN_IDS = 50
 MASS_DEMOTION_MAX_FRACTION = 0.2
-# Local-impact safeguard: prevent demoting a large share of snapshot-backed
-# cheater entries, even when the removals are a small fraction of the snapshot.
+# Local-impact safeguard: without an override, veto demotions when the local
+# count reaches its minimum and the fraction exceeds its limit, even if upstream
+# removals are a small fraction of the snapshot.
 MASS_DEMOTION_MAX_DATABASE_FRACTION = 0.25
 MASS_DEMOTION_MIN_DATABASE_IDS = 5
 
@@ -347,9 +348,8 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
         try:
             target = path.resolve(strict=False)
         except RuntimeError as exc:
-            # ``resolve`` reports a symlink LOOP as RuntimeError, which is not an OSError.
-            # Convert it so the caller's error handling names the file instead of
-            # letting a RuntimeError escape as a traceback mid-write.
+            # Some pathlib versions report a symlink loop as RuntimeError.
+            # Convert it to an OSError so the caller can report the write failure.
             raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), os.fspath(path)) from exc
     # Use unique, short temp names to avoid collisions and keep long basenames valid.
     fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".tf2bd-sync-", suffix=".tmp")
@@ -846,7 +846,7 @@ def run(args: argparse.Namespace) -> int:
             raise SyncError(write_error_message(f"report {display_path(args.report)}", error_reason(exc))) from exc
 
     # Write the database before advancing the snapshot; skipped demotions remain candidates.
-    # Safe snapshot-only changes still refresh the baseline.
+    # A permitted snapshot-only change refreshes the baseline outside dry runs.
     write_database(database_path, rendered, modified=modified, dry_run=args.dry_run)
     _log_outcome(changes, database_path, modified=modified, dry_run=args.dry_run)
     if update_snapshot:

@@ -326,8 +326,8 @@ jobs:
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
-          # Checkout credentials are disabled. Configure token-backed Git
-          # access only in this publishing fallback, after all test tools ran.
+          # Checkout credentials are disabled. Configure a Git credential helper
+          # after the test tools run; its configuration remains after this step.
           gh auth setup-git --hostname github.com
 
           git config user.name "github-actions[bot]"

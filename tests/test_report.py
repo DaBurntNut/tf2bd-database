@@ -156,8 +156,8 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         self.assertEqual(row.count("|") - row.count("\\|"), 7)
         self.assertIn("sus\\|picious", row)
         self.assertIn("a\\|b", row)
-        # The third cell built from a bare string. A canonical SteamID cannot
-        # hold a pipe, but the cell does not get to assume its input was clean.
+        # Exercise the SteamID cell directly with a pipe, even though a
+        # canonical SteamID cannot contain one.
         self.assertEqual(report_module._steamid_cell("a|b"), "`a\\|b`")
 
     def test_the_body_rebuilds_both_change_lists_if_either_is_missing(self):
@@ -456,10 +456,9 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
             elif line.startswith("| `["):
                 self.assertEqual(cells(line), header_cells, line)
                 compared += 1
-        # Without this the test passes on a report that renders no rows at all:
-        # every assertion above lives inside the loop. Three changes went in, so
-        # three rows must have come back out.
-        self.assertEqual(compared, 3, "expected a row per change; the table lost rows")
+        # Without this, a report with no matching rows would pass the loop.
+        # The fixture supplies one promotion, one demotion, and one upstream removal.
+        self.assertEqual(compared, 3, "expected a row for each fixture entry; the table lost rows")
 
     def test_unusable_steamid_renders_name_without_a_link(self):
         changes = (Change(steamid="nope", name="someone", before=("suspicious",), after=("cheater",)),)
