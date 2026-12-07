@@ -416,7 +416,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         report = render_report(
             self.info(source="https://user:secret@example.invalid/list.json?token=ghp_SECRET&ref=main")
         )
-        # Escape '&' and '_' so URL data cannot introduce Markdown formatting.
+        # Escape '&' so the URL cannot introduce a character reference.
         self.assertIn("- Fetched from: https://example.invalid/list.json?token=REDACTED&amp;ref=main", report)
         self.assertNotIn("secret", report)
         self.assertNotIn("ghp_SECRET", report)
