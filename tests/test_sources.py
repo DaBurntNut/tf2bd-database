@@ -1466,12 +1466,12 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("REDACTED", str(raised.exception))
 
     def test_an_unrepresentable_path_is_refused_cleanly(self):
-        """A path the OS cannot even encode must not escape as ValueError.
+        """Handle paths that cannot be passed to filesystem operations.
 
-        ``os`` raises ValueError (not OSError) for an embedded NUL or a lone
-        surrogate, and every reader here documents "raises PlayerListError /
-        SyncError". One ValueError percolating out of a path helper would turn
-        a clean refusal into a traceback.
+        An embedded NUL is reported as a read error by both readers. A snapshot
+        path containing an unencodable surrogate is treated as a missing
+        baseline, and the path-alias check returns false for the NUL path.
+        None of these cases should propagate a ValueError to the caller.
         """
         bad = "a\x00b.json"
         with self.assertRaises(PlayerListError):
