@@ -2529,7 +2529,7 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertNotIn("No such file", message)
 
     def test_a_windows_drive_path_is_still_a_local_file(self):
-        """A single letter before the colon is a drive, never a scheme."""
+        """Treat this Windows drive path as local, not as an unsupported URL."""
         with self.assertRaises(SyncError) as caught:
             sources._read_bytes("C:\\lists\\playerlist.json")
         self.assertIn("cannot read", str(caught.exception))

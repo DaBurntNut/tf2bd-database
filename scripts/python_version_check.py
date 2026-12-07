@@ -412,10 +412,10 @@ def _series_with_latest_patch(decision: Decision, series: str) -> str:
 def render_report(decision: Decision, checked_at: str) -> str:
     """Render the proposal or hold report, including support verdicts.
 
-    The target is the newest newer stable series supported by all pinned
-    tools. When no target qualifies but a newer series exists, the table shows
-    support for the newest candidate. If no newer stable series is available,
-    the report omits the table.
+    The target is the newest stable series above the current pin that all
+    pinned tools declare support for. When no target qualifies but a newer
+    series exists, the table shows support for the newest candidate. If no
+    newer stable series is available, the report omits the table.
     """
     measured = decision.target or decision.candidate
     lines = [
