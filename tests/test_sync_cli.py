@@ -598,38 +598,36 @@ class ValidationLoggingTests(unittest.TestCase):
         Without an explicit flush, the outcome lines ("Updated N entries ...")
         reached the reader BEFORE the summary they refer to.
         """
-        flushed = []
-        real_stdout = sys.stdout
-        try:
-            with mock.patch.object(sys, "stdout", new_callable=io.StringIO) as fake_out:
-                fake_out.flush = lambda: flushed.append("flush")
-                with (
-                    tempfile.TemporaryDirectory() as tmp,
-                    contextlib.redirect_stderr(io.StringIO()),
-                ):
-                    root = Path(tmp)
-                    (root / "db.json").write_text(
-                        dumps({"players": [player("[U:1:100]", ["suspicious"])]}), encoding="utf-8"
-                    )
-                    (root / "up.json").write_text(
-                        dumps({"players": [player("[U:1:100]", ["cheater"])]}), encoding="utf-8"
-                    )
-                    code = main(
-                        [
-                            "--database",
-                            str(root / "db.json"),
-                            "--snapshot",
-                            str(root / "snap.json"),
-                            "--source",
-                            str(root / "up.json"),
-                            "--dry-run",
-                            "-q",
-                        ]
-                    )
-        finally:
-            sys.stdout = real_stdout
+        events = []
+
+        def log_info(message, *_args, **_kwargs):
+            if message == "Dry run: would update %s in %s.":
+                events.append("outcome")
+
+        with (
+            mock.patch.object(sys, "stdout", new_callable=io.StringIO) as fake_out,
+            mock.patch.object(sync_module.LOGGER, "info", side_effect=log_info),
+            tempfile.TemporaryDirectory() as tmp,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            fake_out.flush = lambda: events.append("flush")
+            root = Path(tmp)
+            (root / "db.json").write_text(dumps({"players": [player("[U:1:100]", ["suspicious"])]}), encoding="utf-8")
+            (root / "up.json").write_text(dumps({"players": [player("[U:1:100]", ["cheater"])]}), encoding="utf-8")
+            code = main(
+                [
+                    "--database",
+                    str(root / "db.json"),
+                    "--snapshot",
+                    str(root / "snap.json"),
+                    "--source",
+                    str(root / "up.json"),
+                    "--dry-run",
+                ]
+            )
         self.assertEqual(code, 0)
-        self.assertEqual(flushed, ["flush"])
+        self.assertIn("## Vorobey hackerpolice sync", fake_out.getvalue())
+        self.assertEqual(events, ["flush", "outcome"])
 
     def test_validation_messages_are_not_escaped_twice(self):
         """An escaped newline must stay a two-character escape, not become ``\\\\n``.
