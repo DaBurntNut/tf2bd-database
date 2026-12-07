@@ -336,19 +336,24 @@ class BadInputTests(unittest.TestCase):
                 self.assertIn("RecursionError", caught, f"{where} parses JSON without catching RecursionError")
                 self.assertIn("ValueError", caught, f"{where} parses JSON without catching ValueError")
 
-    def test_pypi_metadata_without_info_is_an_error(self):
-        with self.assertRaises(SyncError):
-            checker.supported_series({}, "ruff")
+    def test_malformed_pypi_metadata_is_an_error(self):
+        cases = (
+            ("metadata is not an object", [], "no object"),
+            ("metadata has no info object", {}, "no release info"),
+        )
+        for case, metadata, expected in cases:
+            with self.subTest(case=case), self.assertRaises(SyncError) as caught:
+                checker.supported_series(metadata, "ruff")
+            self.assertIn(expected, str(caught.exception))
 
-    def test_pypi_metadata_that_is_not_an_object_is_an_error(self):
-        with self.assertRaises(SyncError):
-            checker.supported_series([], "ruff")
-
-    def test_non_string_classifiers_do_not_crash_the_check(self):
-        self.assertEqual(checker.supported_series({"info": {"classifiers": [None, 3, "x"]}}, "ruff"), frozenset())
-
-    def test_classifiers_that_are_not_a_list_read_as_no_support(self):
-        self.assertEqual(checker.supported_series({"info": {"classifiers": "3.14"}}, "ruff"), frozenset())
+    def test_malformed_classifier_data_means_no_support(self):
+        cases = (
+            ("classifiers is not a list", {"info": {"classifiers": "3.14"}}),
+            ("classifier entries are not strings", {"info": {"classifiers": [None, 3, "x"]}}),
+        )
+        for case, metadata in cases:
+            with self.subTest(case=case):
+                self.assertEqual(checker.supported_series(metadata, "ruff"), frozenset())
 
     def test_implementation_classifiers_are_not_mistaken_for_versions(self):
         metadata = {
@@ -366,21 +371,25 @@ class BadInputTests(unittest.TestCase):
         with self.assertRaisesRegex(SyncError, "could not parse the pins file as TOML"):
             checker.pinned_tools("[dependency-groups]\nci = [\n")
 
-    def test_a_missing_dependency_group_is_an_error(self):
-        with self.assertRaises(SyncError):
-            checker.pinned_tools("[tool.ruff]\nline-length = 120\n")
-
-    def test_a_missing_or_malformed_ci_group_is_an_error(self):
-        for config in (
-            "[dependency-groups]\nother = []\n",
-            "[dependency-groups]\nci = 'not an array'\n",
-        ):
-            with self.subTest(config=config), self.assertRaisesRegex(SyncError, "ci dependency group as an array"):
+    def test_ci_dependency_group_must_exist_and_contain_pins(self):
+        cases = (
+            (
+                "missing dependency-groups table",
+                "[tool.ruff]\nline-length = 120\n",
+                "dependency-groups table",
+            ),
+            ("missing ci array", "[dependency-groups]\nother = []\n", "ci dependency group as an array"),
+            (
+                "ci is not an array",
+                "[dependency-groups]\nci = 'not an array'\n",
+                "ci dependency group as an array",
+            ),
+            ("empty ci array", "[dependency-groups]\nci = []\n", "ci dependency group pins no tools"),
+        )
+        for case, config, expected in cases:
+            with self.subTest(case=case), self.assertRaises(SyncError) as caught:
                 checker.pinned_tools(config)
-
-    def test_an_empty_dependency_group_is_an_error(self):
-        with self.assertRaises(SyncError):
-            checker.pinned_tools("[dependency-groups]\nci = [\n]\n")
+            self.assertIn(expected, str(caught.exception))
 
     def test_a_requirement_it_cannot_read_stops_the_check(self):
         """Malformed or unsupported requirement syntax must stop the check.

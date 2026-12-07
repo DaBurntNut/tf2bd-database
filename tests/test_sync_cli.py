@@ -235,30 +235,6 @@ class UntouchedPathTests(TempDirTestCase):
         sync_module._atomic_write_bytes(target, b"long name\n")
         self.assertEqual(target.read_bytes(), b"long name\n")
 
-    def test_no_at_risk_ids_is_never_a_mass_removal(self):
-        """Skip the database-relative proportion when its denominator is zero.
-
-        The guard requires a nonzero at-risk population. The second case uses a
-        positive denominator and confirms that the minimum count can still
-        trigger the threshold.
-        """
-        self.assertFalse(
-            sync_module._looks_like_mass_removal(
-                removed=0,
-                baseline=0,
-                to_demote=sync_module.MASS_DEMOTION_MIN_DATABASE_IDS,
-                at_risk=0,
-            )
-        )
-        self.assertTrue(
-            sync_module._looks_like_mass_removal(
-                removed=0,
-                baseline=0,
-                to_demote=sync_module.MASS_DEMOTION_MIN_DATABASE_IDS,
-                at_risk=1,
-            )
-        )
-
     def test_a_zero_file_descriptor_is_still_closed(self):
         """File descriptor 0 is valid and can be allocated when stdin is closed.
 
@@ -862,28 +838,29 @@ class StepOutputTests(unittest.TestCase):
     check that PR and commit steps honor that output.
     """
 
-    def run_sync(self, *, database, snapshot, source, dry_run=False, demote=False):
-        outputs = run_sync_and_read_outputs(
+    def run_sync(self, *, database, snapshot, source, dry_run=False, demote=False) -> dict[str, str]:
+        return run_sync_and_read_outputs(
             database=database, snapshot=snapshot, source=source, dry_run=dry_run, demote=demote
         )
-        self.assertIsNotNone(outputs)
-        return outputs
 
-    def test_a_database_only_change_sets_changed_output(self):
-        database = dumps({"players": [player("[U:1:1]", ["suspicious"])]})
+    def test_a_change_to_either_data_file_sets_changed_output(self):
         upstream = dumps({"players": [player("[U:1:1]", ["cheater"])]})
-        values = self.run_sync(database=database, snapshot=upstream, source=upstream)
-        self.assertEqual(values["changed"], "true")
-        self.assertEqual(values["modified"], "true")
-        self.assertEqual(values["snapshot_changed"], "false")
-
-    def test_a_snapshot_only_change_sets_changed_output(self):
-        database = dumps({"players": [player("[U:1:1]", ["cheater"])]})
-        upstream = dumps({"players": [player("[U:1:1]", ["cheater"])]})
-        values = self.run_sync(database=database, snapshot=dumps({"players": []}), source=upstream)
-        self.assertEqual(values["changed"], "true")
-        self.assertEqual(values["modified"], "false")
-        self.assertEqual(values["snapshot_changed"], "true")
+        cases = (
+            (
+                "database only",
+                dumps({"players": [player("[U:1:1]", ["suspicious"])]}),
+                upstream,
+                "true",
+                "false",
+            ),
+            ("snapshot only", upstream, dumps({"players": []}), "false", "true"),
+        )
+        for case, database, snapshot, modified, snapshot_changed in cases:
+            with self.subTest(case=case):
+                values = self.run_sync(database=database, snapshot=snapshot, source=upstream)
+                self.assertEqual(values["changed"], "true")
+                self.assertEqual(values["modified"], modified)
+                self.assertEqual(values["snapshot_changed"], snapshot_changed)
 
     def test_a_dry_run_keeps_changed_output_false(self):
         database = dumps({"players": [player("[U:1:1]", ["suspicious"])]})

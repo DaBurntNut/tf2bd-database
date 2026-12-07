@@ -117,9 +117,16 @@ class MassDemotionGuardTests(unittest.TestCase):
         self.assertIn("candidate removals exceed the mass-demotion safety thresholds", note)
 
     def test_the_database_guard_needs_something_to_guard(self):
-        # With no demotable entries there is nothing to protect, so the
-        # database-relative rule does not trigger; only the snapshot rule applies.
-        self.assertFalse(sync_module._looks_like_mass_removal(40, 5574, 0, 0))
+        # A positive removal count cannot trigger a database-relative fraction
+        # when its denominator is zero; the snapshot rule still applies alone.
+        self.assertFalse(
+            sync_module._looks_like_mass_removal(
+                removed=40,
+                baseline=5574,
+                to_demote=sync_module.MASS_DEMOTION_MIN_DATABASE_IDS,
+                at_risk=0,
+            )
+        )
         self.assertTrue(sync_module._looks_like_mass_removal(2000, 5574, 0, 0))
 
     def test_removals_beyond_the_demotable_count_are_still_measured(self):
