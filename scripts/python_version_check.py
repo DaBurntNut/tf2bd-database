@@ -180,8 +180,9 @@ def newest_releases(manifest: object) -> dict[str, str]:
 def supported_series(metadata: object, tool: str) -> frozenset[str]:
     """Return the Python series named by a PyPI release's support classifiers.
 
-    Missing or non-list classifier data yields an empty set; malformed entries
-    are ignored, so they cannot qualify a tool as supporting a series.
+    A missing or non-list ``classifiers`` field yields an empty set; malformed
+    entries are ignored. A non-object response or missing/non-object ``info``
+    raises ``SyncError`` instead.
     """
     if not isinstance(metadata, dict):
         raise SyncError(f"PyPI returned no object for {tool}")
@@ -388,7 +389,11 @@ def gather(workflow_text: str, config_text: str, fetch: Fetch) -> Decision:
 
 
 def _running(decision: Decision, series: str) -> str:
-    """``3.14`` -> ``3.14 (running 3.14.10)`` when the patch is known."""
+    """Format a series with its newest manifest patch, if available.
+
+    The "running" label describes the patch selected from the manifest; this
+    helper does not inspect the interpreter actually running the checker.
+    """
     release = decision.releases.get(series)
     return f"`{series}` (running {release})" if release else f"`{series}`"
 

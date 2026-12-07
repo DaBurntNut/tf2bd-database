@@ -657,13 +657,14 @@ def _can_truncate_without_exposing_credentials(value: str, limit: int) -> bool:
 
 
 def _shorten_preview(value: str, limit: int) -> str:
-    """Return a bounded text preview without exposing a truncated credential.
+    """Return a bounded preview, omitting cuts that may expose credentials.
 
-    Values at or below ``limit`` are kept intact. For longer text, a redaction-
-    aware inspection checks the full input before display escaping; if the cut
-    is unsafe, return the fixed omission marker. A safe cut strips trailing
-    whitespace and appends an ellipsis, so the shortened result can be one
-    character longer than the cap.
+    Values at or below ``limit`` are kept intact. For longer text, inspect the
+    preview and selected patterns beyond its boundary before display escaping;
+    return an omission marker if the cut cannot be shown safely. This bounded,
+    pattern-based check cannot identify every possible secret. Otherwise, strip
+    trailing whitespace and append an ellipsis, which can make the result one
+    character longer than the limit.
     """
     if len(value) <= limit:
         return value
@@ -808,8 +809,9 @@ def _open_regular_file_descriptor(path: Path, flags: int, mode: int = 0o666) -> 
     """Open and verify a regular-file descriptor, adding portable nonblocking flags.
 
     Check the path before opening and the descriptor afterward to reject special
-    files and close the path-replacement race. ``mode`` is passed only with
-    ``O_CREAT``; the caller owns and must close the returned descriptor.
+    files, including one substituted between the two checks. This does not
+    guarantee the path still names the same regular file. ``mode`` is passed
+    only with ``O_CREAT``; the caller owns and must close the descriptor.
     """
     try:
         path_status = path.stat()
@@ -834,9 +836,10 @@ def _open_regular_file_descriptor(path: Path, flags: int, mode: int = 0o666) -> 
 def read_bounded_regular_file(path: Path, max_bytes: int) -> bytes:
     """Read at most ``max_bytes + 1`` from a regular file, without blocking on a FIFO.
 
-    The path and opened descriptor are both checked: the path could be replaced
-    after ``stat()``, and a FIFO must never block the open. A device or FIFO is
-    not a database/source file; refusing it avoids a hang or side effect.
+    The path and opened descriptor are both checked because the path could be
+    replaced after ``stat()``. Nonblocking mode prevents a substituted FIFO from
+    hanging the open where the platform supports it; the descriptor check also
+    rejects special files before reading.
     """
     fd = _open_regular_file_descriptor(path, os.O_RDONLY)
     try:
@@ -1143,7 +1146,7 @@ def strict_json_loads(raw: str | bytes) -> Any:
     JSON syntax errors, duplicate-key rejections, and strict-number rejections
     raise ``ValueError`` (including ``JSONDecodeError``, its subclass). Excessive
     nesting can raise ``RecursionError`` instead, so callers translating parse
-    errors handle both. Listing ``JSONDecodeError`` separately would be redundant.
+    errors handle both.
     """
     return json.loads(
         raw,
@@ -1338,11 +1341,9 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
 def _warn_contradictory(result: ValidationResult, examples: list[str], total: int) -> None:
     """Report the total contradictory entries with a bounded ID list.
 
-    One warning per entry repeated the same two sentences of explanation down
-    the page -- in the log, and again as a bullet each in the pull request --
-    while the only part that differed was the SteamID. Validation retains only
-    the first ``MAX_CONTRADICTION_IDS`` IDs; any remainder is counted in the
-    same warning instead of extending an unbounded list.
+    Group the findings into one warning to avoid repeating the explanation for
+    each entry. Validation retains only the first ``MAX_CONTRADICTION_IDS`` IDs;
+    any remainder is counted in the same warning.
     """
     if not total:
         return

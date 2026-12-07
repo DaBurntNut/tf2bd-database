@@ -127,7 +127,6 @@ class NormalizeSteamIdTests(unittest.TestCase):
         self.assertEqual(normalize_steamid("STEAM_1:1:865008"), "[U:1:1730017]")
         self.assertEqual(normalize_steamid("76561197961995745"), "[U:1:1730017]")
         self.assertEqual(normalize_steamid(76561197961995745), "[U:1:1730017]")
-        self.assertEqual(normalize_steamid("https://steamcommunity.com/profiles/76561197961995745"), "[U:1:1730017]")
 
     def test_profile_url_must_be_a_complete_steamcommunity_permalink(self):
         valid = (
@@ -1337,8 +1336,6 @@ class ValidateTests(unittest.TestCase):
             with self.subTest(proof=proof):
                 result = validate({"players": [{"steamid": "[U:1:1]", "attributes": ["cheater"], "proof": proof}]})
                 self.assertTrue(any("malformed 'proof'" in error for error in result.errors))
-        result = validate({"players": [{"steamid": "[U:1:1]", "attributes": ["cheater"]}]})
-        self.assertFalse(any("malformed 'proof'" in error for error in result.errors))
 
     def test_non_string_attribute_is_an_error_not_a_crash(self):
         result = validate({"players": [{"steamid": "[U:1:1]", "attributes": ["cheater", ["racist"]]}]})

@@ -189,8 +189,9 @@ class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
     request (except ``Content-Length`` and ``Content-Type``). Strip the listed
     authentication and cookie headers when the target's hostname or effective
     port differs; do not block an otherwise valid HTTPS redirect. The fetcher
-    configures no application credentials or cookies today, but this guard
-    prevents future credentials from reaching a different endpoint.
+    configures no application credentials or cookies today. This guard covers
+    only the listed headers; it does not inspect redirect URLs or other headers
+    for credentials.
     """
 
     def redirect_request(

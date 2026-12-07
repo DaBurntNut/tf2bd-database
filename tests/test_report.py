@@ -2374,6 +2374,7 @@ class CapBoundaryTests(unittest.TestCase):
             "m",
             "s",
             "hms",
+            "abc",
             "1:30",
             "1m2h",
             "1h1h1s",
@@ -2390,6 +2391,7 @@ class CapBoundaryTests(unittest.TestCase):
             "1 30",
             "1h 30m",
             "42s evil",
+            "42s%20evil",
             "42s%0A",
             "1e3",
             # Digits outside ASCII. re.ASCII keeps \d from matching these, so
@@ -2441,19 +2443,6 @@ class CapBoundaryTests(unittest.TestCase):
             with self.subTest(link=link):
                 self.assertEqual(report_module._youtube_short_url(link), expected)
 
-    def test_only_a_real_timestamp_survives_the_rewrite(self):
-        # Invalid t=/start= values must not be copied into the rewritten link, and
-        # unrelated query keys must not be retained with a valid timestamp.
-        for link in (
-            "https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=abc",
-            "https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=",
-            "https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=42s%20evil",
-        ):
-            with self.subTest(link=link):
-                self.assertEqual(report_module._youtube_short_url(link), "https://youtu.be/DXQ5gEDIhzE")
-        mixed = "https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=42s&si=vZ4JnwKUJCx6a1dk&list=PLabc"
-        self.assertEqual(report_module._youtube_short_url(mixed), "https://youtu.be/DXQ5gEDIhzE?t=42s")
-
     def test_a_share_tag_is_dropped_from_every_youtube_spelling(self):
         """``si=`` identifies a share, not evidence, so it never survives.
 
@@ -2476,6 +2465,10 @@ class CapBoundaryTests(unittest.TestCase):
             ("https://youtu.be/DXQ5gEDIhzE?t=326&si=oqg7fzNwpk9ivsOm", "https://youtu.be/DXQ5gEDIhzE?t=326"),
             ("https://youtu.be/DXQ5gEDIhzE?t=326", "https://youtu.be/DXQ5gEDIhzE?t=326"),
             ("https://youtu.be/DXQ5gEDIhzE?t=326#t=326", "https://youtu.be/DXQ5gEDIhzE?t=326"),
+            (
+                "https://www.youtube.com/watch?v=DXQ5gEDIhzE&t=42s&si=vZ4JnwKUJCx6a1dk&list=PLabc",
+                "https://youtu.be/DXQ5gEDIhzE?t=42s",
+            ),
         ):
             with self.subTest(link=link):
                 self.assertEqual(report_module._youtube_short_url(link), expected)

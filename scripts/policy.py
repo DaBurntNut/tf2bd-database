@@ -64,7 +64,7 @@ MAX_EVIDENCE_LINKS = 10
 # The report displays at most 100 removed-proof rows. Keep only that many
 # examples in each change record and count every later value without retaining it.
 MAX_REMOVED_PROOF_EXAMPLES = 100
-# Retain only the preview width the report can show for each proof example.
+# Bound source characters in each removed-proof preview; safe cuts add an ellipsis.
 MAX_REMOVED_PROOF_CHARS = 200
 
 # Store one character beyond the display cap to mark clipped values. Derive
@@ -129,9 +129,9 @@ def _discarded_proofs(before: Any, kept: list[str]) -> tuple[tuple[str, ...], in
 def _shown_proof(value: Any) -> str:
     """Bound a proof preview before the report redacts it for display.
 
-    Keep short values verbatim. If clipping a long value could expose a
-    credential, or inspection cannot establish that the prefix is safe, replace
-    it with an omission marker.
+    Keep short strings verbatim; summarize non-string values with ``_shown``.
+    If clipping could expose a credential, or inspection cannot establish that
+    the prefix is safe, use an omission marker.
     """
     text = value if isinstance(value, str) else _shown(value)
     return _shorten_preview(text, MAX_REMOVED_PROOF_CHARS)
@@ -356,8 +356,10 @@ def demote(database: PlayerList, removed_ids: Collection[str]) -> list[Change]:
     A local entry whose ID is outside the snapshot baseline is not a candidate,
     regardless of how that entry was created.
 
-    * ``cheater`` + ``racist``       -> only ``cheater`` is removed (``racist`` kept)
-    * ``cheater`` alone (or with any other attribute but ``racist``) -> whole entry removed
+    * ``cheater`` + ``racist`` -> remove ``cheater``, retain the other
+      attributes, and filter proof values using :func:`is_racist_proof`.
+    * ``cheater`` without ``racist`` -> remove the whole entry, regardless of
+      its other attributes.
 
     Entries whose SteamID is not in ``removed_ids`` or that lack ``cheater``
     are untouched.
@@ -393,8 +395,8 @@ def sync(
     """Apply promotion and optional demotion, then sort once.
 
     Demotion considers only IDs in ``removed_ids`` when
-    ``enable_demote`` is true. The default empty set is a no-op; if a caller
-    omits the snapshot diff, the policy does not infer removals from every
+    ``enable_demote`` is true. The default empty collection is a no-op; if a
+    caller omits the snapshot diff, the policy does not infer removals from every
     cheater missing from the current index.
 
     Promotion and optional demotion run before the playerlist is sorted once,

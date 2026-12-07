@@ -64,7 +64,7 @@ __all__ = [
     "render_report",
 ]
 
-# Enforce the configured UTF-8 byte budget, shrinking tables before a hard cut.
+# Initial row caps; the renderer can shrink tables further to meet the byte budget.
 MAX_CHANGE_TABLE_ROWS = 150
 MAX_REMOVED_TABLE_ROWS = 300
 # Bound closing-sentence SteamID lists to keep the summary readable.
@@ -76,11 +76,11 @@ MAX_DATABASE_WARNINGS = 20
 MAX_REPORT_BYTES = 60_000
 # Appended when the report must be cut to fit the byte budget.
 _TRUNCATION_NOTE = "\n\n… report truncated to fit the pull request body limit."
-# Cap row counts and cell lengths so large values cannot crowd out closing details.
+# Bound player-name previews to reduce their contribution to the report size.
 MAX_NAME_CHARS = 80
 # Maximum rows in the "proof removed" table; larger lists get an overflow note.
 MAX_REMOVED_PROOF_ROWS = MAX_REMOVED_PROOF_EXAMPLES
-# Maximum source characters shown per removed proof value; a cut adds an ellipsis.
+# Maximum source characters in a removed-proof preview; a safe cut adds an ellipsis.
 MAX_PROOF_CHARS = MAX_REMOVED_PROOF_CHARS
 MAX_DATABASE_LABEL_CHARS = 80
 MAX_ATTRIBUTE_CHARS = 40
@@ -236,9 +236,10 @@ def diagnostic_code(value: str) -> str:
 def _attributes_cell(attributes: Sequence[str]) -> str:
     """Render an attribute list as code spans: ``cheater``, ``racist``.
 
-    Show at most ``MAX_ATTRIBUTE_CELLS`` values, clipping each to
-    ``MAX_ATTRIBUTE_CHARS`` and counting any remainder. This bounds the text
-    contributed by one unusually large attribute list.
+    Show at most ``MAX_ATTRIBUTE_CELLS`` values, shortening each to at most
+    ``MAX_ATTRIBUTE_CHARS`` source characters and adding an ellipsis when a
+    safe preview is clipped. Unsafe cuts use an omission marker. Count any
+    remainder. This bounds the text contributed by one unusually large list.
     """
     shown = attributes[:MAX_ATTRIBUTE_CELLS]
     cell = ", ".join(_code(_shorten_preview(attribute, MAX_ATTRIBUTE_CHARS), in_table=True) for attribute in shown)
@@ -300,13 +301,14 @@ def _data_text(value: str, *, in_table: bool) -> str:
 
 
 def _is_url(text: str) -> bool:
-    """Return whether ``text`` is an unambiguous absolute HTTP(S) URL.
+    """Return whether ``text`` passes the HTTP(S) evidence-link checks.
 
     ``urlsplit`` is intentionally permissive: it accepts ``https:relative``,
-    empty authorities and invalid ports. Markdown/browser URL parsers also
-    disagree about backslashes and whitespace in authorities. Reject those
-    ambiguous forms rather than making untrusted evidence clickable. Spaces
-    in a path remain supported and are percent-encoded by ``_markdown_link``.
+    empty authorities and invalid ports. Reject those forms, backslashes,
+    whitespace in authorities, and other ambiguous spellings before making
+    untrusted evidence clickable. Spaces in a path remain supported and are
+    percent-encoded by ``_markdown_link``. These checks do not verify the
+    destination or guarantee that every URL parser interprets it identically.
     """
     if (
         not text
@@ -457,11 +459,9 @@ def _evidence_cell(links: Sequence[str], omitted: int = 0) -> str:
 
     Clickable URLs are labeled "proof" for a single shown value or "proof N"
     when several values are shown. Values are comma-separated rather than
-    separated by an HTML ``<br>``, because the report never emits raw HTML --
-    a cell then renders the same in a pull request, a job summary and a plain
-    Markdown preview. Redacted, malformed or URL-like non-clickable values use
-    code spans where needed to prevent Markdown auto-linking; other text is
-    escaped as a table cell.
+    separated by an HTML ``<br>``, avoiding raw HTML in the table. Redacted,
+    malformed or URL-like non-clickable values use code spans where needed to
+    prevent Markdown auto-linking; other text is escaped as a table cell.
     """
     if not links:
         return "-"
@@ -768,10 +768,11 @@ class RunInfo:
 
         ``playerlist.garou3299.json`` becomes ``Garou3299``: the owner part of
         the usual ``playerlist.<owner>.json`` shape. Any other filename uses
-        its stem (``mylist.json`` becomes ``Mylist``). The label is bounded to
-        ``MAX_DATABASE_LABEL_CHARS`` characters; if a safe truncated preview
-        cannot be shown, it uses an omission marker. Its first character is then
-        uppercased. It is a display name, not the full path.
+        its stem (``mylist.json`` becomes ``Mylist``). A safe truncated preview
+        includes up to ``MAX_DATABASE_LABEL_CHARS`` source characters plus an
+        ellipsis. If a safe truncated preview cannot be shown, it uses an
+        omission marker. The first character is then uppercased, which can expand
+        it into multiple characters. The label is a display name, not the path.
         """
         stem = self.database_path.stem
         head, _, owner = stem.partition(".")

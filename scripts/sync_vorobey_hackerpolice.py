@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Sync a TF2BD playerlist against the Vorobey hackerpolice list.
 
-Promotes eligible local matches (suspicious/racist -> cheater) and, with
-``--demote``, demotes snapshot-confirmed removals: a ``cheater`` entry loses
-that tag if it also has ``racist``; otherwise the whole entry is dropped.
+Promotes eligible local matches by adding ``cheater`` and removing
+``suspicious`` when present; ``racist`` and other attributes are retained.
+With ``--demote``, snapshot-confirmed removals lose ``cheater`` if they also
+have ``racist``; otherwise the whole entry is dropped.
 
 Demotion is snapshot-based, never just "absent from the current list": an ID
 is a removal candidate only if it is in the previous snapshot (``--snapshot``,
