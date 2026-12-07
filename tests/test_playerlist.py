@@ -1563,26 +1563,30 @@ class DeclaredSchemaTests(unittest.TestCase):
                 self.assertEqual(self._only_warnings({"steamid": spelling, "attributes": ["cheater"]}), [])
 
     def test_a_non_player_account_type_stays_a_hard_error(self):
-        """Reject account types that the broad schema pattern accepts.
+        """Reject non-player account prefixes that the broad schema accepts.
 
-        The schema's SteamID pattern accepts any letter, so ``[G:1:4]`` (a
-        group) and ``[A:1:4]`` (an anonymous account) satisfy it. These are not
-        individual player SteamIDs and cannot be resolved as player records.
+        The schema's SteamID pattern accepts any letter. These account types
+        are not individual player SteamIDs and cannot be resolved as players.
         Reject them as errors rather than warnings.
         """
-        for spelling in ("[A:1:123]", "[G:1:123]", "[C:1:123]", "[P:1:123]"):
+        for spelling in ("[A:1:123]", "[C:1:123]", "[P:1:123]"):
             with self.subTest(steamid=spelling):
                 result = validate({"players": [{"steamid": spelling, "attributes": ["cheater"]}]})
                 self.assertEqual(len(result.errors), 1, result.errors)
                 self.assertIn("unusable steamid", result.errors[0])
 
     def test_an_unusable_steamid_is_one_complaint_not_two(self):
-        """An unusable SteamID error makes a schema-spelling warning redundant."""
+        """An unusable SteamID error makes a schema-spelling warning redundant.
+
+        The group ID passes the schema's broad pattern, but remains one hard
+        SteamID error rather than gaining a second schema warning.
+        """
         for spelling in ("not-a-steamid", "", "-5", "[G:1:123]", 0, {"a": 1}, []):
             with self.subTest(steamid=spelling):
                 result = validate({"players": [{"steamid": spelling, "attributes": ["cheater"]}]})
                 self.assertEqual(len(result.errors), 1, result.errors)
                 self.assertEqual(result.warnings, [], "the error already covers this field")
+                self.assertTrue(any("unusable steamid" in error for error in result.errors), result.errors)
 
     def test_last_seen_must_carry_an_integer_time(self):
         for last_seen in ({"player_name": "x"}, {"time": "1"}, {"time": 1.5}, {"time": True}, {"time": None}):
