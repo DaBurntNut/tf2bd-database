@@ -1740,7 +1740,7 @@ class RemovedFromVorobeyTableTests(_ReportInfoMixin, unittest.TestCase):
             )
 
     def test_a_quiet_report_names_every_removed_id_up_to_the_cap(self):
-        """Nothing is hidden until the cap itself is reached."""
+        """A quiet report shows every removed ID when the count equals the cap."""
         removed = tuple(f"[U:1:{700000 + n}]" for n in range(MAX_REMOVED_TABLE_ROWS))
         report = render_report(self.info(removed_upstream=removed))
         rows = [line for line in report.splitlines() if line.startswith("| `[U:1:7")]
