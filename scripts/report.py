@@ -1031,7 +1031,8 @@ def _truncate_to_bytes(text: str, limit: int) -> str:
     """Decode the first ``limit`` bytes of the surrogatepass-encoded text.
 
     UTF-8's ``ignore`` handler drops an incomplete trailing sequence and any
-    lone-surrogate encoding; ``render_report`` replaces surrogates before output.
+    encoded surrogates in the retained prefix. When no truncation is needed,
+    ``render_report`` replaces remaining surrogates before output.
     """
     if limit <= 0:
         return ""

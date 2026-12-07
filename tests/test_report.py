@@ -261,7 +261,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
                 self.assertIn(visible, report)
 
     def test_bidi_overrides_cannot_reverse_the_rest_of_the_line(self):
-        """U+202E would display "abcDEF" as "abcFED" and flip the next column."""
+        """Replace bidirectional controls that could reorder displayed report text."""
         for character in ("\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"):
             with self.subTest(character=f"U+{ord(character):04X}"):
                 change = Change("[U:1:100]", f"abc{character}DEF", ("suspicious",), ("cheater",))
