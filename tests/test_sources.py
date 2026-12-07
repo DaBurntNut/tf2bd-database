@@ -1128,12 +1128,12 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertEqual(expected, sources._prose_tail_start(value, punctuation))
 
     def test_redacting_prose_stays_fast_on_blanks_that_never_close(self):
-        """A worst-case evidence workload must fit a generous time budget.
+        """A large evidence workload must fit a generous time budget.
 
         A blank run with no closing ``@`` exercises the pattern's failure
         path. The workload covers the report's full evidence allowance at the
-        maximum link length, plus one maximum-length unclosed input. Run it in
-        a child process so catastrophic backtracking in a future regex
+        maximum link length, plus one unclosed input just below the URL limit.
+        Run it in a child process so catastrophic backtracking in a future regex
         regression is stopped by the timeout instead of hanging the test runner.
         """
         longest = "http://" + " " * (sources._MAX_URL_PARSE_CHARS - 8)

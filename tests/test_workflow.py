@@ -114,7 +114,7 @@ class WorkflowContractTests(unittest.TestCase):
     def test_no_workflow_of_ours_escapes_these_rules(self):
         """A workflow mentioning a bot entry point must be on the list above.
 
-        This ownership check is a text scan, not a YAML or shell parser: a
+        This ownership check is a text scan, not a YAML or shell parser:
         files matching ``*.y*ml`` are treated as bot-owned if their text
         contains one of the entry-point paths. Unlisted files are checked only
         for those references, not against the full contract rules. Unreadable
