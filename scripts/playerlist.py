@@ -1025,11 +1025,11 @@ def steam_history_url(steamid: Any) -> str | None:
 def player_name(player: Player) -> str:
     """Last known player name, or an empty string when none can be used.
 
-    Only strings and non-boolean integers are treated as names. TF2BD writes
-    player names as strings, so a JSON object or array in that position is
-    malformed. Converting one with ``str()`` would put Python syntax
-    (``{'a': 1}``) in the review table, where the UNKNOWN placeholder is the
-    honest answer.
+    Strings are returned unchanged; non-boolean integers use a bounded
+    diagnostic representation, including a placeholder for very large values.
+    TF2BD writes player names as strings, so a JSON object or array in that
+    position is malformed. Unsupported values return an empty string rather
+    than putting Python container syntax in the review table.
     """
     last_seen = player.get("last_seen")
     if not isinstance(last_seen, dict):
@@ -1072,7 +1072,7 @@ def _attribute_rank(attribute: str) -> tuple[int, str]:
 
 
 def order_attributes(attributes: Iterable[str]) -> list[str]:
-    """De-duplicate attributes and order them like the rest of the file."""
+    """De-duplicate attributes; order known tags by schema rank and others alphabetically."""
     return sorted(dict.fromkeys(attributes), key=_attribute_rank)
 
 
