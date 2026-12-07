@@ -60,8 +60,9 @@ def frozen_clock():
 
     The header carries the wall-clock minute. If a minute boundary falls
     between two renders of the same run, otherwise identical reports differ.
-    Tests about size, shrinking or stability should freeze the clock; tests
-    about the timestamp itself should leave it real.
+    The patch makes every ``time.gmtime`` call return the same fixed value,
+    including calls with an explicit timestamp. Tests that need actual time
+    conversion should not use this helper.
     """
     fixed = _time.gmtime(1_700_000_000)
     with mock.patch.object(_time, "gmtime", return_value=fixed):
