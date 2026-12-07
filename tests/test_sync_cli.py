@@ -306,12 +306,11 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertTrue(link.is_symlink())
 
     def test_a_symlink_loop_when_Git_style_resolution_fails_is_still_a_SyncError(self):
-        """``Path.resolve`` raises RuntimeError for a loop, which is not an OSError.
+        """Convert a simulated ``Path.resolve`` RuntimeError into a write error.
 
-        Depending on the platform, ``is_symlink()``/``resolve()`` can report the
-        loop instead of ``os.open``; either way the caller must get the same
-        named, path-aware write error rather than a RuntimeError escaping as a
-        traceback.
+        Some pathlib versions report a symlink loop as ``RuntimeError`` rather
+        than ``OSError``. The caller must receive a named, path-aware write
+        error instead of an uncaught traceback.
         """
         link = self.root / "loop.json"
         link.symlink_to(link)
@@ -2782,8 +2781,8 @@ class DocumentedLimitsTests(unittest.TestCase):
     """
 
     def test_the_documented_report_limits(self):
-        # Published behavior: change tables stop at 150 rows, the removed-ID
-        # table at 300 rows, and the report body at 60,000 bytes.
+        # Initial caps: 150 rows per change table and 300 removed-ID rows.
+        # Tables can shrink further to fit the 60,000-byte report budget.
         self.assertEqual(report_module.MAX_CHANGE_TABLE_ROWS, 150)
         self.assertEqual(report_module.MAX_REMOVED_TABLE_ROWS, 300)
         self.assertEqual(report_module.MAX_REPORT_BYTES, 60_000)
@@ -2820,8 +2819,9 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(sources.MAX_URL_DISPLAY_CHARS, 2048)
 
     def test_the_read_and_fetch_limits(self):
-        # Published behavior: downloads allow 64 MiB, 30 seconds, and three attempts
-        # before fallback; database and snapshot files share the 64 MiB limit.
+        # Downloads are capped at 64 MiB, with a 30-second per-operation
+        # timeout and up to three attempts. Database and snapshot files share
+        # the 64 MiB size limit.
         self.assertEqual(playerlist_module.MAX_FILE_BYTES, 64 * 1024 * 1024)
         self.assertEqual(sources.MAX_SOURCE_BYTES, 64 * 1024 * 1024)
         self.assertEqual(sources._MAX_URL_PARSE_CHARS, 4_096)

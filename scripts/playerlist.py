@@ -553,7 +553,7 @@ def redact_diagnostic_text(value: str) -> str:
     text is not rewritten.
 
     Decoding is limited to the configured number of layers. This pattern-based
-    redactor does not identify arbitrary unlabelled secrets or values encoded
+    redactor does not identify arbitrary unlabeled secrets or values encoded
     beyond that inspection limit.
     """
     shown = _redact_literal_diagnostic_text(value)

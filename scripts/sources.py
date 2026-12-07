@@ -694,7 +694,7 @@ def _redact_url(url: str, depth: int) -> str:
 
     URL forms the parser cannot safely inspect, or values beyond the inspection
     bounds, fail closed rather than being guessed at. This is pattern-based
-    sanitization; it does not identify arbitrary unlabelled secret values.
+    sanitization; it does not identify arbitrary unlabeled secret values.
     """
     if len(url) > _MAX_URL_PARSE_CHARS:
         return "[URL omitted: too long to inspect safely]"
@@ -886,7 +886,7 @@ def redact_urls_in_text(text: str) -> str:
     becomes ``?token=REDACTED`` -- so a second pass may parse the changed text
     differently; the result is not necessarily a fixed point. Redaction uses
     recognized patterns and bounded decoding, not a general scan for arbitrary
-    unlabelled or deeply encoded secrets.
+    unlabeled or deeply encoded secrets.
     """
     return redact_diagnostic_text(_redact_urls_in_text(text, 0))
 
