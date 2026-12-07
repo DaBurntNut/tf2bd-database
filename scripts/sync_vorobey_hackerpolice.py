@@ -670,9 +670,9 @@ def _plan_demotion(
     not independently veto candidate removals.
 
     ``demotion_impact`` is ``(to_demote, at_risk)`` for this database (see
-    :func:`_demotion_impact`). It catches a large share of snapshot-backed
-    local entries being demoted even when those removals are a small share of
-    the upstream snapshot.
+    :func:`_demotion_impact`). The database-relative safeguard uses it to veto
+    a sufficiently large count and share of snapshot-backed local entries,
+    even when removals are a small share of the upstream snapshot.
     """
     demotion_note: str | None = None
     # Hold the snapshot when demotion is vetoed, or skipped removals would be lost.

@@ -143,9 +143,9 @@ def _filter_racist_proofs(proofs: Any) -> list[str]:
     When a snapshot-confirmed ``cheater`` + ``racist`` entry loses its
     ``cheater`` tag, the policy preserves strings matching the exact prefix
     rule and removes every other proof value. This is a format rule: the filter
-    does not determine who wrote a value or what it supports. A malformed
-    (non-list) proof yields an empty list because it cannot supply a string
-    that passes the retention rule.
+    does not determine who wrote a value or what it supports. A non-list
+    proof yields an empty list, even if it is a string with the required prefix;
+    this helper accepts proof values only from a list.
     """
     if not isinstance(proofs, list):
         return []
