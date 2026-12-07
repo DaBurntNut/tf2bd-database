@@ -1227,6 +1227,18 @@ class GithubOutputTests(unittest.TestCase):
             self.assertIn("not a regular file", str(caught.exception))
             self.assertEqual(target.read_bytes(), b"")
 
+    def test_a_failed_text_wrapper_closes_the_open_output_descriptor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "output"
+            real_close = os.close
+            with (
+                mock.patch.object(sync_module.os, "fdopen", side_effect=OSError("fdopen failed")),
+                mock.patch.object(sync_module.os, "close", wraps=real_close) as close,
+                self.assertRaisesRegex(OSError, "fdopen failed"),
+            ):
+                sync_module._open_github_output(str(target))
+            close.assert_called_once()
+
     @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
     def test_fifo_output_is_refused_without_waiting_for_a_reader(self):
         with tempfile.TemporaryDirectory() as tmp:

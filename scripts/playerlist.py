@@ -804,13 +804,12 @@ def error_reason(exc: BaseException) -> str:
     return str(exc)
 
 
-def read_bounded_regular_file(path: Path, max_bytes: int) -> bytes:
-    """Read at most ``max_bytes + 1`` from a regular file, without blocking on a FIFO.
+def _open_regular_file_descriptor(path: Path, flags: int, mode: int = 0o666) -> int:
+    """Open and verify a regular-file descriptor, adding portable nonblocking flags.
 
-    Refuse known special files before opening them, then open non-blocking and
-    inspect the descriptor too: the path could be replaced after ``stat()``,
-    and a FIFO must never block the open. A device or FIFO is not a
-    database/source file; refusing it avoids a hang or side effect.
+    Check the path before opening and the descriptor afterward to reject special
+    files and close the path-replacement race. ``mode`` is passed only with
+    ``O_CREAT``; the caller owns and must close the returned descriptor.
     """
     try:
         path_status = path.stat()
@@ -821,11 +820,26 @@ def read_bounded_regular_file(path: Path, max_bytes: int) -> bytes:
         if not stat.S_ISREG(path_status.st_mode):
             raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(path))
 
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
-    fd = os.open(path, flags)
+    flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    fd = os.open(path, flags, mode) if flags & os.O_CREAT else os.open(path, flags)
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(path))
+    except BaseException:
+        os.close(fd)
+        raise
+    return fd
+
+
+def read_bounded_regular_file(path: Path, max_bytes: int) -> bytes:
+    """Read at most ``max_bytes + 1`` from a regular file, without blocking on a FIFO.
+
+    The path and opened descriptor are both checked: the path could be replaced
+    after ``stat()``, and a FIFO must never block the open. A device or FIFO is
+    not a database/source file; refusing it avoids a hang or side effect.
+    """
+    fd = _open_regular_file_descriptor(path, os.O_RDONLY)
+    try:
         with os.fdopen(fd, "rb") as handle:
             fd = -1
             return handle.read(max_bytes + 1)

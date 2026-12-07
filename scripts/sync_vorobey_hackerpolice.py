@@ -67,6 +67,7 @@ from playerlist import (
     PlayerList,
     PlayerListError,
     ValidationResult,
+    _open_regular_file_descriptor,
     display_path,
     dumps,
     error_reason,
@@ -175,21 +176,9 @@ def build_parser() -> argparse.ArgumentParser:
 def _open_github_output(path: str) -> TextIO:
     """Open a regular GitHub output file for append and reject nonregular files."""
     target = Path(path)
-    try:
-        existing = target.stat()
-    except FileNotFoundError:
-        pass
-    else:
-        if not stat.S_ISREG(existing.st_mode):
-            raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(target))
-
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
-    flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
-    fd = os.open(target, flags, 0o666)
+    fd = _open_regular_file_descriptor(target, flags, mode=0o666)
     try:
-        # Recheck after open to avoid races and non-blocking FIFO hangs.
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(target))
         handle = os.fdopen(fd, "a", encoding="utf-8")
         fd = -1  # The text handle now owns the descriptor.
         return handle

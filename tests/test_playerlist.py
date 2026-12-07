@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import tempfile
 import unittest
 import urllib.parse
@@ -420,6 +421,19 @@ class DocumentHandlingTests(unittest.TestCase):
                 path.write_bytes(body + b" " * (201 - len(body)))
                 with self.assertRaises(PlayerListError):
                     load(path)
+
+    def test_a_failed_file_wrapper_closes_the_open_descriptor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "list.json"
+            path.write_text("{}", encoding="utf-8")
+            real_close = os.close
+            with (
+                mock.patch.object(playerlist_module.os, "fdopen", side_effect=OSError("fdopen failed")),
+                mock.patch.object(playerlist_module.os, "close", wraps=real_close) as close,
+                self.assertRaisesRegex(PlayerListError, "fdopen failed"),
+            ):
+                load(path)
+            close.assert_called_once()
 
     def test_non_object_json_is_a_clean_error(self):
         with tempfile.TemporaryDirectory() as tmp:
