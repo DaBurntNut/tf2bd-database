@@ -197,6 +197,20 @@ class DecisionTests(unittest.TestCase):
 class BadInputTests(unittest.TestCase):
     """Reject malformed local pins and remote metadata explicitly."""
 
+    def assert_manifest_download_fallback(self, body: bytes, download_url: str, content: bytes) -> None:
+        """Check that a Contents API envelope falls through to its allowed file URL."""
+        responses = {checker.MANIFEST_URL: body, download_url: content}
+        seen: list[str] = []
+
+        def fetch(url: str) -> bytes:
+            seen.append(url)
+            if url not in responses:
+                raise AssertionError(f"unexpected fetch: {url}")
+            return responses[url]
+
+        self.assertEqual(checker.fetch_manifest(fetch), json.loads(content))
+        self.assertEqual(seen, [checker.MANIFEST_URL, download_url])
+
     def test_a_manifest_that_is_not_a_list_is_an_error(self):
         with self.assertRaises(SyncError):
             checker.newest_releases({"versions": []})
@@ -513,36 +527,14 @@ class BadInputTests(unittest.TestCase):
         content = manifest("3.14.10")
         download_url = "https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json"
         body = json.dumps({"encoding": "none", "content": "", "download_url": download_url}).encode()
-        seen = []
-
-        def fetch(url):
-            seen.append(url)
-            if url == checker.MANIFEST_URL:
-                return body
-            if url == download_url:
-                return content
-            raise AssertionError(f"unexpected fetch: {url}")
-
-        self.assertEqual(checker.fetch_manifest(fetch), json.loads(content))
-        self.assertEqual(seen, [checker.MANIFEST_URL, download_url])
+        self.assert_manifest_download_fallback(body, download_url, content)
 
     def test_malformed_inline_manifest_data_uses_the_download_fallback(self):
         content = manifest("3.14.10")
         download_url = checker.MANIFEST_RAW_URL
         malformed = base64.b64encode(b"not JSON").decode()
         body = json.dumps({"encoding": "base64", "content": malformed, "download_url": download_url}).encode()
-        seen = []
-
-        def fetch(url):
-            seen.append(url)
-            if url == checker.MANIFEST_URL:
-                return body
-            if url == download_url:
-                return content
-            raise AssertionError(f"unexpected fetch: {url}")
-
-        self.assertEqual(checker.fetch_manifest(fetch), json.loads(content))
-        self.assertEqual(seen, [checker.MANIFEST_URL, download_url])
+        self.assert_manifest_download_fallback(body, download_url, content)
 
     def test_a_blob_response_may_be_a_base64_envelope(self):
         sha = "b" * 40
