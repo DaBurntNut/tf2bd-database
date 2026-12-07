@@ -792,9 +792,9 @@ class ComparisonTests(unittest.TestCase):
         not hard wall-clock bounds; the workflow's 30-minute timeout is the
         hard job cap.
         """
-        # Bound work and log output: at most eight tool pins are checked,
-        # at most 2,000 report lines are compared, and at most 200 diff lines
-        # are printed.
+        # Bound work and log output: at most eight tool pins are checked.
+        # Reports are compared exactly, but a detailed line diff is omitted
+        # above 2,000 lines, and its output is capped at 200 lines.
         self.assertEqual(checker.MAX_TOOLS, 8)
         self.assertEqual(checker.MAX_DIFF_INPUT_LINES, 2_000)
         self.assertEqual(checker.MAX_DIFF_LINES, 200)
