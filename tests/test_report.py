@@ -1353,9 +1353,10 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
     def test_the_last_resort_cut_still_works_when_the_budget_is_tiny(self):
         """The row-shrink ladder normally fits these bounded cells.
 
-        This forces the budget below a single row to exercise the final step: a
-        hard cut on a line boundary that adds a truncation note if a future
-        change lets the smallest report exceed the configured limit.
+        This forces a small budget to exercise the final cut and truncation
+        note. The cut prefers a line boundary but can fall within a line when
+        no boundary fits; the assertions check the budget and note, not where
+        the cut occurs.
         """
         changes = tuple(
             Change(f"[U:1:{number}]", "name", ("suspicious",), ("cheater",), ("https://example.invalid/p",))
@@ -1820,10 +1821,11 @@ class ClosingSentenceShapeTests(unittest.TestCase):
 
 
 class RemovedProofTableTests(_ReportInfoMixin, unittest.TestCase):
-    """The table naming each proof value a demotion removes.
+    """Test the table of proof previews removed from surviving entries.
 
-    Naming only the SteamID would not show what the sync removes, so the report
-    lists the values themselves, subject to its row and byte limits.
+    Naming only the SteamID would not show what the sync removes. The table
+    displays bounded, redacted previews, subject to row and report-byte limits;
+    proof on a deleted entry is not listed separately.
     """
 
     PREFIX_MATCHING_VALUE = "[auto] automatically marked: Racist | reason: slur"
