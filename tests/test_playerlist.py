@@ -398,7 +398,7 @@ class StrictJsonTests(unittest.TestCase):
 
 class DocumentHandlingTests(unittest.TestCase):
     def test_a_byte_order_mark_in_the_database_is_accepted(self):
-        """Strip the UTF-8 signature before parsing a database as JSON."""
+        """Accept the signature while preserving it in the source text for comparison."""
         document = {"players": [{"steamid": "[U:1:5]", "attributes": ["cheater"]}]}
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "playerlist.json"
@@ -406,8 +406,8 @@ class DocumentHandlingTests(unittest.TestCase):
             path.write_bytes(b"\xef\xbb\xbf" + body)
             loaded, original = load(path)
             self.assertEqual(loaded, document)
-            self.assertEqual(original, body.decode("utf-8"))
-            self.assertFalse(original.startswith("\ufeff"))
+            self.assertEqual(original, "\ufeff" + body.decode("utf-8"))
+            self.assertNotEqual(dumps(loaded), original)
 
     def test_the_database_file_limit_is_exact(self):
         body = b'{"players": []}'

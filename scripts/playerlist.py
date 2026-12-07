@@ -1161,9 +1161,9 @@ def load(path: Path) -> tuple[PlayerList, str]:
     """Read a playerlist and return it with its decoded source text.
 
     The on-disk format is UTF-8, matching the sync's output; other encodings
-    are rejected rather than guessed. ``utf-8-sig`` accepts a leading UTF-8
-    BOM, as does the upstream-list parser, and removes it from the returned
-    text. Any rewrite uses ``dumps()`` and therefore has no BOM.
+    are rejected rather than guessed. A leading UTF-8 BOM is accepted for
+    parsing but retained in the returned source text so callers can detect
+    that the original file is not in canonical format. ``dumps()`` emits no BOM.
     """
     try:
         # Bound reads to regular files and enforce the limit on actual bytes read.
@@ -1174,12 +1174,11 @@ def load(path: Path) -> tuple[PlayerList, str]:
     if len(raw) > MAX_FILE_BYTES:
         raise PlayerListError(size_limit_message(display_path(path), MAX_FILE_BYTES))
     try:
-        # utf-8-sig accepts UTF-8 files with or without a BOM.
-        original = raw.decode("utf-8-sig")
+        original = raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise PlayerListError(read_error_message(display_path(path), error_reason(exc))) from exc
     try:
-        database = strict_json_loads(original)
+        database = strict_json_loads(original.removeprefix("\ufeff"))
     except (RecursionError, ValueError) as exc:
         # Syntax, duplicate-key, and strict-number errors are ValueError;
         # excessive nesting can raise RecursionError; JSONDecodeError is

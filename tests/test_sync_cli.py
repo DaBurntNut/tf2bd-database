@@ -1301,6 +1301,34 @@ class CliTests(TempDirTestCase):
         snapshot_file.write_text(dumps({"$schema": "x", "file_info": {}, "players": list(entries)}), encoding="utf-8")
         return snapshot_file
 
+    def test_a_database_bom_is_reported_and_normalized_even_without_policy_changes(self):
+        canonical = dumps(
+            {
+                "$schema": "x",
+                "file_info": {"authors": ["test"], "title": "test"},
+                "players": [player("[U:1:100]", ["cheater"]), player("[U:1:200]", ["cheater"])],
+            }
+        ).encode("utf-8")
+        with_bom = b"\xef\xbb\xbf" + canonical
+        self.database.write_bytes(with_bom)
+        snapshot = self.root / "snapshot.json"
+        snapshot.write_bytes(self.source.read_bytes())
+
+        code, report, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot), "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("would be normalized", report)
+        self.assertEqual(self.database.read_bytes(), with_bom)
+
+        code, report, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
+        self.assertEqual(code, 0)
+        self.assertIn("was normalized", report)
+        self.assertEqual(self.database.read_bytes(), canonical)
+        self.assertEqual(snapshot.read_bytes(), self.source.read_bytes())
+
+        code, report, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
+        self.assertEqual(code, 0)
+        self.assertIn("No changes", report)
+
     def test_a_run_with_nothing_to_do_does_not_rewrite_either_file(self):
         """Content equality alone does not prove that a file was left untouched.
 
