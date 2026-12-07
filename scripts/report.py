@@ -181,7 +181,8 @@ def _text(value: str, *, allow_autolinks: bool = False) -> str:
     """Make a value safe as running text, with autolinks opt-in for the fetch URL.
 
     ``<``/``>`` become entities, so they render identically but cannot open a
-    tag; control characters become spaces, so they cannot start a new line.
+    tag. ASCII and C1 controls and Unicode line separators become spaces;
+    bidirectional controls and most format characters become U+FFFD.
     ``[``/``]`` are escaped as well: this line carries a URL, and a URL holding
     ``[click](https://elsewhere.example)`` would otherwise render as a live
     link inside a bot-authored pull request. ``@`` becomes an entity for the
