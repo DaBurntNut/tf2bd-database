@@ -397,6 +397,18 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             tmp.unlink(missing_ok=True)
 
 
+def _write_if_changed(path: Path, content: str | bytes, *, changed: bool, dry_run: bool) -> None:
+    """Atomically write caller-approved output, converting write errors consistently."""
+    if not changed or dry_run:
+        return
+    try:
+        raw = content.encode("utf-8") if isinstance(content, str) else content
+        _atomic_write_bytes(path, raw)
+    except (OSError, ValueError) as exc:
+        # Name the requested output path, not the temp file; ValueError also covers unencodable paths.
+        raise SyncError(write_error_message(display_path(path), error_reason(exc))) from exc
+
+
 def write_database(path: Path, rendered: str, *, modified: bool, dry_run: bool) -> None:
     """Write the serialized playerlist, if the caller decided it changed.
 
@@ -406,12 +418,7 @@ def write_database(path: Path, rendered: str, *, modified: bool, dry_run: bool) 
     the report, the log line and the workflow's step output all read its
     answer, and a second copy here could disagree with all three.
     """
-    if modified and not dry_run:
-        try:
-            _atomic_write_bytes(path, rendered.encode("utf-8"))
-        except (OSError, ValueError) as exc:
-            # Name the requested output path, not the temp file; ValueError also covers unencodable paths.
-            raise SyncError(write_error_message(display_path(path), error_reason(exc))) from exc
+    _write_if_changed(path, rendered, changed=modified, dry_run=dry_run)
 
 
 def write_snapshot(path: Path, raw: bytes, *, changed: bool, dry_run: bool) -> None:
@@ -422,11 +429,7 @@ def write_snapshot(path: Path, raw: bytes, *, changed: bool, dry_run: bool) -> N
     parsed document, preserving the upstream file exactly. As above, whether it
     changed is the caller's answer, not a second opinion formed here.
     """
-    if changed and not dry_run:
-        try:
-            _atomic_write_bytes(path, raw)
-        except (OSError, ValueError) as exc:
-            raise SyncError(write_error_message(display_path(path), error_reason(exc))) from exc
+    _write_if_changed(path, raw, changed=changed, dry_run=dry_run)
 
 
 def _log_outcome(changes: list[Change], path: Path, *, modified: bool, dry_run: bool) -> None:
