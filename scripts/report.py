@@ -902,8 +902,8 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
         ),
         ">",
     ]
-    # Use code spans to keep SteamID-like text intact and escape any embedded
-    # backticks in warning messages.
+    # Use code spans to keep SteamID-like text intact; their fences grow to
+    # accommodate embedded backticks in warning messages.
     lines += [f"> - {_code(warning)}" for warning in shown]
     if hidden:
         lines.append(f"> - ...and {_count(hidden)} more")
