@@ -1317,11 +1317,11 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         self.assertEqual(report.count("a short hand-written note"), MAX_REMOVED_PROOF_ROWS)
 
     def test_a_single_enormous_row_is_shortened_instead_of_truncated(self):
-        """Shorten a very long URL so one cell cannot force a body truncation.
+        """Bound a very long evidence value so the report avoids a final cut.
 
-        An oversized URL is no longer clickable, so render a shortened preview
-        rather than letting one cell force the report-level cut to remove its
-        closing sentence and later tables.
+        This directly constructed change contains a URL longer than the
+        redactor's inspection limit, so the renderer uses an omission marker.
+        The closing sentence and removed-ID table remain in the report.
         """
         change = Change("[U:1:1]", "x", ("suspicious",), ("cheater",), ("https://example.invalid/" + "y" * 70_000,))
         report = render_report(self.info([change], removed_upstream=("[U:1:2]",)))
