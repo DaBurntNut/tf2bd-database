@@ -90,9 +90,10 @@ MAX_VALIDATION_MESSAGES = 100
 # Bound how many unexpected key names one warning spells out. Anything past
 # this is counted rather than listed -- see _unexpected_keys.
 _MAX_SHOWN_KEYS = 3
-# Bound how many SteamIDs the 'cheater' + 'suspicious' warning spells out.
-# It groups the first N IDs in one sentence and counts any remaining offenders
-# instead of repeating the explanation or building an unbounded list.
+# Bound the examples in the 'cheater' + 'suspicious' warning. It groups the
+# first N identifiers in one sentence and counts remaining offenders instead
+# of repeating the explanation or building an unbounded list. An unusable
+# SteamID is represented by a bounded preview rather than a canonical ID.
 MAX_CONTRADICTION_IDS = 20
 
 # Enforce a project ceiling before ``int()`` even if the interpreter's limit
@@ -1223,8 +1224,8 @@ class ValidationResult:
         """Record a warning, counting rather than keeping it past the cap.
 
         ``problems`` is the number of warning problems represented by this
-        message. The combined contradictory-tags warning passes the number of
-        entries it names.
+        message. The combined contradictory-tags warning passes the total
+        number of affected entries, including those omitted from its ID list.
         """
         if len(self.warnings) < MAX_VALIDATION_MESSAGES:
             self.warnings.append(message)
@@ -1338,11 +1339,11 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
 
 
 def _warn_contradictory(result: ValidationResult, examples: list[str], total: int) -> None:
-    """Report the total contradictory entries with a bounded ID list.
+    """Report contradictory entries with a bounded list of identifiers.
 
     Group the findings into one warning to avoid repeating the explanation for
-    each entry. Validation retains only the first ``MAX_CONTRADICTION_IDS`` IDs;
-    any remainder is counted in the same warning.
+    each entry. Validation retains at most ``MAX_CONTRADICTION_IDS`` examples,
+    using a bounded preview when an ID is unusable; the remainder is counted.
     """
     if not total:
         return
@@ -1416,7 +1417,7 @@ def validate(database: PlayerList) -> ValidationResult:
                 # 'cheater'. A warning rather than an error because the row remains
                 # readable and this finding alone should not stop the sync; an
                 # applicable demotion may still remove 'cheater' or the whole row.
-                # Keep only the displayed IDs while counting every offender.
+                # Keep only the displayed examples while counting every offender.
                 contradictory_count += 1
                 if len(contradictory_examples) < MAX_CONTRADICTION_IDS:
                     contradictory_examples.append(shown)
