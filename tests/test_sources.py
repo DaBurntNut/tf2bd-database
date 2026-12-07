@@ -1355,7 +1355,6 @@ class SourceFetchTests(unittest.TestCase):
             shown = sources.redact_urls_in_text(text)
         # Prose, not a URL: the note must not send the reader looking for a link.
         self.assertEqual(shown, "[text omitted: too long to inspect safely]")
-        self.assertNotIn("LONG_SECRET", shown)
 
     def test_redact_url_leaves_an_ordinary_fragment_alone(self):
         # An equals sign in the fragment is not enough to trigger redaction;
