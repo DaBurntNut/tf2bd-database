@@ -284,10 +284,11 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
     not apply to this entry, and ``keep_entry`` says whether the entry survives
     (a ``cheater``+``racist`` entry keeps ``racist``; a ``cheater`` entry
     without ``racist`` is dropped, even if it has other attributes). Entries
-    with an unusable SteamID or malformed attributes are left untouched --
-    ``validate()`` reports those before a run ever writes anything. A malformed
-    proof on a racist entry is discarded because it cannot pass the retention
-    rule; the CLI validator rejects malformed proof shapes before this function.
+    with an unusable SteamID, missing or empty attributes, or attributes that
+    are not a list of strings are left untouched. The CLI validator rejects
+    these shapes and other invalid attributes before writing. A malformed proof
+    on a racist entry is discarded because it cannot pass the retention rule;
+    the CLI validator rejects malformed proof shapes before this function.
     """
     if not isinstance(player, dict):
         return True, None
@@ -350,11 +351,12 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
 def demote(database: PlayerList, removed_ids: Collection[str]) -> list[Change]:
     """Remove ``cheater`` (or the whole entry) for IDs removed upstream.
 
-    ``removed_ids`` must be exactly the canonical SteamIDs in the previous
+    ``removed_ids`` must contain only canonical SteamIDs in the previous
     snapshot but absent from the current usable-ID index, computed by the
     caller -- deliberately not every cheater missing from the current index.
-    A local entry whose ID is outside the snapshot baseline is not a candidate,
-    regardless of how that entry was created.
+    The caller may pass a subset or an empty collection when demotions are
+    deferred. An ID outside the snapshot baseline is not a candidate,
+    regardless of how its local entry was created.
 
     * ``cheater`` + ``racist`` -> remove ``cheater``, retain the other
       attributes, and filter proof values using :func:`is_racist_proof`.

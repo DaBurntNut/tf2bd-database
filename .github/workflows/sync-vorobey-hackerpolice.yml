@@ -103,7 +103,7 @@ jobs:
         with:
           # Tests need no GitHub credentials; do not persist checkout credentials for tools.
           persist-credentials: false
-          # The checks need the working tree only, not the whole history.
+          # Git-based checks need checkout metadata, but not the full history.
           fetch-depth: 1
 
       - name: Set up Python
