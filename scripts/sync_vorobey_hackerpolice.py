@@ -744,7 +744,9 @@ def run(args: argparse.Namespace) -> int:
     snapshot = load_snapshot(snapshot_path)
     previous_index, previous_bytes = snapshot if snapshot is not None else (None, None)
     index, source, source_bytes = _load_index(args)
-    # Compute the snapshot diff even when demotion is disabled; a first snapshot counts all IDs as new.
+    # Compute the diff even when demotion is disabled. With no baseline, start
+    # with all current IDs as added; the report shows that count only if an
+    # initial snapshot is marked for update.
     added_count = len(index.by_steamid)
     removed_upstream: set[str] = set()
     removed_count = 0
@@ -802,8 +804,8 @@ def run(args: argparse.Namespace) -> int:
             snapshot_changed=snapshot_changed,
             database_changed=modified,
             snapshot_path=snapshot_path,
-            # Taken from the post-sync check, so the report describes the file
-            # as it is being written rather than as it was found.
+            # Use post-sync warnings so the report describes the proposed
+            # database, including on dry runs, rather than the original input.
             database_warnings=tuple(result.warnings),
             database_warning_problem_counts=tuple(result.warning_problem_counts),
             database_warnings_omitted=result.warnings_omitted,
