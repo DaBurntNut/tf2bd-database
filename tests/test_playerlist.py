@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import itertools
 import json
-import os
 import tempfile
 import unittest
 import urllib.parse
@@ -12,6 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from _support import (
+    assert_fdopen_failure_closes_descriptor,
     observe_name_check_lengths,
     player,
 )
@@ -426,14 +426,7 @@ class DocumentHandlingTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "list.json"
             path.write_text("{}", encoding="utf-8")
-            real_close = os.close
-            with (
-                mock.patch.object(playerlist_module.os, "fdopen", side_effect=OSError("fdopen failed")),
-                mock.patch.object(playerlist_module.os, "close", wraps=real_close) as close,
-                self.assertRaisesRegex(PlayerListError, "fdopen failed"),
-            ):
-                load(path)
-            close.assert_called_once()
+            assert_fdopen_failure_closes_descriptor(self, lambda: load(path), PlayerListError)
 
     def test_non_object_json_is_a_clean_error(self):
         with tempfile.TemporaryDirectory() as tmp:

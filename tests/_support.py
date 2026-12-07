@@ -125,6 +125,22 @@ def operator_error_text(exc):
     return "\n".join([str(exc), *getattr(exc, "details", ())])
 
 
+def assert_fdopen_failure_closes_descriptor(
+    testcase: unittest.TestCase,
+    operation: Callable[[], object],
+    expected_exception: type[Exception],
+) -> None:
+    """Assert a failed ``fdopen`` is reported and its caller closes the descriptor."""
+    real_close = os.close
+    with (
+        mock.patch.object(os, "fdopen", side_effect=OSError("fdopen failed")),
+        mock.patch.object(os, "close", wraps=real_close) as close,
+        testcase.assertRaisesRegex(expected_exception, "fdopen failed"),
+    ):
+        operation()
+    close.assert_called_once()
+
+
 def observe_name_check_lengths(checker: Callable[[str], bool]) -> tuple[list[int], Callable[[str], bool]]:
     """Wrap a field-name checker and record the length of every candidate."""
     lengths: list[int] = []

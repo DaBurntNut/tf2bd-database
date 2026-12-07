@@ -27,6 +27,7 @@ from _support import (
     SOURCE_URL,
     TempDirTestCase,
     _FakeResponse,
+    assert_fdopen_failure_closes_descriptor,
     hackerpolice_entry,
     index_of,
     player,
@@ -1230,14 +1231,7 @@ class GithubOutputTests(unittest.TestCase):
     def test_a_failed_text_wrapper_closes_the_open_output_descriptor(self):
         with tempfile.TemporaryDirectory() as tmp:
             target = Path(tmp) / "output"
-            real_close = os.close
-            with (
-                mock.patch.object(sync_module.os, "fdopen", side_effect=OSError("fdopen failed")),
-                mock.patch.object(sync_module.os, "close", wraps=real_close) as close,
-                self.assertRaisesRegex(OSError, "fdopen failed"),
-            ):
-                sync_module._open_github_output(str(target))
-            close.assert_called_once()
+            assert_fdopen_failure_closes_descriptor(self, lambda: sync_module._open_github_output(str(target)), OSError)
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
     def test_fifo_output_is_refused_without_waiting_for_a_reader(self):
