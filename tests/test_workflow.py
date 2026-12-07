@@ -1424,9 +1424,13 @@ class RepositoryDataTests(unittest.TestCase):
 
     def test_a_running_sync_is_never_canceled_and_cannot_hang_forever(self):
         workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
-        sync_block = self.job_block(workflow, "sync")
-        self.assertIn("cancel-in-progress: false", workflow)
-        self.assertIn("timeout-minutes:", sync_block)  # Bound the job so a stalled fetch cannot run indefinitely.
+        sync_settings = self.job_block(workflow, "sync").split("\n    steps:\n", 1)[0]
+        self.assertRegex(
+            sync_settings,
+            r"(?m)^    concurrency:\n      group: sync-vorobey-hackerpolice\n      cancel-in-progress: false$",
+        )
+        # Require a positive job-level timeout, not a step setting or comment.
+        self.assertRegex(sync_settings, r"(?m)^    timeout-minutes: [1-9][0-9]*$")
 
     def test_publishing_steps_stage_only_the_two_data_files(self):
         """Broad adds could publish unrelated files left in the worktree.
