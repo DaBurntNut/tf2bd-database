@@ -472,11 +472,24 @@ def _local_source_paths(args: argparse.Namespace) -> list[Path]:
     return [Path(source) for source in args.source or [] if not http_scheme(source)]
 
 
+def _run_file_alias_targets(
+    args: argparse.Namespace,
+    database_path: Path,
+    snapshot_path: Path,
+    *,
+    include_report: bool = True,
+) -> list[tuple[str, Path]]:
+    """Name the run's database, snapshot, local sources, and optional report paths."""
+    targets = [("--database", database_path), ("--snapshot", snapshot_path)]
+    targets.extend(("--source", path) for path in _local_source_paths(args))
+    if include_report and args.report:
+        targets.append(("--report", Path(args.report)))
+    return targets
+
+
 def _failure_summary_protected_paths(args: argparse.Namespace) -> tuple[Path, ...]:
     """Paths the failure-summary append must not alias, even when a run stops early."""
-    protected = [Path(args.database), Path(args.snapshot), *_local_source_paths(args)]
-    if args.report:
-        protected.append(Path(args.report))
+    protected = [path for _, path in _run_file_alias_targets(args, Path(args.database), Path(args.snapshot))]
     github_output = os.environ.get("GITHUB_OUTPUT")
     if github_output:
         protected.append(Path(github_output))
@@ -497,18 +510,17 @@ def _reject_report_aliases(args: argparse.Namespace, database_path: Path, snapsh
     if not args.report:
         return
     report_path = Path(args.report)
-    protected = [database_path, snapshot_path, *_local_source_paths(args)]
-    if any(_same_file(report_path, path) for path in protected):
+    inputs = _run_file_alias_targets(args, database_path, snapshot_path, include_report=False)
+    if any(_same_file(report_path, path) for _, path in inputs):
         raise SyncError("--report must not be the same file as --database, --snapshot, or a local --source")
 
 
 def _reject_source_aliases(args: argparse.Namespace, database_path: Path, snapshot_path: Path) -> None:
     """Reject local sources that alias the database or snapshot paths."""
-    for source in args.source or []:
-        if http_scheme(source):
-            continue
-        for flag, other in (("--database", database_path), ("--snapshot", snapshot_path)):
-            if _same_file(Path(source), other):
+    protected = (("--database", database_path), ("--snapshot", snapshot_path))
+    for source in _local_source_paths(args):
+        for flag, other in protected:
+            if _same_file(source, other):
                 raise SyncError(f"--source must not be the same file as {flag}")
 
 
@@ -519,33 +531,19 @@ def _reject_path_aliases(path: Path, label: str, protected: Sequence[tuple[str, 
             raise SyncError(f"{label} must not be the same file as {flag}")
 
 
-def _reject_github_output_aliases(args: argparse.Namespace, database_path: Path, snapshot_path: Path) -> None:
-    """Keep the Actions output file from aliasing any input or output of the run."""
-    github_output = os.environ.get("GITHUB_OUTPUT")
-    if not github_output:
-        return
-    protected = [("--database", database_path), ("--snapshot", snapshot_path)]
-    if args.report:
-        protected.append(("--report", Path(args.report)))
-    protected.extend(("--source", path) for path in _local_source_paths(args))
-    _reject_path_aliases(Path(github_output), "GITHUB_OUTPUT", protected)
-
-
-def _reject_github_summary_aliases(args: argparse.Namespace, database_path: Path, snapshot_path: Path) -> None:
-    """Keep the failure-summary append from modifying inputs or other outputs."""
-    summary = os.environ.get("GITHUB_STEP_SUMMARY")
-    if not summary:
-        return
-
-    protected = [("--database", database_path), ("--snapshot", snapshot_path)]
-    protected.extend(("--source", path) for path in _local_source_paths(args))
-    if args.report:
-        protected.append(("--report", Path(args.report)))
+def _reject_github_aliases(args: argparse.Namespace, database_path: Path, snapshot_path: Path) -> None:
+    """Keep Actions outputs from aliasing run files or one another."""
+    protected = _run_file_alias_targets(args, database_path, snapshot_path)
     github_output = os.environ.get("GITHUB_OUTPUT")
     if github_output:
-        protected.append(("GITHUB_OUTPUT", Path(github_output)))
+        _reject_path_aliases(Path(github_output), "GITHUB_OUTPUT", protected)
 
-    _reject_path_aliases(Path(summary), "GITHUB_STEP_SUMMARY", protected)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        summary_protected = [*protected]
+        if github_output:
+            summary_protected.append(("GITHUB_OUTPUT", Path(github_output)))
+        _reject_path_aliases(Path(summary), "GITHUB_STEP_SUMMARY", summary_protected)
 
 
 def _require_output_directories(args: argparse.Namespace, snapshot_path: Path) -> None:
@@ -573,8 +571,7 @@ def _guard_paths(args: argparse.Namespace) -> tuple[Path, Path]:
         raise SyncError("--snapshot and --database must be different files")
     _reject_report_aliases(args, database_path, snapshot_path)
     _reject_source_aliases(args, database_path, snapshot_path)
-    _reject_github_output_aliases(args, database_path, snapshot_path)
-    _reject_github_summary_aliases(args, database_path, snapshot_path)
+    _reject_github_aliases(args, database_path, snapshot_path)
     _require_output_directories(args, snapshot_path)
     return database_path, snapshot_path
 
