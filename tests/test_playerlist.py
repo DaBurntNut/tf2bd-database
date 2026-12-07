@@ -1357,7 +1357,7 @@ class ValidateTests(unittest.TestCase):
                 self.assertEqual(result.errors, ["'players' is not an array"])
 
     def test_a_malformed_attributes_value_is_one_attribute_error_not_a_cascade(self):
-        """Report one clear attribute error without treating bad data as a list.
+        """Report one attribute error without treating a malformed value as a list.
 
         Strings are iterable, so without the list guard ``"cheater"`` would
         be treated as seven attributes and falsely trigger a duplicate-
@@ -1419,7 +1419,9 @@ class ContradictoryAttributeTests(unittest.TestCase):
         )
 
     def test_the_warning_survives_the_other_tags(self):
-        """The ``racist`` and ``exploiter`` tags are legal with either status and must not mask the warning."""
+        """Legal ``racist`` and ``exploiter`` tags must not suppress a warning for
+        an entry carrying both ``cheater`` and ``suspicious``.
+        """
         result = validate(
             {"players": [{"steamid": "[U:1:1]", "attributes": ["cheater", "suspicious", "racist", "exploiter"]}]}
         )

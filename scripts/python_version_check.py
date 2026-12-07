@@ -120,7 +120,7 @@ Fetch = Callable[[str], bytes]
 
 @dataclass(frozen=True)
 class ToolVerdict:
-    """One pinned tool's answer about one Python series."""
+    """Support verdict for one pinned tool and one Python series."""
 
     name: str
     version: str
@@ -129,7 +129,7 @@ class ToolVerdict:
 
 @dataclass(frozen=True)
 class Decision:
-    """What the check found, and what (if anything) should change."""
+    """Current Python pin, available releases, tool verdicts, and selected upgrade target."""
 
     current: str
     newest: str
@@ -539,7 +539,7 @@ def compare_reports(old_text: str, new_text: str) -> list[str]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Command-line interface for the monthly check."""
+    """Build the command-line parser for version checks and report comparisons."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--workflow", type=Path, default=DEFAULT_WORKFLOW, help="workflow file holding PYTHON_VERSION")
     parser.add_argument("--pins", type=Path, default=DEFAULT_PYPROJECT, help="file holding the ci dependency group")

@@ -1036,7 +1036,7 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "<popped>", result.stderr[-500:])
 
     def test_the_shared_action_installs_pinned_tools_without_inline_pins(self):
-        """One source of truth: a second inline pin could silently disagree."""
+        """Install CI tools from the pyproject.toml group, not inline action pins."""
         action = self.shared_ci_action()
         self.assertIn("--group ci", action)
         for tool in ("ruff", "mypy", "bandit", "coverage", "vulture"):

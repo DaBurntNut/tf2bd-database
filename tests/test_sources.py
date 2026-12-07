@@ -481,12 +481,11 @@ class SourceFetchTests(unittest.TestCase):
     def test_a_query_the_parser_refuses_fails_closed_instead_of_raising(self):
         """``parse_qsl`` past its field limit must omit the query, not raise.
 
-        ``max_num_fields`` bounds this parser's work, and today the
-        4,096-character URL cap makes the limit unreachable, so the branch
-        cannot be exercised through ``redact_url`` honestly. The guarantee
-        being pinned is the future-proofing one: if the limit is ever
-        reached, the query is dropped whole rather than the ValueError
-        escaping redaction as a traceback.
+        ``max_num_fields`` bounds this parser's work. The current
+        4,096-character URL cap makes the field-count limit unreachable through
+        ``redact_url``, so this test mocks ``_query_pairs`` to raise the parser's
+        field-limit error. It pins the future-proofing behavior: the query is
+        dropped whole rather than letting ``ValueError`` escape as a traceback.
         """
         with mock.patch("sources._query_pairs", side_effect=ValueError("Max number of fields exceeded")):
             shown = sources.redact_url("https://ok.invalid/list?token=BOUNDARY_SECRET&a=1")
@@ -1154,8 +1153,8 @@ class SourceFetchTests(unittest.TestCase):
         A blank run with no closing ``@`` exercises the pattern's failure
         path. The workload covers the report's full evidence allowance at the
         maximum link length, plus one maximum-length unclosed input. Run it in
-        a child process so a future pathological regex can be stopped by the
-        timeout instead of hanging the test runner.
+        a child process so catastrophic backtracking in a future regex
+        regression is stopped by the timeout instead of hanging the test runner.
         """
         longest = "http://" + " " * (sources._MAX_URL_PARSE_CHARS - 8)
         self.assertLessEqual(len(longest), sources._MAX_URL_PARSE_CHARS)
@@ -1325,7 +1324,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual("check 'https://corp.invalid", shown)
 
     def test_break_characters_before_userinfo_cannot_cause_catastrophic_backtracking(self):
-        """The pattern anchors on the first break character, whichever kind it is.
+        """Use the first whitespace, quote, backtick, or angle bracket as the split point.
 
         Run the adversarial inputs in a child process so a regression is
         stopped by the timeout rather than blocking the rest of the suite.
@@ -1573,7 +1572,7 @@ class SourceFetchTests(unittest.TestCase):
                 reader.assert_called_once_with(Path(source), sources.MAX_SOURCE_BYTES)
 
     def test_parse_errors_redact_credentials(self):
-        """A --source may carry a token; a bad document must not print it."""
+        """Invalid source content must not expose credentials from its URL."""
         url = "https://bot:ghp_secret@example.invalid/list.json"
         with (
             mock.patch("sources._OPENER.open", return_value=_FakeResponse(b"<html>")),

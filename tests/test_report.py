@@ -92,7 +92,7 @@ class _ReportInfoMixin:
 
 class ReportTests(_ReportInfoMixin, unittest.TestCase):
     def assertShrankWithoutLosingItsTail(self, report):
-        """Assert that pathological reports fit without the final truncation cut.
+        """Assert reports with oversized values fit without the last-resort cut.
 
         The callers cover large name lists, long evidence links, oversized
         paths and names, and many links in one row. This helper checks the byte

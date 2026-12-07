@@ -298,7 +298,7 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertTrue(link.is_symlink() and middle.is_symlink())
 
     def test_a_self_referential_symlink_is_refused_and_preserved(self):
-        """Every failure mode here must be a clean SyncError, never a traceback."""
+        """Reject a self-referential symlink with ``SyncError`` and preserve the link."""
         link = self.root / "loop.json"
         link.symlink_to(link)
         with self.assertRaises(SyncError) as caught:
@@ -362,7 +362,7 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertEqual(len(list(self.root.glob(".tf2bd-sync-*.tmp"))), 1)
 
     def test_a_failed_write_names_the_file_the_operator_asked_for(self):
-        """The raw OSError names a temporary file, which explains nothing."""
+        """Report the requested destination instead of an internal temporary-file path."""
         target = self.root / "list.json"
         target.write_text(dumps({"players": []}), encoding="utf-8")
         with (
@@ -410,7 +410,7 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)  # Preserve the existing file mode.
 
     def test_a_new_file_respects_the_process_umask(self):
-        """A restrictive mask clears permissions; a permissive one keeps 0644."""
+        """Apply the process umask when setting permissions on a new file."""
         for name, mask, expected_mode in (("restrictive", 0o077, 0o600), ("permissive", 0o022, 0o644)):
             with self.subTest(umask=name), tempfile.TemporaryDirectory() as tmp:
                 target = Path(tmp) / "new.json"
@@ -722,7 +722,7 @@ class UnusableStdoutTests(TempDirTestCase):
         (self.root / "db.json").write_text(dumps({"players": [player("[U:1:1]", ["suspicious"])]}), encoding="utf-8")
 
     def test_a_closed_stdout_still_lets_the_database_and_report_be_written(self):
-        """Exercise argparse's color guard and later output handling behaviorally."""
+        """With ``PYTHON_COLORS`` unset, ``main()`` must handle closed stdout and write both files."""
         stdout = io.StringIO()
         stdout.close()  # Writes to this closed StringIO raise ValueError.
         environment = os.environ.copy()
@@ -1136,8 +1136,10 @@ class FailureSummaryTests(unittest.TestCase):
             self.assertEqual(list(Path(tmp).iterdir()), [unwritable])
 
     def test_a_failure_with_no_detail_lines_still_says_why(self):
-        """Not every stop comes from validation: an unreadable file, a bad
-        path, a refused source all arrive with a message and nothing to list.
+        """Include the primary error when no itemized details are available.
+
+        File-read errors and refused sources can provide a reason without a
+        separate detail list; the job summary must still explain the failure.
         """
         with tempfile.TemporaryDirectory() as tmp:
             summary = Path(tmp) / "summary.md"

@@ -16,7 +16,7 @@ on:
     # Nominally 05:23 UTC. GitHub may delay scheduled jobs, so read this as a
     # daily run, not a precise time; nothing here depends on the time of day.
     - cron: "23 5 * * *"
-  # For pushes, run only when a data file changes on the default branch.
+  # For pushes to master, run only when the database or snapshot changes.
   # A snapshot change stops for review before the sync script runs.
   push:
     branches:

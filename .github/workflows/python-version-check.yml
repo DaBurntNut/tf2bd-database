@@ -14,8 +14,8 @@
 #   1. the full CI check suite runs on the proposed version: lint, type and
 #      security checks, coverage-gated tests, the ticking-clock test pass, and
 #      dead-code scanning; and
-#   2. the production sync runs on both versions using the same downloaded
-#      upstream snapshot. Database and snapshot bytes must match exactly, and
+#   2. the production sync runs on both versions against the same downloaded
+#      upstream list file. Database and snapshot bytes must match exactly, and
 #      the reports are compared after masking only their run-timestamp line.
 #
 # The suite uses test inputs; the sync comparison checks one real upstream

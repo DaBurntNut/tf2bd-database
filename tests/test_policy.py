@@ -37,7 +37,7 @@ from sync_vorobey_hackerpolice import main
 
 
 class MassDemotionGuardTests(unittest.TestCase):
-    """The two count-based safeguards for high-impact candidate sets.
+    """The snapshot- and database-relative mass-demotion safeguards.
 
     Each safeguard needs both of its operands. The snapshot-relative check
     trips past 50 IDs and past 20% of the snapshot; the database-relative check
@@ -697,7 +697,7 @@ class MalformedProofTests(unittest.TestCase):
     """``_filter_racist_proofs`` promises an empty list for a non-list proof."""
 
     def test_a_malformed_proof_is_dropped_rather_than_iterated(self):
-        """A public entry point keeps its documented contract.
+        """Ensure ``demote()`` discards malformed proof fields without iterating them.
 
         ``validate()`` refuses such a file before a real run reaches here, but
         ``demote`` is exported and the docstring promises this: without the

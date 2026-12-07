@@ -238,7 +238,7 @@ def _attributes_cell(attributes: Sequence[str]) -> str:
 
     Show at most ``MAX_ATTRIBUTE_CELLS`` values, clipping each to
     ``MAX_ATTRIBUTE_CHARS`` and counting any remainder. This bounds the text
-    contributed by one pathological attribute list.
+    contributed by one unusually large attribute list.
     """
     shown = attributes[:MAX_ATTRIBUTE_CELLS]
     cell = ", ".join(_code(_shorten_preview(attribute, MAX_ATTRIBUTE_CHARS), in_table=True) for attribute in shown)
@@ -714,7 +714,7 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
 
 @dataclass(frozen=True)
 class RunInfo:
-    """Facts about a run, used to render the Markdown summary."""
+    """Run metadata and change data consumed by the Markdown report renderer."""
 
     database_path: Path
     source: str

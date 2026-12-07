@@ -1,8 +1,9 @@
 # Tooling configuration only. Both sync-workflow jobs use the version pinned
 # as PYTHON_VERSION in .github/workflows/sync-vorobey-hackerpolice.yml. The
 # supported minimum is Python 3.14; local setup is documented in README.md.
-# Ruff's target-version below tracks that minimum as a syntax floor. Read the
-# target-version comment before changing either version.
+# Ruff's target-version below tracks that minimum as a syntax floor. Before
+# changing the workflow's Python pin or Ruff's target, read the compatibility
+# note below.
 
 # Pin CI tools here so their versions and tool settings stay together.
 # Dependabot proposes weekly updates (see .github/dependabot.yml), and changes
