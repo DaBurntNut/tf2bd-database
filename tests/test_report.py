@@ -702,10 +702,10 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         self.assertIn("&lt;script&gt;", report)
 
     def test_a_url_cannot_ping_a_user_from_the_report(self):
-        """``@handle`` in the body is a mention: it notifies a stranger.
+        """Prevent an operator-supplied source URL from creating a mention.
 
-        The fetch line carries a URL from --source, or from a document's
-        download_url -- which comes from someone else's server.
+        The fetch line reports the selected source, which can contain an
+        ``@handle`` that GitHub would otherwise treat as a mention.
         """
         report = render_report(self.info(source="https://example.invalid/@octocat/playerlist.json"))
         self.assertIn("&#64;octocat", report)
@@ -948,7 +948,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
                 self.assertIn("`www.evil.example`", note)
 
     def test_a_url_cannot_inject_a_link_into_the_fetch_line(self):
-        """The "Fetched from" line carries a URL, which can come from upstream.
+        """The "Fetched from" line can carry an operator-supplied URL.
 
         A URL holding "[click](https://elsewhere.example)" must render as
         literal text, not as a clickable link in a bot-authored pull request.

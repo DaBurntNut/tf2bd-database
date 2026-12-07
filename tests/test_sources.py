@@ -1878,7 +1878,11 @@ class SourceFetchTests(unittest.TestCase):
 
     @unittest.skipUnless(Path("/dev/zero").exists(), "needs a special file")
     def test_the_open_descriptor_is_checked_against_a_path_replacement(self):
-        """The fstat check closes the race after the initial path stat."""
+        """Reject a descriptor reported as nonregular after the path check.
+
+        This guards against a special file substituted before open, but does not
+        verify that an opened regular file is the same one checked by stat.
+        """
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "source.json"
             path.write_bytes(b'{"players": []}')
@@ -2245,8 +2249,8 @@ class SourceFetchTests(unittest.TestCase):
             load_first_available_raw([self.URL])
         self.assertEqual(opener.call_count, sources.FETCH_ATTEMPTS)
         self.assertEqual(sleep.call_count, sources.FETCH_ATTEMPTS - 1)
-        # Assert the delay values as well as the attempt count: zero-delay retries
-        # would hammer a rate-limited host, and each delay must increase.
+        # Check positive, nondecreasing delays and the final delay in addition
+        # to the attempt count; zero-delay retries could hammer the source.
         backoffs = [call.args[0] for call in sleep.call_args_list]
         self.assertTrue(all(delay > 0 for delay in backoffs), backoffs)
         self.assertEqual(backoffs, sorted(backoffs))
