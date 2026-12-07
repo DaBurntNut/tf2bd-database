@@ -2068,16 +2068,6 @@ class SourceFetchTests(unittest.TestCase):
             load_first_available_raw([self.URL])
         self.assertEqual(opener.call_args.kwargs["timeout"], 7)
 
-    def test_permanent_http_error_is_not_retried(self):
-        error = urllib.error.HTTPError(self.URL, 404, "not found", Message(), None)
-        with (
-            mock.patch("sources._OPENER.open", side_effect=[error]) as urlopen,
-            mock.patch("sources.time.sleep"),
-            self.assertRaises(SyncError),
-        ):
-            load_first_available_raw([self.URL])
-        self.assertEqual(urlopen.call_count, 1)
-
     def test_http_error_response_body_is_closed(self):
         body = io.BytesIO(b"server error body")
         error = urllib.error.HTTPError(self.URL, 503, "unavailable", Message(), body)

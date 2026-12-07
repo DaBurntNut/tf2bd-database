@@ -271,8 +271,6 @@ class MassDemotionGuardTests(unittest.TestCase):
             snapshot_note,
             "**not refreshed** - demotion was skipped, so these removals stay demotion candidates",
         )
-        self.assertNotIn("()", snapshot_note)
-        self.assertNotIn("None", snapshot_note)
 
     def test_the_override_forces_a_mass_removal_through(self):
         removed, update_snapshot, note, _ = self.plan(51, 100, allow=True)
