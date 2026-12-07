@@ -1,31 +1,23 @@
 #!/usr/bin/env python3
-"""Propose a Python upgrade once every pinned check tool supports a newer series.
+"""Propose a Python-version upgrade when every pinned check tool declares support.
 
-The sync workflow pins ONE Python version (``PYTHON_VERSION``) for both the
-checks and the write-capable sync job. This decides when that line may move.
-
-The rule is a measurement, not a calendar: take the newest series GitHub's
-runners can install, and move only when EVERY tool pinned in pyproject.toml's
-``[dependency-groups]`` declares support for it. Nothing else gates it -- no
-"newest minus one", no "skip x.y.0". Both were guesses standing next to this
-measurement, and the measurement is strictly slower: by the time five tools
-have shipped support, the series has been out for months and has patches.
-
-Support is read from each tool's own PyPI classifiers, for the EXACT version
-pinned today -- the one CI installs, not the newest one. A tool that works on a
-new series without saying so reads as "not yet", which delays an upgrade but
-never breaks one. That is the right way round for a bot nobody is watching.
-
-Never pin the patch number: the workflow carries two numbers so security
-releases arrive without an edit. This script preserves that.
+The sync workflow uses one Python minor version for its read-only checks and
+write-capable sync job. This checker reads stable releases from the workflow's
+Python installer manifest and Python support classifiers for the exact tool
+versions pinned in ``pyproject.toml``. It selects the highest stable series
+above the current pin that every tool declares support for; missing
+classifiers do not count as support. With ``--write``, the checker changes the
+major.minor pin when an upgrade is available; it does not select a patch number.
+The setup-python action may select newer patches without a pin change, but its
+default cache-first behavior does not guarantee the latest available patch.
 
 Usage:
     python3 scripts/python_version_check.py --report out.md
     python3 scripts/python_version_check.py --report out.md --write
     python3 scripts/python_version_check.py --compare old.md new.md
 
-Exit codes: 0 = the check ran (whether or not it proposes an upgrade),
-1 = ``--compare`` found the two reports differ, 2 = the check could not run,
+Exit codes: 0 = the check ran, whether or not an upgrade was proposed;
+1 = ``--compare`` found different reports; 2 = the check could not run;
 130 = interrupted (Ctrl-C).
 """
 
@@ -36,9 +28,11 @@ import contextlib
 import difflib
 import itertools
 import logging
+import os
 import re
 import sys
 import time
+import tomllib
 import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -47,20 +41,25 @@ from pathlib import Path
 import sources
 import sync_vorobey_hackerpolice as sync
 from playerlist import (
+    _shown,
     display_path,
+    display_raw,
     error_reason,
     no_surrogates,
+    read_bounded_regular_file,
     read_error_message,
+    size_limit_message,
     strict_json_loads,
-    write_error_message,
 )
+from report import MAX_REPORT_BYTES
 from sources import SyncError
 
 LOGGER = logging.getLogger("python_version_check")
 
-# Which Pythons actions/setup-python can actually install. Asking the runner
-# images themselves beats hardcoding a release calendar that goes stale.
+# Read available releases from actions/python-versions instead of hard-coding
+# a release calendar that can go stale.
 MANIFEST_URL = "https://api.github.com/repos/actions/python-versions/contents/versions-manifest.json"
+MANIFEST_RAW_URL = "https://raw.githubusercontent.com/actions/python-versions/main/versions-manifest.json"
 PYPI_URL = "https://pypi.org/pypi/{name}/{version}/json"
 
 DEFAULT_WORKFLOW = Path(".github/workflows/sync-vorobey-hackerpolice.yml")
@@ -69,30 +68,59 @@ DEFAULT_PYPROJECT = Path("pyproject.toml")
 # A classifier names the series a release claims to run on.
 _CLASSIFIER_PREFIX = "Programming Language :: Python :: "
 
-_SERIES = re.compile(r"\d+\.\d+")
-_RELEASE = re.compile(r"\d+\.\d+\.\d+")
+# Version components come from remote manifests/classifiers. Keep them short,
+# ASCII-only, and canonical before converting them to integers for sorting.
+MAX_VERSION_COMPONENT_DIGITS = 9
+_VERSION_COMPONENT = re.compile(rf"(?:0|[1-9][0-9]{{0,{MAX_VERSION_COMPONENT_DIGITS - 1}}})", re.ASCII)
+_VERSION_COMPONENT_PATTERN = _VERSION_COMPONENT.pattern
+_VERSION_SERIES_PATTERN = rf"{_VERSION_COMPONENT_PATTERN}\.{_VERSION_COMPONENT_PATTERN}"
+_SERIES = re.compile(_VERSION_SERIES_PATTERN, re.ASCII)
+_RELEASE = re.compile(
+    rf"{_VERSION_COMPONENT_PATTERN}\.{_VERSION_COMPONENT_PATTERN}\.{_VERSION_COMPONENT_PATTERN}", re.ASCII
+)
 # The pinned version lives in exactly one line of the workflow; capture its
 # halves so a rewrite cannot disturb the quoting or indentation around it.
-_PINNED_VERSION = re.compile(r'^(?P<head>  PYTHON_VERSION: ")(?P<series>\d+\.\d+)(?P<tail>")$', re.MULTILINE)
+_PINNED_VERSION_KEY = re.compile(r"^  PYTHON_VERSION[ \t]*:", re.MULTILINE | re.ASCII)
+_PINNED_VERSION_LINE = rf'(?P<head>  PYTHON_VERSION: ")(?P<series>{_VERSION_SERIES_PATTERN})(?P<tail>")'
+_PINNED_VERSION = re.compile(rf"^{_PINNED_VERSION_LINE}$", re.MULTILINE)
+_RAW_PINNED_VERSION = re.compile(rf"(?<![^\r\n]){_PINNED_VERSION_LINE}(?=[\r\n]|\Z)")
 # Anchored with fullmatch, so anything it cannot read is reported, not skipped.
-_TOOL_PIN = re.compile(r"(?P<name>[A-Za-z][\w.-]*)==(?P<version>[\w.]+)")
+# PEP 508 project names may start with a digit (for example, ``3to2``) and
+# allow whitespace around ``==``. PEP 440 exact versions may contain epochs,
+# local labels, and hyphenated post releases. Keep the accepted alphabet broad
+# enough for those valid pins while rejecting markers, ranges, extras, and
+# direct references.
+_TOOL_PIN = re.compile(
+    r"(?P<name>[A-Za-z0-9][\w.-]*)[ \t]*==[ \t]*(?P<version>[vV]?[0-9][A-Za-z0-9._+!-]*)",
+    re.ASCII,
+)
+_PACKAGE_NAME_SEPARATORS = re.compile(r"[-_.]+")
 
-# The ci group is hand-maintained; stop rather than measure a runaway list.
-MAX_TOOLS = 50
-# A failing comparison prints a diff; cap it so a wholly different report
-# cannot bury the rest of the job log.
+# Workflow and pins files are small project configuration, not database inputs.
+MAX_CONFIG_BYTES = 1024 * 1024
+# At the eight-tool limit, eight PyPI URLs plus one manifest URL have a nominal
+# 14m24s request-timeout budget: three 30-second attempts per URL, with 2- and
+# 4-second backoffs. Manifest retrieval can try up to three fallback URLs,
+# raising that nominal total to 19m12s. urllib's timeout applies per blocking
+# operation, not per request; the workflow's 30-minute timeout is the hard cap.
+MAX_TOOLS = 8
+# Keep a malformed or hostile requirement from creating a huge URL or log entry.
+MAX_PIN_CHARS = 512
+# Bound both the diff algorithm's input and its output. ``difflib`` can take
+# quadratic time on adversarial line sequences, so limiting only printed lines
+# would not bound comparison work.
+MAX_DIFF_INPUT_LINES = 2_000
 MAX_DIFF_LINES = 200
-
 # The sync report stamps the minute it ran. Pinned to the exact shape
 # report.py writes, so a reformat is caught rather than masked.
-_RUN_AT = re.compile(r"^- Run at: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC$", re.MULTILINE)
+_RUN_AT = re.compile(r"^- Run at: \d{4}-\d{2}-\d{2} \d{2}:\d{2} UTC(?=\r?$)", re.MULTILINE | re.ASCII)
 
 Fetch = Callable[[str], bytes]
 
 
 @dataclass(frozen=True)
 class ToolVerdict:
-    """One pinned tool's answer about one Python series."""
+    """Support verdict for one pinned tool and one Python series."""
 
     name: str
     version: str
@@ -101,7 +129,7 @@ class ToolVerdict:
 
 @dataclass(frozen=True)
 class Decision:
-    """What the check found, and what (if anything) should change."""
+    """Current Python pin, available releases, tool verdicts, and selected upgrade target."""
 
     current: str
     newest: str
@@ -112,13 +140,16 @@ class Decision:
 
     @property
     def upgrade(self) -> bool:
-        """True when a newer series is available and every tool backs it."""
+        """Return whether the check selected a target Python series."""
         return self.target is not None
 
 
 def _series_key(series: str) -> tuple[int, ...]:
-    """Sort key for ``3.9`` vs ``3.10`` -- string order gets this wrong."""
-    return tuple(int(part) for part in series.split("."))
+    """Return a bounded numeric key for a Python series or release version."""
+    parts = series.split(".")
+    if len(parts) not in {2, 3} or any(_VERSION_COMPONENT.fullmatch(part) is None for part in parts):
+        raise SyncError("cannot compare a malformed or oversized Python version")
+    return tuple(int(part) for part in parts)
 
 
 def newest_releases(manifest: object) -> dict[str, str]:
@@ -148,11 +179,11 @@ def newest_releases(manifest: object) -> dict[str, str]:
 
 
 def supported_series(metadata: object, tool: str) -> frozenset[str]:
-    """The series a PyPI release declares support for, from its classifiers.
+    """Return the Python series named by a PyPI release's support classifiers.
 
-    No classifiers means no claim, which reads as "supports nothing" and holds
-    the upgrade. A tool that stops publishing classifiers would freeze the
-    version rather than wave an untested runtime through.
+    A missing or non-list ``classifiers`` field yields an empty set; malformed
+    entries are ignored. A non-object response or missing/non-object ``info``
+    raises ``SyncError`` instead.
     """
     if not isinstance(metadata, dict):
         raise SyncError(f"PyPI returned no object for {tool}")
@@ -173,53 +204,73 @@ def supported_series(metadata: object, tool: str) -> frozenset[str]:
 
 
 def pinned_tools(config_text: str) -> dict[str, str]:
-    """Read the ``ci`` dependency group's exact pins, in file order.
+    """Return exact ``name==version`` pins from ``dependency-groups.ci``.
 
-    EVERY entry has to parse. A requirement this cannot read -- an extra
-    (``coverage[toml]==7.17.5``), an environment marker, a range instead of a
-    pin -- raises rather than being skipped. Skipping one would drop a tool
-    from the support check silently, and the upgrade would then be proposed
-    on the word of the tools that happened to be legible. A check that
-    quietly measures less than it claims is worse than one that stops.
+    TOML parsing handles quoted strings and comments. The checker rejects
+    non-string entries, names that canonicalize to the same PyPI project, and
+    entries that are not simple exact pins rather than silently omitting them.
     """
-    block = re.search(r"^ci = \[\n(.*?)^\]", config_text, flags=re.MULTILINE | re.DOTALL)
-    if block is None:
-        raise SyncError("could not find the ci dependency group")
-    # Comments may hold anything, including quotes; they are not requirements.
-    body = re.sub(r"#[^\n]*", "", block[1])
-    entries = re.findall(r'"([^"]*)"', body)
+    try:
+        config = tomllib.loads(config_text)
+    except (tomllib.TOMLDecodeError, RecursionError) as exc:
+        raise SyncError(f"could not parse the pins file as TOML: {_shown(str(exc))}") from exc
+
+    dependency_groups = config.get("dependency-groups")
+    if not isinstance(dependency_groups, dict):
+        raise SyncError("could not find the dependency-groups table")
+    entries = dependency_groups.get("ci")
+    if not isinstance(entries, list):
+        raise SyncError("could not find the ci dependency group as an array")
     if not entries:
         raise SyncError("the ci dependency group pins no tools")
     if len(entries) > MAX_TOOLS:
         raise SyncError(f"the ci dependency group pins more than {MAX_TOOLS} tools")
+
     tools: dict[str, str] = {}
+    canonical_names: set[str] = set()
     for entry in entries:
+        if not isinstance(entry, str):
+            raise SyncError(f"the ci dependency group contains a non-string entry: {_shown(entry)}")
+        if len(entry) > MAX_PIN_CHARS:
+            raise SyncError(f"the ci dependency group contains a pin longer than {MAX_PIN_CHARS} characters")
         pin = _TOOL_PIN.fullmatch(entry.strip())
         if pin is None:
-            raise SyncError(f"cannot read {entry!r} as an exact name==version pin; the support check needs one")
+            raise SyncError(f"cannot read {_shown(entry)} as an exact name==version pin; the support check needs one")
         name, version = pin["name"], pin["version"]
-        if name in tools:
-            raise SyncError(f"{name} is pinned twice in the ci dependency group")
+        canonical_name = _PACKAGE_NAME_SEPARATORS.sub("-", name).lower()
+        if canonical_name in canonical_names:
+            raise SyncError(f"{name} duplicates a package name in the ci dependency group")
+        canonical_names.add(canonical_name)
         tools[name] = version
     return tools
 
 
 def current_series(workflow_text: str) -> str:
-    """The single series the workflow pins today."""
+    """Read the only two-space-indented ``PYTHON_VERSION`` declaration.
+
+    This is a line-format check, not a YAML parser; it does not verify which
+    mapping contains the declaration.
+    """
+    declarations = list(_PINNED_VERSION_KEY.finditer(workflow_text))
+    if len(declarations) != 1:
+        raise SyncError(f"expected exactly one PYTHON_VERSION line in the workflow, found {len(declarations)}")
     matches = list(_PINNED_VERSION.finditer(workflow_text))
-    if len(matches) != 1:
-        raise SyncError(f"expected exactly one PYTHON_VERSION line in the workflow, found {len(matches)}")
+    if len(matches) != 1 or matches[0].start() != declarations[0].start():
+        raise SyncError("the workflow PYTHON_VERSION line must be a quoted ASCII major.minor value")
     return matches[0]["series"]
 
 
 def rewrite_version(workflow_text: str, target: str) -> str:
-    """Return the workflow with its pinned series replaced by ``target``."""
-    current_series(workflow_text)  # Refuse to edit a file with 0 or 2+ pins.
-    return _PINNED_VERSION.sub(lambda match: f"{match['head']}{target}{match['tail']}", workflow_text, count=1)
+    """Replace the pinned series without changing the workflow's line endings."""
+    current_series(_normalize_newlines(workflow_text))  # Refuse 0 or 2+ pins.
+    if _SERIES.fullmatch(target) is None:
+        raise SyncError("the target Python version must be an ASCII major.minor series")
+    # Match the same line in the original text without consuming its newline.
+    return _RAW_PINNED_VERSION.sub(lambda match: f"{match['head']}{target}{match['tail']}", workflow_text, count=1)
 
 
 def choose_target(current: str, available: Mapping[str, str], support: Mapping[str, frozenset[str]]) -> str | None:
-    """The newest installable series above ``current`` that every tool backs."""
+    """Return the newest available series above ``current`` supported by every tool."""
     common = set(available)
     for series in support.values():
         common &= series
@@ -232,60 +283,103 @@ def choose_target(current: str, available: Mapping[str, str], support: Mapping[s
 def _decode_json(raw: bytes, url: str) -> object:
     """Parse a fetched body as JSON, naming the source when it is not."""
     try:
-        # strict_json_loads, not json.loads: it rejects NaN/Infinity, duplicate
-        # keys and unbounded integers, which are remote inputs here like any other.
+        # Strict parsing rejects nonstandard constants, duplicate keys, and
+        # integers beyond the configured limit in this network-supplied JSON.
         return strict_json_loads(raw.decode("utf-8"))
     except (RecursionError, ValueError) as exc:
-        # RecursionError, like the two callers of strict_json_loads in
-        # sources.py and playerlist.py: a deeply nested body is bad input from
-        # the network, and bad input is an exit code with a message, never a
-        # traceback. It is not a ValueError, so it needs naming here.
-        # UnicodeDecodeError is one, so it does not: .decode() and every error
-        # strict_json_loads raises both land in ValueError.
-        # The reason text quotes the remote body, so it goes through the same
-        # one-line redaction as sources._parse_document instead of reaching a
-        # public log raw.
+        # Treat excessive nesting as invalid remote input, not an uncaught
+        # traceback. Redact and flatten the parser detail before logging it.
         detail = sources._one_line(no_surrogates(sources.redact_urls_in_text(str(exc))))
         raise SyncError(f"{sources.redact_url(url)} did not return readable JSON: {detail}") from exc
 
 
 def _default_fetch(url: str) -> bytes:
-    """Fetch over the sync's own hardened HTTPS path.
-
-    Reusing it keeps one place that enforces HTTPS-only, refuses redirect
-    downgrades, bounds the response and retries transient failures. A second
-    fetcher here would be a second thing to get wrong.
-    """
+    """Fetch bytes with the sync module's shared HTTP client."""
     return sources._fetch_bytes(url)
 
 
 def fetch_manifest(fetch: Fetch) -> object:
-    """Read the runner image manifest, unwrapping GitHub's base64 envelope."""
-    document = _decode_json(fetch(MANIFEST_URL), MANIFEST_URL)
-    if isinstance(document, dict):
-        # The Contents API answers with the file wrapped, not the file itself.
-        # Anything else shaped like an object is an API error, not the manifest.
-        unwrapped = sources._unwrap_github_contents_envelope(document)
-        if unwrapped is None:
-            detail = document.get("message") if isinstance(document.get("message"), str) else None
-            raise SyncError(
-                f"the Python version manifest endpoint returned an object, not the manifest: {detail}"
-                if detail
-                else "the Python version manifest endpoint returned an object this check cannot read"
-            )
-        document = _decode_json(unwrapped, MANIFEST_URL)
-    return document
+    """Read the actions/python-versions manifest, including large-file API responses.
+
+    The Contents API embeds base64 file content only below its size threshold.
+    Larger files return an empty/unsupported inline payload and a ``download_url``;
+    keep the raw mirror and Git Blob endpoint as bounded fallbacks. Envelope
+    candidates must contain at least one usable stable release. An untrusted
+    download URL must match the API's HTTPS origin or the allowed GitHub raw
+    origin before fetching; subsequent HTTPS redirects may use other hosts.
+    """
+    try:
+        document = _decode_json(fetch(MANIFEST_URL), MANIFEST_URL)
+    except SyncError as api_error:
+        # The raw mirror is an independent fallback when the API itself is
+        # unavailable or returns an unreadable response.
+        try:
+            return _decode_json(fetch(MANIFEST_RAW_URL), MANIFEST_RAW_URL)
+        except SyncError as raw_error:
+            raise api_error from raw_error
+    if not isinstance(document, dict):
+        return document
+
+    # Small Contents API files arrive as a base64 envelope. If its payload is
+    # malformed, continue to the URL fallbacks rather than treating the
+    # envelope as the manifest or giving up on a recoverable response.
+    inline = sources._unwrap_github_contents_envelope(document)
+    if inline is not None:
+        try:
+            candidate = _decode_json(inline, MANIFEST_URL)
+            newest_releases(candidate)
+        except SyncError:
+            pass
+        else:
+            return candidate
+
+    candidates: list[str] = []
+    download_url = document.get("download_url")
+    if isinstance(download_url, str) and sources._allowed_download_url(MANIFEST_URL, download_url):
+        candidates.append(download_url)
+    if sources._allowed_download_url(MANIFEST_URL, MANIFEST_RAW_URL) and MANIFEST_RAW_URL not in candidates:
+        candidates.append(MANIFEST_RAW_URL)
+    blob_url = sources._github_blob_url(MANIFEST_URL, document.get("sha"))
+    if blob_url is not None and blob_url not in candidates:
+        candidates.append(blob_url)
+
+    for url in candidates:
+        try:
+            candidate = _decode_json(fetch(url), url)
+        except SyncError:
+            continue
+        if isinstance(candidate, dict):
+            # A blob can itself arrive as a GitHub base64 envelope when the
+            # server ignores the raw media-type preference.
+            content = sources._unwrap_github_contents_envelope(candidate)
+            if content is None:
+                continue
+            try:
+                candidate = _decode_json(content, url)
+            except SyncError:
+                continue
+        try:
+            newest_releases(candidate)
+        except SyncError:
+            continue
+        return candidate
+
+    detail = document.get("message") if isinstance(document.get("message"), str) else None
+    if detail:
+        # API messages are remote input: redact credentials and bound the
+        # result to one printable line before including it in the workflow log.
+        detail = display_raw(sources.redact_urls_in_text(detail))
+        reason = f"the Python version manifest endpoint returned an object, not the manifest: {detail}"
+    else:
+        reason = "the Python version manifest endpoint returned an object this check cannot read"
+    raise SyncError(reason)
 
 
 def gather(workflow_text: str, config_text: str, fetch: Fetch) -> Decision:
-    """Run the whole check: read the pins, ask the network, decide.
+    """Read configured pins, fetch version metadata, and choose an upgrade target.
 
-    ``fetch`` is required even though ``run()`` defaults it, and for two
-    reasons. A default here would be a second copy of run()'s, free to
-    drift from it; and because the default would be the real network
-    fetcher, a test that forgot to pass a stub would quietly call
-    api.github.com instead of failing. Every call site that means to run
-    already passes one.
+    Callers must provide ``fetch`` so tests can supply a stub and production
+    uses the fetcher selected by ``run``.
     """
     current = current_series(workflow_text)
     tools = pinned_tools(config_text)
@@ -300,7 +394,7 @@ def gather(workflow_text: str, config_text: str, fetch: Fetch) -> Decision:
     above = [series for series in releases if _series_key(series) > _series_key(current)]
     candidate = max(above, key=_series_key) if above else None
     target = choose_target(current, releases, support)
-    # Report every tool against the series actually under consideration.
+    # Compare support with the target, or the newest candidate if none qualifies.
     measured = target or candidate
     verdicts = tuple(
         ToolVerdict(name, version, measured is not None and measured in support[name])
@@ -309,21 +403,27 @@ def gather(workflow_text: str, config_text: str, fetch: Fetch) -> Decision:
     return Decision(current, newest, candidate, target, verdicts, releases)
 
 
-def _running(decision: Decision, series: str) -> str:
-    """``3.14`` -> ``3.14 (running 3.14.10)`` when the patch is known."""
+def _series_with_latest_patch(decision: Decision, series: str) -> str:
+    """Format a series with its newest stable manifest patch, if available."""
     release = decision.releases.get(series)
-    return f"`{series}` (running {release})" if release else f"`{series}`"
+    return f"`{series}` (latest available: {release})" if release else f"`{series}`"
 
 
 def render_report(decision: Decision, checked_at: str) -> str:
-    """The pull-request body, or the job summary when nothing is proposed."""
+    """Render the proposal or hold report, including support verdicts.
+
+    The target is the newest stable series above the current pin that all
+    pinned tools declare support for. When no target qualifies but a newer
+    series exists, the table shows support for the newest candidate. If no
+    newer stable series is available, the report omits the table.
+    """
     measured = decision.target or decision.candidate
     lines = [
         "## Python version check",
         "",
-        f"- Current version: {_running(decision, decision.current)}",
-        f"- Newest stable: {_running(decision, decision.newest)}",
-        f"- Target: {_running(decision, decision.target) if decision.target else 'none'}",
+        f"- Current version: {_series_with_latest_patch(decision, decision.current)}",
+        f"- Newest stable: {_series_with_latest_patch(decision, decision.newest)}",
+        f"- Target: {_series_with_latest_patch(decision, decision.target) if decision.target else 'none'}",
         f"- Checked at: {checked_at}",
     ]
     total = len(decision.verdicts)
@@ -331,9 +431,10 @@ def render_report(decision: Decision, checked_at: str) -> str:
         lines.append(f"- Tool support: **all {total} tools support {decision.target}**")
     elif measured is not None:
         blocked = sum(1 for verdict in decision.verdicts if not verdict.supported)
-        lines.append(f"- Result: **not yet - {blocked} of {total} tools do not support {measured}**")
+        verb = "does" if blocked == 1 else "do"
+        lines.append(f"- Result: **not yet — {blocked} of {total} tools {verb} not support {measured}**")
     else:
-        lines.append(f"- Result: **already on the newest series all {total} tools support**")
+        lines.append("- Result: **no newer stable series is available**")
 
     if measured is not None:
         lines += [
@@ -362,31 +463,25 @@ def render_report(decision: Decision, checked_at: str) -> str:
 
 
 def mask_clock(text: str, label: str) -> str:
-    """Blank the one wall-clock line in a sync report so two runs can be compared.
+    """Replace the single run-time line with a fixed marker.
 
-    The report stamps the minute it ran, so two runs are never byte-identical
-    and a raw ``cmp`` would fail on every upgrade. Exactly one line is masked
-    and the count is checked: if that line ever vanishes, moves, or gains a
-    twin, this raises instead of quietly widening what it ignores. Masking more
-    than intended is how a comparison starts passing through real differences.
+    Raises ``SyncError`` unless exactly one matching line is present, so a
+    changed report format cannot silently broaden the comparison's exclusions.
     """
     masked, count = _RUN_AT.subn("- Run at: <masked for comparison>", text)
     if count != 1:
         raise SyncError(
             f"expected exactly one '- Run at: YYYY-MM-DD HH:MM UTC' line in {label}, found {count}; "
-            "the report format changed, or the file uses CRLF line endings"
+            "the report format changed"
         )
     return masked
 
 
 def _invisible_difference(old_text: str, new_text: str) -> list[str]:
-    """Describe a difference that a line-by-line diff cannot show.
+    """Describe a text difference when ``splitlines`` produces an empty diff.
 
-    ``str.splitlines()`` drops the terminator it split on and treats U+2028,
-    U+000B and U+000C as line breaks, so two texts can differ in bytes and
-    still produce identical line lists -- a diff of which is empty. Reporting
-    "identical" there would be the one wrong answer this whole check exists to
-    avoid, so the mismatch is described by offset instead.
+    Line splitting can discard a differing line separator or trailing newline,
+    so the character offset and nearby text are reported as a fallback.
     """
     pair = (old_text, new_text)
     offset = next((index for index, (a, b) in enumerate(zip(*pair, strict=False)) if a != b), min(map(len, pair)))
@@ -400,34 +495,66 @@ def _invisible_difference(old_text: str, new_text: str) -> list[str]:
     ]
 
 
-def compare_reports(old_text: str, new_text: str) -> list[str]:
-    """Diff two sync reports, ignoring only the timestamp; empty means identical.
+def _line_count(text: str) -> int:
+    """Count ``str.splitlines()`` lines without allocating a list of them."""
+    separators = "\n\r\v\f\x1c\x1d\x1e\x85\u2028\u2029"
+    count = sum(text.count(separator) for separator in separators) - text.count("\r\n")
+    if text and text[-1] not in separators:
+        count += 1
+    return count
 
-    The verdict is taken from the masked strings themselves, never from the
-    rendered diff: a readable diff is a nicety, and an empty one must never be
-    mistaken for agreement.
+
+def compare_reports(old_text: str, new_text: str) -> list[str]:
+    """Compare reports while ignoring their run-time lines.
+
+    Returns an empty list only when the masked texts match; otherwise returns
+    a bounded line diff, a large-input omission summary, or a character-offset
+    description of the difference.
     """
     old_masked = mask_clock(old_text, "the report from the current version")
     new_masked = mask_clock(new_text, "the report from the proposed version")
     if old_masked == new_masked:
         return []
+
+    old_line_count = _line_count(old_masked)
+    new_line_count = _line_count(new_masked)
+    if max(old_line_count, new_line_count) > MAX_DIFF_INPUT_LINES:
+        # ``difflib``'s SequenceMatcher can take quadratic time on large or
+        # adversarial line sequences. Count before ``splitlines()`` so an
+        # adversarial one-character-per-line report cannot allocate millions
+        # of small strings just to learn that detailed diffing should be skipped.
+        # Equality and timestamp validation are already exact; omit only the
+        # explanatory diff when it is too costly.
+        return [
+            f"The reports differ; detailed diff omitted above {MAX_DIFF_INPUT_LINES:,} lines.",
+            f"  current: {old_line_count:,} lines, {len(old_masked):,} characters",
+            f"  proposed: {new_line_count:,} lines, {len(new_masked):,} characters",
+        ]
+
+    old_lines = old_masked.splitlines()
+    new_lines = new_masked.splitlines()
     diff = list(
         itertools.islice(
             difflib.unified_diff(
-                old_masked.splitlines(),
-                new_masked.splitlines(),
+                old_lines,
+                new_lines,
                 fromfile="current",
                 tofile="proposed",
                 lineterm="",
             ),
-            MAX_DIFF_LINES,
+            MAX_DIFF_LINES + 1,
         )
     )
+    if len(diff) > MAX_DIFF_LINES:
+        # Reserve one output line for the omission note so a partial diff is
+        # never presented as complete.
+        diff = diff[: MAX_DIFF_LINES - 1]
+        diff.append(f"… detailed diff truncated to {MAX_DIFF_LINES - 1:,} lines (output limit: {MAX_DIFF_LINES:,}).")
     return diff or _invisible_difference(old_masked, new_masked)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Command-line interface for the monthly check."""
+    """Build the command-line parser for version checks and report comparisons."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--workflow", type=Path, default=DEFAULT_WORKFLOW, help="workflow file holding PYTHON_VERSION")
     parser.add_argument("--pins", type=Path, default=DEFAULT_PYPROJECT, help="file holding the ci dependency group")
@@ -440,79 +567,145 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help="compare two sync reports instead of checking versions; differences exit 1",
     )
-    parser.add_argument("-q", "--quiet", action="store_true", help="only print the Markdown summary")
+    parser.add_argument(
+        "-q", "--quiet", action="store_true", help="suppress informational logs; errors and diffs still print"
+    )
     return parser
 
 
-def _read(path: Path) -> str:
-    """Read a UTF-8 input file, reporting the path rather than a traceback."""
+def _read_bounded_bytes(path: Path, max_bytes: int | None = None) -> bytes:
+    """Read a bounded regular input file, refusing FIFOs and other special files."""
+    if max_bytes is None:
+        max_bytes = MAX_CONFIG_BYTES
     try:
-        return path.read_text(encoding="utf-8")
+        raw = read_bounded_regular_file(path, max_bytes)
     except (OSError, ValueError) as exc:
-        # ValueError as well: an undecodable file is a UnicodeDecodeError, and it
-        # is an input failure naming a path, not a bug -- it gets the same
-        # one-line message and exit code as any other unreadable input.
+        raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
+    if len(raw) > max_bytes:
+        if max_bytes % (1024 * 1024) == 0:
+            message = size_limit_message(display_path(path), max_bytes)
+        else:
+            message = f"{display_path(path)} is larger than the {max_bytes:,}-byte safety limit"
+        raise SyncError(message)
+    return raw
+
+
+def _decode_utf8_input(path: Path, raw: bytes) -> str:
+    """Decode UTF-8 input and map decoding failures to a path-safe read error."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
         raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
 
 
+def _normalize_newlines(text: str) -> str:
+    """Normalize CRLF and CR to LF, as a universal-newline text reader does."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _read(path: Path) -> str:
+    """Read a bounded UTF-8 input with universal-newline normalization."""
+    return _normalize_newlines(_decode_utf8_input(path, _read_bounded_bytes(path)))
+
+
+def _read_report(path: Path) -> str:
+    """Read a bounded UTF-8 report without normalizing line endings before comparison.
+
+    ``render_report`` caps the body at ``MAX_REPORT_BYTES``. The sync CLI adds
+    a trailing newline when a last-resort truncation omitted it, so accept that
+    one framing byte while still rejecting larger comparison inputs.
+    """
+    raw = _read_bounded_bytes(path, MAX_REPORT_BYTES + 1)
+    if len(raw) > MAX_REPORT_BYTES and not raw.endswith(b"\n"):
+        raise SyncError(f"{display_path(path)} is larger than the {MAX_REPORT_BYTES:,}-byte safety limit")
+    return _decode_utf8_input(path, raw)
+
+
 def run_comparison(args: argparse.Namespace) -> int:
-    """Prove the proposed version produces the identical report, or say how it differs."""
+    """Compare sync reports, ignoring only the run timestamp, and report differences."""
     current, proposed = args.compare
-    diff = compare_reports(_read(current), _read(proposed))
+    diff = compare_reports(_read_report(current), _read_report(proposed))
     if not diff:
         LOGGER.info("The two reports are identical (ignoring the run timestamp).")
         return 0
     LOGGER.error("The reports differ. The proposed Python version changes the published output:")
     for line in diff:
-        LOGGER.error("%s", line)
+        # Reports are bounded but can still contain caller-supplied text. Keep
+        # terminal controls inert and redact credentials before echoing a diff.
+        LOGGER.error("%s", display_path(line))
     return 1
+
+
+def _reject_path_aliases(args: argparse.Namespace) -> None:
+    """Refuse report/output paths that could overwrite checker inputs."""
+    workflow = Path(args.workflow)
+    pins = Path(args.pins)
+    report = Path(args.report) if args.report else None
+
+    if report is not None:
+        for flag, protected in (("--workflow", workflow), ("--pins", pins)):
+            if sync._same_file(report, protected):
+                raise SyncError(f"--report must not be the same file as {flag}")
+
+    if args.write and sync._same_file(workflow, pins):
+        raise SyncError("--workflow and --pins must be different files when --write is used")
+
+    protected_files = [("--workflow", workflow), ("--pins", pins)]
+    if report is not None:
+        protected_files.append(("--report", report))
+
+    github_output = os.environ.get("GITHUB_OUTPUT")
+    if github_output:
+        for flag, path in protected_files:
+            if sync._same_file(Path(github_output), path):
+                raise SyncError(f"GITHUB_OUTPUT must not be the same file as {flag}")
+
+    github_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if github_summary:
+        for flag, path in protected_files:
+            if sync._same_file(Path(github_summary), path):
+                raise SyncError(f"GITHUB_STEP_SUMMARY must not be the same file as {flag}")
+        if github_output and sync._same_file(Path(github_summary), Path(github_output)):
+            raise SyncError("GITHUB_STEP_SUMMARY must not be the same file as GITHUB_OUTPUT")
 
 
 def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
     """Perform the check and report; returns the process exit status."""
     if args.compare:
         return run_comparison(args)
-    workflow_text = _read(args.workflow)
-    decision = gather(workflow_text, _read(args.pins), fetch)
+    _reject_path_aliases(args)
+    # Fail before fetching metadata or reading input contents if Actions cannot accept the result.
+    sync._check_github_output()
+    workflow_text = _decode_utf8_input(args.workflow, _read_bounded_bytes(args.workflow))
+    decision = gather(_normalize_newlines(workflow_text), _read(args.pins), fetch)
     report = render_report(decision, time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()))
+
+    # Publish the decision to the step-output file before changing repository
+    # files; downstream steps are success-gated and cannot publish after an
+    # error here.
+    _write_outputs(decision)
+
+    if args.report:
+        # Atomic, like the sync's report: a half-written summary must not
+        # become the body of the pull request this workflow opens.
+        sync._write_atomically(args.report, report.encode("utf-8"))
 
     if args.write and decision.target is not None:
         updated = rewrite_version(workflow_text, decision.target)
-        try:
-            # Atomic rename, the same way the sync writes the workflow's other
-            # files: a crash must not leave the repo's runtime pin truncated.
-            sync._atomic_write_bytes(args.workflow, updated.encode("utf-8"))
-        except (OSError, ValueError) as exc:
-            # ValueError also covers paths the OS cannot encode.
-            raise SyncError(write_error_message(display_path(args.workflow), error_reason(exc))) from exc
+        # Atomic rename, the same way the sync writes the workflow's other
+        # files: a crash must not leave the repo's runtime pin truncated.
+        sync._write_atomically(args.workflow, updated.encode("utf-8"))
         LOGGER.info("Pinned %s in %s.", decision.target, display_path(args.workflow))
 
-    if args.report:
-        try:
-            # Atomic, like the sync's report: a half-written summary must not
-            # become the body of the pull request this workflow opens.
-            sync._atomic_write_bytes(args.report, report.encode("utf-8"))
-        except (OSError, ValueError) as exc:
-            raise SyncError(write_error_message(display_path(args.report), error_reason(exc))) from exc
-    # The summary has already been written to --report, which is what the
-    # workflow publishes; a stdout that cannot take it is not worth the run.
+    # Treat stdout as best-effort; a closed pipe must not replace the check's result.
+    # In the workflow, --report separately stores the summary used for publication.
     with contextlib.suppress(OSError, ValueError):
         print(report, end="")
-    _write_outputs(decision)
     return 0
 
 
 def _write_outputs(decision: Decision) -> None:
-    """Expose the decision to later workflow steps, when running in Actions.
-
-    The sync's writer does this job already: it refuses a non-regular path (a
-    FIFO at $GITHUB_OUTPUT would hang the job until the 10-minute timeout) and
-    flattens every value to one line, so a value carrying a newline cannot
-    declare a second, unasked-for step output. This file used to repeat that
-    code without the flattening, leaning on the version regexes to guarantee
-    one line -- true today, and silently untrue the first time an output is
-    added that is not a version number.
-    """
+    """Write the decision to GitHub Actions outputs via the sync helper."""
     sync._write_github_outputs(
         upgrade=decision.upgrade,
         current=decision.current,
@@ -533,7 +726,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     try:
         return run(args)
     except SyncError as exc:
-        # A silent failure is worse than no check: make the run red.
+        # Log the failure and return a nonzero status so CI cannot treat it as a successful check.
         LOGGER.error("error: %s", exc)
         return 2
     except OSError as exc:

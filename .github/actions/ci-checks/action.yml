@@ -1,0 +1,43 @@
+name: Shared CI checks
+description: Install pinned CI tools and run the full suite using the caller's selected Python.
+runs:
+  using: composite
+  steps:
+    - name: Install the pinned check tooling
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 -m pip install --quiet --disable-pip-version-check --upgrade "pip>=25.1"
+        python3 -m pip install --quiet --disable-pip-version-check --group ci
+
+    - name: Lint (ruff)
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 -m ruff check scripts tests
+        python3 -m ruff format --check scripts tests
+
+    - name: Type-check (mypy, strict)
+      shell: bash
+      run: python3 -m mypy scripts
+
+    - name: Security scan (bandit)
+      shell: bash
+      run: python3 -m bandit -q -r scripts
+
+    - name: Run unit tests under the coverage gate
+      shell: bash
+      run: |
+        set -euo pipefail
+        python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m unittest discover -s tests -v
+        python3 -m coverage report
+
+    - name: No test may depend on the clock standing still
+      env:
+        TF2BD_TICKING_CLOCK: "1"
+      shell: bash
+      run: python3 -m unittest discover -s tests -q
+
+    - name: Dead code (vulture)
+      shell: bash
+      run: python3 -m vulture scripts tests --min-confidence 60

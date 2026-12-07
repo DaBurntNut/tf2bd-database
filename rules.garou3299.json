@@ -4,7 +4,7 @@
 		"authors": [
 			"Garou3299"
 		],
-		"description": "Custom racist word filter rules for TF2 Bot Detector.",
+		"description": "Custom rules for detecting racist slur variants in TF2 Bot Detector.",
 		"title": "Custom racist word filter",
 		"update_url": "https://raw.githubusercontent.com/Garou3299/tf2bd-database/refs/heads/master/rules.garou3299.json"
 	},
@@ -15,7 +15,7 @@
 					"racist"
 				]
 			},
-			"description": "Racism",
+			"description": "Racist slur detection",
 			"triggers": {
 				"chatmsg_text_match": {
 					"case_sensitive": false,

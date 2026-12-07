@@ -1,12 +1,14 @@
-# Tooling config only. The scripts run on the ONE Python version the workflow
-# pins (PYTHON_VERSION in .github/workflows/sync-vorobey-hackerpolice.yml).
-# ruff's target-version below tracks that number as a floor -- see the note
-# above it before changing either.
+# Tooling configuration only. Both sync-workflow jobs use the version pinned
+# as PYTHON_VERSION in .github/workflows/sync-vorobey-hackerpolice.yml. The
+# supported minimum is Python 3.14; local setup is documented in README.md.
+# Ruff's target-version below tracks that minimum as a syntax floor. Before
+# changing the workflow's Python pin or Ruff's target, read the compatibility
+# note below.
 
-# Versions of the tools configured below, so a tool's settings and its version
-# live in one file. Dependabot owns this table (see .github/dependabot.yml) and
-# proposes bumps weekly; each one has to pass these same checks before merging.
-# Not runtime dependencies -- the sync scripts use only the standard library.
+# Pin CI tools here so their versions and tool settings stay together.
+# Dependabot proposes weekly updates (see .github/dependabot.yml), and changes
+# run the same CI checks before merging. These are not runtime dependencies;
+# the sync scripts use only the Python standard library.
 [dependency-groups]
 ci = [
     "ruff==0.17.6",
@@ -18,45 +20,40 @@ ci = [
 
 [tool.ruff]
 line-length = 120
-# The formatting FLOOR: the oldest Python this source must stay parseable by.
-# Not a runtime setting -- PYTHON_VERSION in the sync workflow decides what
-# actually executes. The monthly version check never edits this line.
+# Ruff's target-version is a syntax floor, not a runtime setting; PYTHON_VERSION
+# in the sync workflow selects the interpreter. The monthly version check does
+# not edit this setting.
 #
-# Keep this at or BELOW PYTHON_VERSION, never above. Below is harmless: ruff
-# merely withholds newer-syntax rewrites. Above is a live bug -- ruff and the
-# formatter would approve syntax the runtime cannot parse, so every check here
-# could pass while the bot died on import.
+# Keep this value at or below PYTHON_VERSION. A lower value is conservative:
+# Ruff may withhold rewrites that use newer syntax. A higher value is unsafe:
+# the formatter could emit syntax the configured runtime cannot parse.
 #
-# At py314 the formatter writes PEP 758's ``except A, B:`` wherever a handler
-# catches several exception types. No Python below 3.14 can parse that, which
-# is intended: the bot targets 3.14+ and CI runs only 3.14. Rolling a future
-# bump BACK (3.15 -> 3.14) is unaffected. Dropping PYTHON_VERSION below 3.14 is
-# the one move that needs those handlers parenthesized again first -- grep for
-# ``except `` to find them rather than trusting a count written here, which is
-# how this note went stale once already.
+# At py314, Ruff formats a multi-exception handler without an ``as`` binding
+# using PEP 758's ``except A, B:`` syntax, which Python versions below 3.14
+# cannot parse. This syntax is intentional while the workflow targets Python
+# 3.14 or newer. The monthly check only proposes newer series and does not
+# change this setting. Before lowering the runtime below 3.14, parenthesize
+# every bare comma-separated exception handler. Search the source for these
+# handlers instead of relying on a count, which can become outdated.
 target-version = "py314"
 
 [tool.ruff.lint]
 select = [
     "E", "F", "W", "I", "UP", "B", "C4", "SIM", "RET", "PIE", "RUF",
-    # Added after nine hand sweeps for dead and duplicated code found the same
-    # handful of shapes over and over. Each of these was clean at the moment it
-    # was switched on, so none of them is a backlog -- they are here to stop the
-    # same findings coming back, because a check that runs on every commit beats
-    # one that depends on somebody deciding to go looking again.
+    # Additional checks for commented-out code, unused arguments, performance,
+    # common idiom simplification, and imports inside functions.
     "ERA",     # commented-out code left behind
-    "ARG",     # parameters and lambda arguments nothing reads
-    "PERF",    # loops that rebuild what one call already does
-    "FURB",    # two spellings of one thing, e.g. re.M beside re.MULTILINE
-    "PLC0415", # imports buried in a function instead of at the top
+    "ARG",     # unused function and lambda arguments
+    "PERF",    # performance-related patterns
+    "FURB",    # simplify common Python idioms, e.g. prefer re.MULTILINE to re.M
+    "PLC0415", # imports inside functions
 ]
 ignore = [
-    # Lookalike characters inside STRINGS. Every current hit is a deliberate
-    # hostile fixture -- a long s for f, a Kelvin sign for K, Arabic letters
-    # for l and o -- feeding tests that prove the bot does not confuse them.
-    # The docstring and comment variants (RUF002/RUF003) were ignored here
-    # too and matched nothing in any file, so they are gone: a suppression
-    # that suppresses nothing only hides the first real hit.
+    # RUF001 flags ambiguous Unicode characters written directly in strings.
+    # Current findings are intentional Unicode test data: a Latin long-s,
+    # Cyrillic lookalikes, full-width credential keys, Arabic-Indic digits, and Persian text.
+    # RUF002/RUF003 cover docstrings and comments; no current hits require
+    # suppression, so those rules remain enabled to catch future findings.
     "RUF001",
 ]
 
@@ -66,33 +63,27 @@ ignore = [
 [tool.ruff.lint.isort]
 known-first-party = ["playerlist", "sources", "policy", "report", "sync_vorobey_hackerpolice", "python_version_check"]
 
-# mypy is the type checker CI runs; a second, unenforced config would only drift.
+# mypy is the type checker used in CI; avoid maintaining a second configuration.
 [tool.mypy]
-# Strictly type-check the small, unattended runtime.
+# Apply strict type checking to the runtime scripts.
 strict = true
 mypy_path = "scripts"
 
 [tool.coverage.run]
-# Require branch coverage; failure paths are especially important for the bot.
+# Measure branches as well as executed lines; the bot's failure paths need tests.
 branch = true
 source = ["scripts"]
 
 [tool.coverage.report]
-# Keep coverage honest without demanding the impossible last few percent. The
-# floor exists so the suite cannot silently rot, not so a contributor has to
-# invent a test for an unreachable branch to pass CI.
-#
-# Coverage measures execution, not verification. Two gaps it cannot see:
-#   * a conditional expression (``a if cond else b``) is one line with no
-#     branch arcs, so coverage reports it fully covered with one side never
-#     executed. scripts/ is full of them -- dozens -- and one, the line that
-#     adds a missing trailing newline to the report, had never run in any
-#     test while this file reported 100%. (A count was written here and went
-#     stale within a few commits; a number no test checks is a number that
-#     lies, so the point is made without one.)
-#   * running a line is not the same as asserting on what it did. A test can
-#     execute a limit check and never notice the limit itself changing.
-# Mutation testing is what finds both; coverage is a floor, not a verdict.
+# Require at least 95% measured coverage; complete coverage is not the gate.
+# Coverage measures execution, not verification, and has two relevant limits:
+#   * A conditional expression (``a if cond else b``) is one line and may not
+#     expose its individual outcomes as branch arcs, so line coverage alone
+#     cannot prove both paths ran. The sync CLI pins both outcomes of its
+#     trailing-newline fallback with direct assertions in tests/test_sync_cli.py.
+#   * Executing a line does not prove that a test checks its result. A test can
+#     run a limit check without detecting a change to the limit itself.
+# Mutation testing can help find both gaps; coverage is a floor, not a verdict.
 fail_under = 95
 show_missing = true
 skip_covered = true

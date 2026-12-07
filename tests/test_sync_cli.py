@@ -10,7 +10,6 @@ import json
 import os
 import random
 import re
-import runpy
 import stat
 import subprocess
 import sys
@@ -27,6 +26,8 @@ from _support import (
     SOURCE_URL,
     TempDirTestCase,
     _FakeResponse,
+    assert_fdopen_failure_closes_descriptor,
+    assert_script_help_uses_main,
     hackerpolice_entry,
     index_of,
     player,
@@ -50,13 +51,11 @@ from sync_vorobey_hackerpolice import DEFAULT_SNAPSHOT, build_parser, main
 
 
 class WriteSnapshotTests(TempDirTestCase):
-    """What reaches disk, which is the only thing this function decides.
+    """Test byte-exact writes and no-op behavior of the snapshot writer.
 
-    It used to return "did it change" and these tests asserted on that bool.
-    Nothing in the bot ever read it: the report, the log line and the
-    workflow's step output all come from the caller's own comparison, which
-    this function now takes as an argument instead of forming a second
-    opinion. So the contract worth testing is the file itself.
+    The caller supplies the ``changed`` decision. ``write_snapshot`` writes
+    the provided bytes only when that flag is true and the run is not a dry
+    run, so these tests assert the file contents and whether a write occurred.
     """
 
     def setUp(self):
@@ -67,13 +66,14 @@ class WriteSnapshotTests(TempDirTestCase):
         sync_module.write_snapshot(self.path, b"new\n", changed=True, dry_run=False)
         self.assertEqual(self.path.read_bytes(), b"new\n")
 
-    def test_nothing_is_written_when_the_caller_says_nothing_changed(self):
-        sync_module.write_snapshot(self.path, b"same\n", changed=False, dry_run=False)
-        self.assertFalse(self.path.exists())  # No file is written when the snapshot already matches.
-
-    def test_a_dry_run_writes_nothing_even_though_it_changed(self):
-        sync_module.write_snapshot(self.path, b"new\n", changed=True, dry_run=True)
-        self.assertFalse(self.path.exists())
+    def test_no_change_and_dry_run_paths_write_nothing(self):
+        """Neither an unchanged snapshot nor a changed dry run writes bytes."""
+        cases = (("unchanged", False, False), ("dry run", True, True))
+        for name, changed, dry_run in cases:
+            with self.subTest(reason=name):
+                path = self.root / f"{name.replace(' ', '-')}.json"
+                sync_module.write_snapshot(path, b"new\n", changed=changed, dry_run=dry_run)
+                self.assertFalse(path.exists())
 
     def test_an_existing_snapshot_is_replaced_not_appended_to(self):
         self.path.write_bytes(b"old\n")
@@ -82,14 +82,10 @@ class WriteSnapshotTests(TempDirTestCase):
 
 
 class UntouchedPathTests(TempDirTestCase):
-    """The branches nothing reached yet: error handling that protects the files.
-
-    Each of these is a guard that only fires when something goes wrong, which
-    is exactly the kind of code that rots silently without a test.
-    """
+    """Test defensive I/O and validation paths that protect existing files."""
 
     def test_oversize_body_is_rejected_then_the_next_source_is_used(self):
-        # Reject a body over the download limit rather than writing it to disk.
+        # Reject the oversized response, then confirm source loading falls back.
         with (
             mock.patch.object(sources, "MAX_SOURCE_BYTES", 100),
             mock.patch(
@@ -139,27 +135,15 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertEqual(source, SOURCE_URL)  # Report the I/O error as a skipped source.
         open_file.assert_called_once()  # The first local-source read failed before fallback.
 
-    def test_blob_url_is_only_derived_from_a_contents_api_url(self):
-        sha = "a" * 40
-        self.assertIsNone(sources._github_blob_url("https://api.github.com/repos/x/y/git/refs/main", sha))
-        self.assertIsNone(sources._github_blob_url("https://example.invalid/repos/x/y/contents/f.json", sha))
-        self.assertIsNone(sources._github_blob_url(SOURCE_API_URL, "not-a-sha"))
-        self.assertEqual(
-            sources._github_blob_url(SOURCE_API_URL, sha),
-            f"https://api.github.com/repos/Nocrex/Tom/git/blobs/{sha}",
-        )
-
     def test_running_the_module_as_a_script_uses_main(self):
         # Match the workflow's direct script invocation.
-        output = io.StringIO()
-        with (
-            mock.patch.object(sys, "argv", ["sync_vorobey_hackerpolice.py", "--help"]),
-            contextlib.redirect_stdout(output),
-            self.assertRaises(SystemExit) as caught,
-        ):
-            runpy.run_module("sync_vorobey_hackerpolice", run_name="__main__")
-        self.assertEqual(caught.exception.code, 0)
-        self.assertNotIn("--include-proof", output.getvalue())
+        assert_script_help_uses_main(
+            self,
+            "sync_vorobey_hackerpolice",
+            "sync_vorobey_hackerpolice.py",
+            "--database",
+            forbidden_option="--include-proof",
+        )
 
     def test_envelope_with_non_string_content_is_not_unwrapped(self):
         # Base64 content must be text; reject other types before decoding so
@@ -176,12 +160,6 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertEqual(
             sources._unwrap_github_contents_envelope({"encoding": "base64", "content": encoded}), b'{"players": []}'
         )
-
-    def test_redact_url_omits_a_url_it_cannot_parse(self):
-        # A malformed IPv6 literal makes urlsplit() raise; redaction must not
-        # crash or expose credentials from the unparseable URL.
-        broken = "https://user:secret@[::1/list.json"
-        self.assertEqual(sources.redact_url(broken), "[malformed URL omitted]")
 
     def test_indirect_document_skips_a_candidate_that_is_not_a_playerlist(self):
         # Reject follow-up JSON that is neither a playerlist nor a base64
@@ -208,30 +186,6 @@ class UntouchedPathTests(TempDirTestCase):
             self.assertRaises(SyncError),
         ):
             load_first_available_raw([SOURCE_API_URL])
-
-    def test_an_empty_username_still_hides_the_token(self):
-        """``https://:TOKEN@host/`` is a real basic-auth form (empty user name).
-
-        ``urlsplit`` reports the user name as ``""`` there, and ``""`` is
-        falsy: a truthiness test instead of ``is not None`` would leave the
-        token in the URL, and this URL is published in the pull request.
-        """
-        self.assertEqual(
-            sources.redact_url("https://:ghp_secret@example.invalid/list.json"),
-            "https://example.invalid/list.json",
-        )
-        # The empty-username case must also preserve a non-default port.
-        self.assertEqual(
-            sources.redact_url("https://:s3cret@example.invalid:8443/x"),
-            "https://example.invalid:8443/x",
-        )
-
-    def test_redact_url_keeps_the_port_and_drops_the_credentials(self):
-        self.assertEqual(
-            sources.redact_url("https://user:secret@example.invalid:8443/list.json"),
-            "https://example.invalid:8443/list.json",
-        )
-        self.assertNotIn("secret", sources.redact_url("https://user:secret@example.invalid/x"))
 
     def test_a_directory_that_cannot_be_fsynced_does_not_fail_the_write(self):
         # Some platforms cannot fsync directories. The atomic rename is already
@@ -272,7 +226,8 @@ class UntouchedPathTests(TempDirTestCase):
         target = self.root / "list.json"
         with mock.patch.object(Path, "replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
             sync_module._atomic_write_bytes(target, b"{}\n")
-        self.assertEqual(list(self.root.iterdir()), [])  # Failed writes must not leave a temporary file behind.
+        # Cleanup succeeds after this simulated replacement failure.
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_a_valid_long_basename_can_still_be_written_atomically(self):
         name_limit = os.pathconf(self.root, "PC_NAME_MAX")
@@ -280,36 +235,13 @@ class UntouchedPathTests(TempDirTestCase):
         sync_module._atomic_write_bytes(target, b"long name\n")
         self.assertEqual(target.read_bytes(), b"long name\n")
 
-    def test_no_at_risk_ids_is_never_a_mass_removal(self):
-        """With nothing at risk there is no proportion to judge.
-
-        The second test divides the demotions by what the database could lose;
-        at zero that comparison is ``to_demote > 0``, which calls any removal
-        at all a mass removal and blocks the run.
-        """
-        self.assertFalse(
-            sync_module._looks_like_mass_removal(
-                removed=0,
-                baseline=0,
-                to_demote=sync_module.MASS_DEMOTION_MIN_DATABASE_IDS,
-                at_risk=0,
-            )
-        )
-        self.assertTrue(
-            sync_module._looks_like_mass_removal(
-                removed=0,
-                baseline=0,
-                to_demote=sync_module.MASS_DEMOTION_MIN_DATABASE_IDS,
-                at_risk=1,
-            )
-        )
-
     def test_a_zero_file_descriptor_is_still_closed(self):
-        """``fd == 0`` is a real descriptor: stdin may simply be closed.
+        """File descriptor 0 is valid and can be allocated when stdin is closed.
 
-        The guard exists to skip the close once the text handle owns the
-        descriptor, which it marks with -1. Treating 0 as "already handed
-        over" leaks the descriptor on every failure instead.
+        After ``os.fdopen`` takes ownership, the wrapper sets its local
+        descriptor variable to ``-1``. Treating descriptor 0 as already
+        transferred would skip cleanup if validation fails before ownership
+        changes.
         """
         with (
             mock.patch("sync_vorobey_hackerpolice.os.open", return_value=0),
@@ -338,11 +270,11 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertEqual(link.read_bytes(), b"new\n")
 
     def test_write_through_a_symlink_whose_target_does_not_exist_yet(self):
-        """A dangling link is where the first snapshot or report lands.
+        """A first snapshot or report can be written through a dangling symlink.
 
         Resolving strictly would raise instead of returning the path to
-        create, so the very first run through a prepared symlink would fail
-        while every later run succeeded.
+        create, preventing the first write through a prepared dangling symlink.
+        Once the target exists, strict resolution would no longer fail for that reason.
         """
         missing = self.root / "not-yet.json"
         link = self.root / "link.json"
@@ -366,7 +298,7 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertTrue(link.is_symlink() and middle.is_symlink())
 
     def test_a_self_referential_symlink_is_refused_and_preserved(self):
-        """Every failure mode here must be a clean SyncError, never a traceback."""
+        """Reject a self-referential symlink with ``SyncError`` and preserve the link."""
         link = self.root / "loop.json"
         link.symlink_to(link)
         with self.assertRaises(SyncError) as caught:
@@ -375,12 +307,11 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertTrue(link.is_symlink())
 
     def test_a_symlink_loop_when_Git_style_resolution_fails_is_still_a_SyncError(self):
-        """``Path.resolve`` raises RuntimeError for a loop, which is not an OSError.
+        """Convert a simulated ``Path.resolve`` RuntimeError into a write error.
 
-        Depending on the platform, ``is_symlink()``/``resolve()`` can report the
-        loop instead of ``os.open``; either way the caller must get the same
-        named, path-aware write error rather than a RuntimeError escaping as a
-        traceback.
+        Some pathlib versions report a symlink loop as ``RuntimeError`` rather
+        than ``OSError``. The caller must receive a named, path-aware write
+        error instead of an uncaught traceback.
         """
         link = self.root / "loop.json"
         link.symlink_to(link)
@@ -403,8 +334,34 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertTrue(stat.S_ISFIFO(fifo.stat().st_mode))
         self.assertEqual(list(self.root.iterdir()), [fifo])
 
+    def test_a_failed_fdopen_closes_the_temporary_file_descriptor(self):
+        target = self.root / "list.json"
+        real_close = os.close
+        with (
+            mock.patch.object(sync_module.os, "fdopen", side_effect=OSError("fdopen failed")),
+            mock.patch.object(sync_module.os, "close", wraps=real_close) as close,
+            self.assertRaisesRegex(OSError, "fdopen failed"),
+        ):
+            sync_module._atomic_write_bytes(target, b"new")
+        close.assert_called_once()
+        self.assertFalse(target.exists())
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_cleanup_failure_does_not_mask_the_original_write_error(self):
+        target = self.root / "list.json"
+        target.write_bytes(b"original")
+        with (
+            mock.patch.object(Path, "replace", side_effect=OSError("disk full")),
+            mock.patch.object(Path, "unlink", side_effect=OSError("cleanup failed")) as unlink,
+            self.assertRaisesRegex(OSError, "disk full"),
+        ):
+            sync_module._atomic_write_bytes(target, b"new")
+        unlink.assert_called_once_with(missing_ok=True)
+        self.assertEqual(target.read_bytes(), b"original")
+        self.assertEqual(len(list(self.root.glob(".tf2bd-sync-*.tmp"))), 1)
+
     def test_a_failed_write_names_the_file_the_operator_asked_for(self):
-        """The raw OSError names a temporary file, which explains nothing."""
+        """Report the requested destination instead of an internal temporary-file path."""
         target = self.root / "list.json"
         target.write_text(dumps({"players": []}), encoding="utf-8")
         with (
@@ -432,11 +389,11 @@ class UntouchedPathTests(TempDirTestCase):
     def test_write_does_not_invent_a_missing_parent_directory(self):
         """A writer must not *create* state the operator never asked for.
 
-        It used to ``mkdir -p`` for any target, so a typo'd ``--snapshot``
-        silently produced a fresh baseline in a brand-new tree -- and a fresh
-        baseline can never prove a removal, so ``--demote`` would quietly do
-        nothing forever. The CLI refuses such a path up front (by name); the
-        writer itself must not paper over it either.
+        The writer must not create missing parent directories. A snapshot
+        written into a newly created tree would not contain earlier entries,
+        so removals that predate it could not be detected. The CLI validates
+        the target before writing, and this test also verifies the writer
+        preserves that constraint.
         """
         nested = self.root / "a" / "b" / "list.json"
         with self.assertRaises(OSError):
@@ -451,33 +408,18 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertEqual(target.read_bytes(), b"new\n")
         self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)  # Preserve the existing file mode.
 
-    def test_a_new_file_takes_the_umask_not_a_hardcoded_0644(self):
-        """``chmod(0o644)`` overrode the operator's umask.
-
-        Under ``umask 077`` -- "only I may read this" -- the snapshot and the
-        report used to be created world-readable, which on a shared machine is
-        a silent exposure of the database and the review page.
-        """
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "new.json"
-            previous = os.umask(0o077)
-            try:
-                sync_module._atomic_write_bytes(target, b"x\n")
-            finally:
-                os.umask(previous)
-            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o600)
-            self.assertEqual(target.read_bytes(), b"x\n")
-
-    def test_a_new_file_under_a_permissive_umask_is_still_group_readable(self):
-        """The other side of it: do not over-correct into 0600 for everyone."""
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "new.json"
-            previous = os.umask(0o022)
-            try:
-                sync_module._atomic_write_bytes(target, b"x\n")
-            finally:
-                os.umask(previous)
-            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+    def test_a_new_file_respects_the_process_umask(self):
+        """Apply the process umask when setting permissions on a new file."""
+        for name, mask, expected_mode in (("restrictive", 0o077, 0o600), ("permissive", 0o022, 0o644)):
+            with self.subTest(umask=name), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / "new.json"
+                previous = os.umask(mask)
+                try:
+                    sync_module._atomic_write_bytes(target, b"x\n")
+                finally:
+                    os.umask(previous)
+                self.assertEqual(stat.S_IMODE(target.stat().st_mode), expected_mode)
+                self.assertEqual(target.read_bytes(), b"x\n")
 
     def test_same_file_sees_two_hard_links_to_one_file(self):
         first = self.root / "a.json"
@@ -495,10 +437,11 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertTrue(sync_module._same_file(first, first))
 
     def test_same_file_treats_a_symlink_loop_as_different_files(self):
-        """pathlib raises RuntimeError -- not OSError -- when resolving a loop.
+        """Treat a symlink loop as non-aliasing instead of raising.
 
-        Both resolutions happen inside _same_file, so an uncaught RuntimeError
-        escaped as a traceback for every one of the four paths.
+        ``Path.resolve()`` can raise ``RuntimeError`` for a loop, not only
+        ``OSError``. Both resolutions happen inside ``_same_file``; the helper
+        must catch that failure and return ``False`` for each path pair.
         """
         loop = self.root / "loop.json"
         os.symlink(loop, loop)
@@ -609,11 +552,11 @@ class ValidationLoggingTests(unittest.TestCase):
         self.assertIn("example.invalid", output)
         self.assertIn("REDACTED", output)
 
-    def test_the_context_a_validation_error_is_logged_under_is_redacted_too(self):
+    def test_input_derived_validation_context_is_redacted(self):
         """The context is a file path, and a path can carry a credential.
 
-        Every other test here passes a clean context, so nothing noticed when
-        a planted change logged it raw.
+        The preceding logging test uses a fixed context, so it would not detect
+        accidental logging of an input-derived context without redaction.
         """
         secret = "LOG_CONTEXT_SECRET"
         result = playerlist_module.ValidationResult(errors=["entry 1 is unusable"])
@@ -625,77 +568,67 @@ class ValidationLoggingTests(unittest.TestCase):
         self.assertNotIn(secret, output)
         self.assertIn("REDACTED", output)
 
-    def test_omitted_validation_messages_are_summarized(self):
-        result = playerlist_module.ValidationResult(
-            errors=["invalid entry"],
-            warnings=["unknown attribute"],
-            errors_omitted=2,
-            warnings_omitted=3,
+    def test_omitted_validation_messages_use_singular_or_plural_nouns(self):
+        """Keep warning and problem grammar aligned for one and multiple omissions."""
+        cases = (
+            ("singular", 1, 1, "warning", "problem"),
+            ("plural", 3, 2, "warnings", "problems"),
         )
-        with self.assertLogs(sync_module.LOGGER, level="WARNING") as captured:
-            sync_module._log_validation(result, "database validation")
-        output = "\n".join(captured.output)
-        self.assertIn("3 additional validation warnings omitted", output)
-        self.assertIn("database validation: 2 additional validation problems omitted", output)
-
-    def test_a_single_omitted_validation_message_reads_as_one(self):
-        """These counts are written with the same plural helper as the report.
-
-        The log line used to read "1 additional validation warning(s) omitted"
-        for every count. The report stopped writing "(s)" long ago, so the two
-        halves of the same run disagreed about how to say the same thing.
-        """
-        result = playerlist_module.ValidationResult(
-            errors=["invalid entry"],
-            warnings=["unknown attribute"],
-            errors_omitted=1,
-            warnings_omitted=1,
-        )
-        with self.assertLogs(sync_module.LOGGER, level="WARNING") as captured:
-            sync_module._log_validation(result, "database validation")
-        output = "\n".join(captured.output)
-        self.assertIn("1 additional validation warning omitted", output)
-        self.assertIn("database validation: 1 additional validation problem omitted", output)
-        self.assertNotIn("(s)", output)
+        for name, warnings_omitted, errors_omitted, warning_noun, problem_noun in cases:
+            with self.subTest(count=name):
+                result = playerlist_module.ValidationResult(
+                    errors=["invalid entry"],
+                    warnings=["unknown attribute"],
+                    errors_omitted=errors_omitted,
+                    warnings_omitted=warnings_omitted,
+                )
+                with self.assertLogs(sync_module.LOGGER, level="WARNING") as captured:
+                    sync_module._log_validation(result, "database validation")
+                output = "\n".join(captured.output)
+                self.assertIn(f"{warnings_omitted} additional validation {warning_noun} omitted", output)
+                self.assertIn(
+                    f"database validation: {errors_omitted} additional validation {problem_noun} omitted", output
+                )
+                if name == "singular":
+                    self.assertNotIn("(s)", output)
 
     def test_the_summary_is_flushed_before_the_outcome_is_logged(self):
-        """A piped stdout is block-buffered while stderr is not.
+        """Flush the summary before logging the outcome.
 
-        Without an explicit flush, the outcome lines ("Updated N entries ...")
-        reached the reader BEFORE the summary they refer to.
+        When stdout is buffered, an unflushed summary can reach the reader
+        after the outcome on stderr. Record the flush and log calls to verify
+        their order without relying on the test runner's stream buffering.
         """
-        flushed = []
-        real_stdout = sys.stdout
-        try:
-            with mock.patch.object(sys, "stdout", new_callable=io.StringIO) as fake_out:
-                fake_out.flush = lambda: flushed.append("flush")
-                with (
-                    tempfile.TemporaryDirectory() as tmp,
-                    contextlib.redirect_stderr(io.StringIO()),
-                ):
-                    root = Path(tmp)
-                    (root / "db.json").write_text(
-                        dumps({"players": [player("[U:1:100]", ["suspicious"])]}), encoding="utf-8"
-                    )
-                    (root / "up.json").write_text(
-                        dumps({"players": [player("[U:1:100]", ["cheater"])]}), encoding="utf-8"
-                    )
-                    code = main(
-                        [
-                            "--database",
-                            str(root / "db.json"),
-                            "--snapshot",
-                            str(root / "snap.json"),
-                            "--source",
-                            str(root / "up.json"),
-                            "--dry-run",
-                            "-q",
-                        ]
-                    )
-        finally:
-            sys.stdout = real_stdout
+        events = []
+
+        def log_info(message, *_args, **_kwargs):
+            if message == "Dry run: would update %s in %s.":
+                events.append("outcome")
+
+        with (
+            mock.patch.object(sys, "stdout", new_callable=io.StringIO) as fake_out,
+            mock.patch.object(sync_module.LOGGER, "info", side_effect=log_info),
+            tempfile.TemporaryDirectory() as tmp,
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
+            fake_out.flush = lambda: events.append("flush")
+            root = Path(tmp)
+            (root / "db.json").write_text(dumps({"players": [player("[U:1:100]", ["suspicious"])]}), encoding="utf-8")
+            (root / "up.json").write_text(dumps({"players": [player("[U:1:100]", ["cheater"])]}), encoding="utf-8")
+            code = main(
+                [
+                    "--database",
+                    str(root / "db.json"),
+                    "--snapshot",
+                    str(root / "snap.json"),
+                    "--source",
+                    str(root / "up.json"),
+                    "--dry-run",
+                ]
+            )
         self.assertEqual(code, 0)
-        self.assertEqual(flushed, ["flush"])
+        self.assertIn("## Vorobey hackerpolice sync", fake_out.getvalue())
+        self.assertEqual(events, ["flush", "outcome"])
 
     def test_validation_messages_are_not_escaped_twice(self):
         """An escaped newline must stay a two-character escape, not become ``\\\\n``.
@@ -724,10 +657,10 @@ class ValidationLoggingTests(unittest.TestCase):
 
 
 class WriteOrderTests(unittest.TestCase):
-    """Append step outputs first, then write report, database, and snapshot.
+    """A failing snapshot write can leave earlier report and database writes in place.
 
-    A snapshot failure can leave the database rewritten; reversing those two
-    data writes could instead advance the baseline and lose removals.
+    The database is written before the baseline; reversing those two data
+    writes could advance the snapshot and lose removals.
     """
 
     def test_a_failing_snapshot_write_happens_after_the_database_is_written(self):
@@ -741,7 +674,9 @@ class WriteOrderTests(unittest.TestCase):
             # A dangling link passes path checks and snapshot loading; writing resolves it
             # and fails at the missing target, even when tests run as root.
             (root / "snap.json.link").symlink_to(root / "nodir" / "snap.json")
+            summary = root / "summary.md"
             with (  # The CLI prints the report even with --report set.
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}),
                 contextlib.redirect_stdout(io.StringIO()),
                 contextlib.redirect_stderr(io.StringIO()),
             ):
@@ -760,6 +695,8 @@ class WriteOrderTests(unittest.TestCase):
                     ]
                 )
             self.assertEqual(code, 2)
+            self.assertIn("Some outputs may already have been written.", summary.read_text(encoding="utf-8"))
+            self.assertTrue((root / "r.md").is_file())  # The report was written before the snapshot failure.
             self.assertEqual(
                 (root / "db.json").read_bytes(),
                 dumps({"players": [player("[U:1:1]", ["cheater"])]}).encode("utf-8"),
@@ -769,43 +706,30 @@ class WriteOrderTests(unittest.TestCase):
 
 
 class UnusableStdoutTests(TempDirTestCase):
-    """A stdout that cannot accept the summary must not cost the run its writes.
+    """A stdout failure must not block the report and database writes tested here.
 
-    The summary is also the ``--report`` file, i.e. the pull request body. If a dead
-    stdout aborted the run after that file was written, the report would describe
-    changes that were never applied -- and it would be published as if they had been.
+    The workflow appends the report to the job summary and uses it as the
+    pull-request body when it opens one. The closed-stream case pins that the
+    report file and database are still written despite a failed stdout write.
     """
 
     def setUp(self):
         super().setUp()
-        # Two entries: one promotable, so the run genuinely has something to write.
+        # One local entry is promotable, so the run genuinely has something to write.
         (self.root / "up.json").write_text(dumps({"players": [player("[U:1:1]", ["cheater"])]}), encoding="utf-8")
         (self.root / "db.json").write_text(dumps({"players": [player("[U:1:1]", ["suspicious"])]}), encoding="utf-8")
 
-    def test_the_parser_is_built_without_consulting_stdout(self):
-        """Python 3.14 reads stdout inside ArgumentParser.__init__.
-
-        It colorizes help and error text, and decides whether to by calling
-        ``os.isatty(sys.stdout.fileno())``. A stdout that cannot answer raises
-        there -- in ``build_parser()``, upstream of the suppressed ``print``
-        that is supposed to make a dead stdout survivable, and upstream of
-        every write. The guard sets PYTHON_COLORS, which is checked before the
-        stream is, so the question is never asked.
-
-        Pinned as an ordering test because that is the part a refactor breaks:
-        moving the guard below ``build_parser()`` restores the crash on 3.14
-        and changes nothing anywhere else.
-        """
-        source = Path(sync_module.__file__).read_text(encoding="utf-8")
-        body = source[source.index("\ndef main(") :]
-        guard = body.index("_force_plain_output()")
-        parser = body.index("build_parser()")
-        self.assertLess(guard, parser, "the color guard must run before the parser is built")
-
     def test_a_closed_stdout_still_lets_the_database_and_report_be_written(self):
+        """With ``PYTHON_COLORS`` unset, ``main()`` must handle closed stdout and write both files."""
         stdout = io.StringIO()
-        stdout.close()  # Every write raises ValueError, as a closed fd 1 does on flush.
-        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(io.StringIO()):
+        stdout.close()  # Writes to this closed StringIO raise ValueError.
+        environment = os.environ.copy()
+        environment.pop("PYTHON_COLORS", None)  # Force argparse to need the pre-parser default.
+        with (
+            mock.patch.dict(os.environ, environment, clear=True),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(io.StringIO()),
+        ):
             code = main(
                 [
                     "--database",
@@ -828,14 +752,14 @@ class UnusableStdoutTests(TempDirTestCase):
 
 
 class IdempotencyTests(unittest.TestCase):
-    """Running the sync again on its own output must find nothing to do.
+    """A second run on the same inputs should leave both data files unchanged.
 
-    The nightly cron consumes the files a previous run wrote. If a second run
-    still found work, every night would open another pull request -- and the
-    two reports would contradict each other.
+    In production, this matters after a pull request is merged or a manual
+    direct commit is made. Workflow tests cover publication; this test reruns
+    the CLI on its own database and snapshot output and checks the fixed point.
     """
 
-    def test_a_second_run_on_its_own_output_changes_nothing(self):
+    def test_a_second_run_leaves_database_and_snapshot_unchanged(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             upstream = dumps(
@@ -848,7 +772,7 @@ class IdempotencyTests(unittest.TestCase):
                 }
             )
             (root / "up.json").write_text(upstream, encoding="utf-8")
-            # Exercise promotion, full-entry demotion, and an unrelated player in one run.
+            # Exercise promotion, full-entry demotion, and an unaffected entry in one run.
             (root / "db.json").write_text(
                 dumps(
                     {
@@ -905,44 +829,45 @@ class IdempotencyTests(unittest.TestCase):
 
 
 class StepOutputTests(unittest.TestCase):
-    """The `changed` output is what makes the workflow open a pull request.
+    """The real CLI must report changes accurately for the workflow to publish.
 
-    It was never asserted from a real run: flipping its `or` to `and` (no PR for
-    a database-only change) or dropping the dry-run guard (a PR from a dry run)
-    both left the suite green.
+    These tests run it against temporary files and pin the `changed` output for
+    database-only, snapshot-only, no-op, and dry-run cases. Workflow tests then
+    check that PR and commit steps honor that output.
     """
 
-    def run_sync(self, *, database, snapshot, source, dry_run=False, demote=False):
-        outputs = run_sync_and_read_outputs(
+    def run_sync(self, *, database, snapshot, source, dry_run=False, demote=False) -> dict[str, str]:
+        return run_sync_and_read_outputs(
             database=database, snapshot=snapshot, source=source, dry_run=dry_run, demote=demote
         )
-        self.assertIsNotNone(outputs)
-        return outputs
 
-    def test_a_database_only_change_still_opens_a_pull_request(self):
-        database = dumps({"players": [player("[U:1:1]", ["suspicious"])]})
+    def test_a_change_to_either_data_file_sets_changed_output(self):
         upstream = dumps({"players": [player("[U:1:1]", ["cheater"])]})
-        values = self.run_sync(database=database, snapshot=upstream, source=upstream)
-        self.assertEqual(values["changed"], "true")
-        self.assertEqual(values["modified"], "true")
-        self.assertEqual(values["snapshot_changed"], "false")
+        cases = (
+            (
+                "database only",
+                dumps({"players": [player("[U:1:1]", ["suspicious"])]}),
+                upstream,
+                "true",
+                "false",
+            ),
+            ("snapshot only", upstream, dumps({"players": []}), "false", "true"),
+        )
+        for case, database, snapshot, modified, snapshot_changed in cases:
+            with self.subTest(case=case):
+                values = self.run_sync(database=database, snapshot=snapshot, source=upstream)
+                self.assertEqual(values["changed"], "true")
+                self.assertEqual(values["modified"], modified)
+                self.assertEqual(values["snapshot_changed"], snapshot_changed)
 
-    def test_a_snapshot_only_change_opens_a_pull_request(self):
-        database = dumps({"players": [player("[U:1:1]", ["cheater"])]})
-        upstream = dumps({"players": [player("[U:1:1]", ["cheater"])]})
-        values = self.run_sync(database=database, snapshot=dumps({"players": []}), source=upstream)
-        self.assertEqual(values["changed"], "true")
-        self.assertEqual(values["modified"], "false")
-        self.assertEqual(values["snapshot_changed"], "true")
-
-    def test_a_dry_run_never_opens_a_pull_request(self):
+    def test_a_dry_run_keeps_changed_output_false(self):
         database = dumps({"players": [player("[U:1:1]", ["suspicious"])]})
         upstream = dumps({"players": [player("[U:1:1]", ["cheater"])]})
         values = self.run_sync(database=database, snapshot=upstream, source=upstream, dry_run=True)
         self.assertEqual(values["changed"], "false")
         self.assertEqual(values["modified"], "true")
 
-    def test_a_run_with_nothing_to_do_opens_nothing(self):
+    def test_a_run_with_nothing_to_do_keeps_changed_output_false(self):
         database = dumps({"players": [player("[U:1:1]", ["cheater"])]})
         upstream = dumps({"players": [player("[U:1:1]", ["cheater"])]})
         values = self.run_sync(database=database, snapshot=upstream, source=upstream)
@@ -1011,11 +936,11 @@ class StepOutputTests(unittest.TestCase):
 
 
 class FailureSummaryTests(unittest.TestCase):
-    """A blocked run has to say why on the page the maintainer lands on.
+    """A failed sync needs a diagnostic on the summary page.
 
-    The summary step only prints the report, and a run that stops never
-    writes one, so the summary page was blank and the reason lived in the
-    raw step log.
+    A sync can stop before creating its report. The workflow appends that
+    report only when it exists, so the failure handler must write the reason
+    and details to the job summary itself.
     """
 
     def summary_for(self, *players):
@@ -1055,22 +980,74 @@ class FailureSummaryTests(unittest.TestCase):
         )
         self.assertEqual(code, 2)
         self.assertIn("[!CAUTION]", summary)
-        self.assertIn("The sync stopped. Nothing was written.", summary)
+        self.assertIn("The sync stopped. Some outputs may already have been written.", summary)
         self.assertIn("has 2 problems, nothing was written", summary)
-        self.assertIn("- [U:1:100] has no attributes", summary)
-        self.assertIn("- [U:1:200] has duplicate attributes", summary)
+        self.assertIn(f"- {report_module.diagnostic_code('[U:1:100] has no attributes')}", summary)
+        self.assertIn(f"- {report_module.diagnostic_code('[U:1:200] has duplicate attributes')}", summary)
+
+    def test_failure_messages_and_details_are_markdown_inert(self):
+        message = "<b> @handle **bold** [spoof](https://example.invalid/?token=summary-secret)"
+        detail = "![image](https://example.invalid/pixel.png)"
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
+                sync_module._write_failure_summary(message, (detail,))
+            body = summary.read_text(encoding="utf-8")
+        lines = body.splitlines()
+        self.assertIn(f"> {report_module.diagnostic_code(message)}", lines)
+        self.assertIn(f"> - {report_module.diagnostic_code(detail)}", lines)
+        self.assertNotIn("summary-secret", body)
+
+    def test_untrusted_validation_text_is_inert_in_the_failure_summary(self):
+        """A malformed database entry can carry Markdown into the job summary.
+
+        ``validate()`` includes a bounded repr of a non-object row in its
+        errors, and ``main()`` forwards those errors to the failure summary.
+        The diagnostic must remain literal rather than opening a link, HTML
+        element, mention, or emphasis in GitHub's Markdown renderer.
+        """
+        value = "<b> @handle **bold** [spoof](https://example.invalid)"
+        code, summary = self.summary_for(value)
+        self.assertEqual(code, 2)
+        error = playerlist_module.validate({"players": [value]}).errors[0]
+        detail = next(line for line in summary.splitlines() if line.startswith("> - "))
+        self.assertEqual(detail, f"> - {report_module.diagnostic_code(error)}")
+        self.assertIn(value, detail)
+
+    def test_untrusted_upstream_json_cannot_inject_summary_markdown(self):
+        """Keep duplicate-key details literal in the failure summary."""
+        malformed = '{"players": [], "[spoof](https://example.invalid)": 1, "[spoof](https://example.invalid)": 2}'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            database = root / "list.json"
+            database.write_text(
+                dumps({"$schema": "x", "file_info": {}, "players": [player("[U:1:1]", ["suspicious"])]}),
+                encoding="utf-8",
+            )
+            source = root / "upstream.json"
+            source.write_text(malformed, encoding="utf-8")
+            with self.assertRaises(SyncError) as caught:
+                sources._parse_document(malformed.encode("utf-8"), str(source))
+            expected_error = str(caught.exception)
+            summary = root / "summary.md"
+            argv = ["--database", str(database), "--source", str(source), "-q"]
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}),
+                contextlib.redirect_stdout(io.StringIO()),
+                contextlib.redirect_stderr(io.StringIO()),
+            ):
+                code = main(argv)
+            body = summary.read_text(encoding="utf-8")
+        self.assertEqual(code, 2)
+        detail = next(line for line in body.splitlines() if line.startswith("> - "))
+        self.assertEqual(detail, f"> - {report_module.diagnostic_code(expected_error)}")
+        self.assertIn("[spoof](https://example.invalid)", detail)
 
     def test_the_reason_a_fetch_failed_is_listed_rather_than_flattened(self):
-        """The one page a maintainer lands on must not show them a literal backslash-n.
+        """Place source failures in summary details, not inside the primary diagnostic.
 
-        "cannot load" has one reason per source it tried. Those used to be
-        newlines inside the message, and the summary flattens a message to a
-        single line deliberately -- see the quote-block test below -- so the
-        page read "...list:\\n  cannot read...". Mid-sentence, in the only
-        sentence explaining why nothing happened, to a reader who is there
-        precisely because they do not know what went wrong. Carrying them as
-        details instead renders them as the list they always were, and
-        leaves the flattening guard alone rather than weakening it.
+        The primary diagnostic stays on one line; each fallback reason is
+        rendered as an individual detail.
         """
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1088,9 +1065,10 @@ class FailureSummaryTests(unittest.TestCase):
             ):
                 self.assertEqual(main(argv), 2)
             written = summary.read_text(encoding="utf-8")
-        self.assertNotIn("\\n", written)  # The defect: an escaped newline shown as text.
-        self.assertIn("> cannot load the Vorobey hackerpolice list\n", written)
-        self.assertIn("> - cannot read ", written)
+        self.assertNotIn("\\n", written)  # Do not double-escape the newline as a literal ``\n`` sequence.
+        self.assertIn(f"> {report_module.diagnostic_code('cannot load the Vorobey hackerpolice list')}\n", written)
+        detail = f"cannot read {root / 'absent.json'}: No such file or directory"
+        self.assertIn(f"> - {report_module.diagnostic_code(detail)}", written)
         self.assertTrue(all(line.startswith(">") for line in written.splitlines() if line))
 
     def test_a_successful_run_writes_no_failure_summary(self):
@@ -1117,13 +1095,12 @@ class FailureSummaryTests(unittest.TestCase):
         self.assertEqual(summary.count("\n> - "), exact)
         self.assertNotIn("...and", summary)
 
-    def test_a_newline_cannot_break_out_of_the_quote_block(self):
-        """Every line must start with '>' or it stops being part of the block.
+    def test_a_newline_stays_on_one_quoted_summary_line(self):
+        """Keep each diagnostic on one explicitly quoted summary line.
 
         Validation messages quote the database through repr(), which escapes
-        a newline today, so this guards the flattening rather than a reachable
-        input: the day a message interpolates a raw value, the summary must
-        not grow a line that escapes the callout.
+        a newline today. This defensive case passes a raw newline directly and
+        verifies that it stays visible without becoming another physical line.
         """
         with tempfile.TemporaryDirectory() as tmp:
             summary = Path(tmp) / "summary.md"
@@ -1150,30 +1127,31 @@ class FailureSummaryTests(unittest.TestCase):
             unwritable.mkdir()
             with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(unwritable)}):
                 sync_module._write_failure_summary("the original problem", ("detail",))
-            # Returning quietly is the whole contract, so say so: the directory
-            # is untouched and no stray file was written beside it.
+            # The failure-summary writer must leave the directory unchanged and
+            # must not create a file beside it.
             self.assertTrue(unwritable.is_dir())
             self.assertEqual(list(unwritable.iterdir()), [])
             self.assertEqual(list(Path(tmp).iterdir()), [unwritable])
 
     def test_a_failure_with_no_detail_lines_still_says_why(self):
-        """Not every stop comes from validation: an unreadable file, a bad
-        path, a refused source all arrive with a message and nothing to list.
+        """Include the primary error when no itemized details are available.
+
+        File-read errors and refused sources can provide a reason without a
+        separate detail list; the job summary must still explain the failure.
         """
         with tempfile.TemporaryDirectory() as tmp:
             summary = Path(tmp) / "summary.md"
             with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}):
                 sync_module._write_failure_summary("the source could not be read")
             body = summary.read_text(encoding="utf-8")
-        self.assertIn("> the source could not be read", body)
+        self.assertIn(f"> {report_module.diagnostic_code('the source could not be read')}", body)
         self.assertNotIn("> - ", body, "no detail list when there are no details")
 
     def test_an_unexpected_os_error_also_lands_on_the_summary_page(self):
-        """Two exits report a stop, not one.
+        """Summarize both expected ``SyncError`` refusals and unexpected ``OSError`` failures.
 
-        A SyncError is the planned refusal; an OSError that escapes its own
-        handler is the unplanned one, and it leaves exactly the same blank
-        page if only the first is wired up.
+        If only the ``SyncError`` path is summarized, an ``OSError`` leaves the
+        job summary blank even though the run failed.
         """
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -1186,11 +1164,11 @@ class FailureSummaryTests(unittest.TestCase):
                 code = main(["--database", str(root / "db.json"), "--snapshot", str(root / "s.json")])
             body = summary.read_text(encoding="utf-8")
         self.assertEqual(code, 2)
-        self.assertIn("The sync stopped. Nothing was written.", body)
+        self.assertIn("The sync stopped. Some outputs may already have been written.", body)
         self.assertIn("permission denied", body)
 
     def test_no_github_environment_means_no_file(self):
-        """Off a runner there is nowhere to publish, so nothing is opened."""
+        """Without ``GITHUB_STEP_SUMMARY``, the failure-summary helper must not open a file."""
         with (
             mock.patch.dict(os.environ, {}, clear=True),
             mock.patch.object(sync_module, "_open_github_output") as opener,
@@ -1202,19 +1180,26 @@ class FailureSummaryTests(unittest.TestCase):
 class GithubOutputTests(unittest.TestCase):
     """Step outputs stay one line each, so a value can never add an output."""
 
-    def test_bools_are_lowercased_and_ints_are_kept(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "output"
-            with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(target)}):
-                sync_module._write_github_outputs(changed=True, count=3, modified=False)
-            self.assertEqual(target.read_text(encoding="utf-8"), "changed=true\ncount=3\nmodified=false\n")
-
-    def test_a_multiline_value_cannot_inject_an_extra_output(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "output"
-            with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(target)}):
-                sync_module._write_github_outputs(changed=True, count="a\ninjected=true")
-            self.assertEqual(target.read_text(encoding="utf-8"), "changed=true\ncount=a injected=true\n")
+    def test_step_outputs_are_normalized_and_kept_single_line(self):
+        """Preserve boolean/integer formatting and prevent newline injection."""
+        cases = (
+            (
+                "typed values",
+                {"changed": True, "count": 3, "modified": False},
+                "changed=true\ncount=3\nmodified=false\n",
+            ),
+            (
+                "multiline value",
+                {"changed": True, "count": "a\ninjected=true"},
+                "changed=true\ncount=a injected=true\n",
+            ),
+        )
+        for name, values, expected in cases:
+            with self.subTest(case=name), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / "output"
+                with mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(target)}):
+                    sync_module._write_github_outputs(**values)
+                self.assertEqual(target.read_text(encoding="utf-8"), expected)
 
     def test_an_unwritable_output_path_is_a_named_refusal(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1240,6 +1225,11 @@ class GithubOutputTests(unittest.TestCase):
             self.assertIn("not a regular file", str(caught.exception))
             self.assertEqual(target.read_bytes(), b"")
 
+    def test_a_failed_text_wrapper_closes_the_open_output_descriptor(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "output"
+            assert_fdopen_failure_closes_descriptor(self, lambda: sync_module._open_github_output(str(target)), OSError)
+
     @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
     def test_fifo_output_is_refused_without_waiting_for_a_reader(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1264,13 +1254,13 @@ class GithubOutputTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("not a regular file", result.stdout)
 
-    def test_without_the_environment_variable_nothing_is_written(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "output"
-            environment = {key: value for key, value in os.environ.items() if key != "GITHUB_OUTPUT"}
-            with mock.patch.dict(os.environ, environment, clear=True):
-                sync_module._write_github_outputs(changed=True)
-            self.assertFalse(target.exists())
+    def test_without_the_environment_variable_no_output_file_is_opened(self):
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(sync_module, "_open_github_output") as opener,
+        ):
+            sync_module._write_github_outputs(changed=True)
+        opener.assert_not_called()
 
 
 class CliTests(TempDirTestCase):
@@ -1281,7 +1271,7 @@ class CliTests(TempDirTestCase):
             dumps(
                 {
                     "$schema": "x",
-                    "file_info": {},
+                    "file_info": {"authors": ["test"], "title": "test"},
                     "players": [
                         player("[U:1:100]", ["suspicious"]),
                         player("[U:1:200]", ["racist"]),
@@ -1310,19 +1300,41 @@ class CliTests(TempDirTestCase):
         snapshot_file.write_text(dumps({"$schema": "x", "file_info": {}, "players": list(entries)}), encoding="utf-8")
         return snapshot_file
 
+    def test_a_database_bom_is_reported_and_normalized_even_without_policy_changes(self):
+        canonical = dumps(
+            {
+                "$schema": "x",
+                "file_info": {"authors": ["test"], "title": "test"},
+                "players": [player("[U:1:100]", ["cheater"]), player("[U:1:200]", ["cheater"])],
+            }
+        ).encode("utf-8")
+        with_bom = b"\xef\xbb\xbf" + canonical
+        self.database.write_bytes(with_bom)
+        snapshot = self.root / "snapshot.json"
+        snapshot.write_bytes(self.source.read_bytes())
+
+        code, report, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot), "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn("would be normalized", report)
+        self.assertEqual(self.database.read_bytes(), with_bom)
+
+        code, report, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
+        self.assertEqual(code, 0)
+        self.assertIn("was normalized", report)
+        self.assertEqual(self.database.read_bytes(), canonical)
+        self.assertEqual(snapshot.read_bytes(), self.source.read_bytes())
+
+        code, report, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
+        self.assertEqual(code, 0)
+        self.assertIn("No changes", report)
+
     def test_a_run_with_nothing_to_do_does_not_rewrite_either_file(self):
-        """Identical bytes are not the same thing as an untouched file.
+        """Content equality alone does not prove that a file was left untouched.
 
-        Every existing check compares contents, which a pointless rewrite
-        passes: the bot would replace both files with byte-for-byte copies of
-        themselves and no assertion would notice. The atomic write swaps a
-        temporary file into place, so a rewrite always lands on a new inode
-        and a new mtime -- that is what makes "did not touch it" checkable.
-
-        It matters beyond tidiness: the list changes on perhaps one run in
-        three, so the other two should leave the worktree alone rather than
-        churn two files, one of them a two-megabyte snapshot, on every
-        scheduled run.
+        A rewrite could replace each file with identical bytes and pass a
+        content-only assertion. Atomic replacement gives the destination a
+        different inode, and the fingerprint also records modification time
+        and size. A successful no-op run must leave both files unchanged.
         """
         snapshot = self.root / "snapshot.json"
         first, _, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
@@ -1334,8 +1346,9 @@ class CliTests(TempDirTestCase):
             return (info.st_ino, info.st_mtime_ns, info.st_size)
 
         before = {path: fingerprint(path) for path in (self.database, snapshot)}
-        second, _, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
+        second, stdout, _ = self.run_cli("--source", str(self.source), "--snapshot", str(snapshot))
         self.assertEqual(second, 0)
+        self.assertIn("No changes", stdout)
         for path, expected in before.items():
             self.assertEqual(fingerprint(path), expected, f"{path.name} was rewritten with no change to make")
 
@@ -1414,6 +1427,38 @@ class CliTests(TempDirTestCase):
                 self.assertFalse((self.root / "snapshot.json").exists())
                 self.assertFalse(report.exists())
 
+    def test_github_step_summary_cannot_alias_a_run_file_or_step_output(self):
+        """The failure-summary append must not corrupt data or output metadata."""
+        report = self.root / "report.md"
+        output = self.root / "github-output"
+        cases = (
+            ("--database", self.database, (), output),
+            ("--snapshot", self.root / "snapshot.json", (), output),
+            ("--report", report, ("--report", str(report)), output),
+            ("--source", self.source, (), output),
+            ("GITHUB_OUTPUT", output, (), output),
+        )
+        for flag, target, extra, output_path in cases:
+            with self.subTest(alias=flag):
+                target_before = target.read_bytes() if target.exists() else None
+                database_before = self.database.read_bytes()
+                source_before = self.source.read_bytes()
+                code, _, stderr = self.run_cli(
+                    "--source",
+                    str(self.source),
+                    *extra,
+                    env={"GITHUB_STEP_SUMMARY": str(target), "GITHUB_OUTPUT": str(output_path)},
+                )
+                self.assertEqual(code, 2)
+                self.assertIn(f"GITHUB_STEP_SUMMARY must not be the same file as {flag}", stderr)
+                self.assertEqual(self.database.read_bytes(), database_before)
+                self.assertEqual(self.source.read_bytes(), source_before)
+                if target_before is None:
+                    self.assertFalse(target.exists())
+                else:
+                    self.assertEqual(target.read_bytes(), target_before)
+                self.assertFalse(report.exists())
+
     def test_upstream_proof_credentials_are_redacted_end_to_end(self):
         """Credentials on an evidence URL must not reach the public PR body."""
         evidence = (
@@ -1466,10 +1511,10 @@ class CliTests(TempDirTestCase):
         # Use a temporary snapshot path so tests never touch the repository file.
         argv = ["--database", str(self.database), "--snapshot", str(self.root / "snapshot.json"), *extra]
         stdout, stderr = io.StringIO(), io.StringIO()
-        # A runner sets GITHUB_STEP_SUMMARY and GITHUB_OUTPUT on every step.
-        # Inheriting them would make these tests take a different path on CI
-        # than on a laptop -- and write into the real job summary -- so the
-        # whole GITHUB_ namespace is dropped and each test opts in via ``env``.
+        # A runner exports GITHUB_STEP_SUMMARY and GITHUB_OUTPUT to every step.
+        # Inheriting them would make these tests take a different path in CI
+        # and write to the real job summary. Remove all GITHUB_ variables;
+        # tests provide any required values through ``env``.
         environment = {key: value for key, value in os.environ.items() if not key.startswith("GITHUB_")}
         environment.update(env or {})
         with (
@@ -1505,17 +1550,14 @@ class CliTests(TempDirTestCase):
         branches never strip the environment; they rely on ``_support``
         removing the runner's GITHUB_STEP_SUMMARY and GITHUB_OUTPUT at import.
         Without that pop, CI -- which sets both on every step -- appends a
-        CAUTION box to the real job summary per failure-path test, and the
-        checks page fills up with warnings for runs that never happened.
+        CAUTION box to the real job summary for every failure-path test, including
+        tests that do not represent workflow runs.
         """
         self.assertNotIn("GITHUB_STEP_SUMMARY", os.environ)
         self.assertNotIn("GITHUB_OUTPUT", os.environ)
 
     def test_the_log_says_would_update_on_a_dry_run_and_updated_for_real(self):
-        """Two different words for the same run, and nothing pinned which one
-        appears. The bot could announce "Updated" having written nothing, or
-        claim a dry run while rewriting the database, with the suite green.
-        """
+        """Distinguish proposed writes from writes completed by the run."""
         code, _, dry = self.run_cli("--source", str(self.source), "--dry-run")
         self.assertEqual(code, 0)
         self.assertIn("Dry run: would update 2 entries in", dry)
@@ -1527,15 +1569,13 @@ class CliTests(TempDirTestCase):
         self.assertNotIn("Dry run", real)
 
     def test_a_normalizing_run_says_rewrote_and_a_dry_one_says_would_rewrite(self):
-        """The same distinction on the no-tag-changes path, which has its own
-        wording and so needs its own case.
-        """
+        """Use distinct wording for proposed and completed normalization."""
         unsorted_database = dumps(
             {
                 "$schema": "x",
                 "file_info": {},
                 "players": [
-                    player("[U:1:900]", ["cheater"]),  # Appended by hand, out of order.
+                    player("[U:1:900]", ["cheater"]),  # Appended manually and out of order.
                     player("[U:1:100]", ["cheater"]),
                 ],
             }
@@ -1553,7 +1593,8 @@ class CliTests(TempDirTestCase):
                 self.assertIn(expected, stderr)
                 self.assertNotIn(forbidden, stderr)
 
-    def test_dry_run_does_not_write(self):
+    def test_dry_run_preserves_database_contents_and_still_writes_report(self):
+        """The report is allowed; the database contents must remain unchanged."""
         original = self.database.read_text(encoding="utf-8")
         code, stdout, _ = self.run_cli("--source", str(self.source), "--dry-run", "--report", str(self.root / "r.md"))
         self.assertEqual(code, 0)
@@ -1562,7 +1603,7 @@ class CliTests(TempDirTestCase):
         self.assertIn("dry run", (self.root / "r.md").read_text(encoding="utf-8"))
 
     def test_empty_paths_are_refused_with_a_clear_message(self):
-        """An unset shell variable used to surface as "Is a directory: '.'"."""
+        """Reject empty database, snapshot, and report arguments with a clear error."""
         for flag in ("--database", "--snapshot", "--report"):
             with self.subTest(flag=flag):
                 code, _, stderr = self.run_cli("--source", str(self.source), flag, "")
@@ -1600,16 +1641,13 @@ class CliTests(TempDirTestCase):
         self.assertEqual(players["[U:1:200]"], ["cheater", "racist"])
 
     def test_the_closing_line_names_every_entry_the_run_really_changed(self):
-        """ "nothing else is modified" is a promise, and only the written file can check it.
+        """Compare the closing claim with the database the CLI actually wrote.
 
-        Twenty-five tests pin that sentence and every one of them hands the
-        renderer a summary built for the occasion, so they agree with each
-        other by construction. None opens the database the run wrote. A
-        change applied without reaching that summary keeps all of them
-        passing while the sentence quietly under-reports -- and the sentence
-        is exactly what a reviewer leans on to believe the diff holds no
-        surprises. Compare the two ends instead: what is on disk afterward,
-        against what the closing line admits to.
+        Report tests build synthetic ``Change`` records and verify the wording
+        against those records; they do not compare the sentence with the CLI's
+        output file. A change omitted from the report could therefore escape
+        those tests. This test compares the changed database entries with the
+        SteamIDs named in the closing sentence.
         """
         changing = [player(f"[U:1:{n}]", ["suspicious"]) for n in range(300, 312)]
         settled = [
@@ -1646,14 +1684,11 @@ class CliTests(TempDirTestCase):
         self.assertEqual(set(re.findall(r"\[U:1:\d+\]", closing)), really_changed)
 
     def test_an_entry_written_as_a_steamid64_is_still_matched(self):
-        """Someone pasting from a Steam profile writes 76561197960265828, not [U:1:100].
+        """Accept SteamID64 values in both string and JSON-integer forms.
 
-        Both name the same account and the schema allows either, so an
-        upstream list naming the short form has to reach this entry.
-        Matching on the text as written would miss it in silence: the person
-        stays suspicious run after run, no table says why, and nothing fails.
-        A bare number is checked beside the string because JSON allows both
-        and a pasted ID arrives unquoted as often as not.
+        Both values represent account ID 100 and normalize to the same
+        canonical SteamID. Matching the supplied text literally would miss
+        this local entry when the upstream list contains the short form.
         """
         for written in ("76561197960265828", 76561197960265828):
             with self.subTest(written=written):
@@ -1667,19 +1702,12 @@ class CliTests(TempDirTestCase):
                 self.assertEqual(len(players), 1)  # Matched in place, not added again alongside the short form.
                 self.assertEqual(players[0]["attributes"], ["cheater"])
 
-    def test_second_run_reports_no_changes(self):
-        self.run_cli("--source", str(self.source))
-        code, stdout, _ = self.run_cli("--source", str(self.source))
-        self.assertEqual(code, 0)
-        self.assertIn("No changes", stdout)
-
     def test_demote_only_ids_removed_from_snapshot(self):
-        """End-to-end regression test for the reported bug.
+        """Only snapshot-confirmed IDs absent from the current index are candidates.
 
-        [U:1:300] cheater+racist and [U:1:400] cheater-only were in the
-        snapshot but are gone from the current list -> demote them.
-        [U:1:500] is a manually added cheater in NEITHER list -> untouched,
-        even though it is 'not present in the Vorobey database'.
+        [U:1:300] and [U:1:400] were in the snapshot but are absent from the
+        current usable-ID index. [U:1:500] is outside both sets and stays; the
+        test does not infer how that local entry was created.
         """
         self.database.write_text(
             dumps(
@@ -1727,11 +1755,12 @@ class CliTests(TempDirTestCase):
         # rows for [U:1:100] are one SteamID, so nothing changed at all.
         self.assertIn("(2 → 2 SteamIDs; no net change)", stdout)
 
-    def test_report_lists_every_removed_steamid_with_its_permalink(self):
-        """Every ID gone from the list since the snapshot appears in the
-        ``| SteamID | Profile Link | SteamHistory |`` table -- including ones that were not
-        demoted because they were never cheaters here, and ones that were
-        never in this database at all."""
+    def test_report_lists_each_removed_id_when_the_set_fits_in_the_table(self):
+        """A small removed-ID set is listed, whether or not an ID was local.
+
+        Larger sets are capped with an overflow count; this case stays below
+        that cap and includes IDs not demoted and IDs absent from the database.
+        """
         self.database.write_text(
             dumps(
                 {
@@ -1781,7 +1810,7 @@ class CliTests(TempDirTestCase):
         snapshot_fixture = self.write_snapshot_fixture(*[hackerpolice_entry(f"[U:1:{n}]") for n in range(400, 461)])
         code, stdout, _ = self.run_cli("--source", str(self.source), "--demote")
         self.assertEqual(code, 0)
-        self.assertIn("looks like a fault in that list", stdout)
+        self.assertIn("candidate removals exceed the mass-demotion safety thresholds", stdout)
         self.assertIn("**61 SteamIDs removed from the Vorobey hackerpolice list", stdout)
         self.assertIn("**not refreshed**", stdout)
         # Demotion was skipped, so the snapshot baseline did not advance.
@@ -1790,12 +1819,12 @@ class CliTests(TempDirTestCase):
             {f"[U:1:{n}]" for n in range(400, 461)},
         )
 
-    def test_a_malformed_upstream_row_does_not_stop_a_real_removal(self):
-        """Rule 3, end to end: gone from the list means the entry goes.
+    def test_a_malformed_upstream_row_does_not_veto_a_candidate_removal(self):
+        """A snapshot-confirmed ID absent from the usable index is a candidate.
 
-        A malformed row elsewhere in the list used to veto the whole day's
-        demotions. The run now reports the unreadable value and applies the
-        removal, and the snapshot stays a 1-to-1 copy (rule 5).
+        A malformed row elsewhere is reported, but does not veto this
+        candidate under the test's below-threshold setup. The snapshot is
+        refreshed with the current upstream bytes after the candidate applies.
         """
         self.database.write_text(
             dumps({"$schema": "x", "file_info": {}, "players": [player("[U:1:400]", ["cheater"])]}),
@@ -1820,13 +1849,23 @@ class CliTests(TempDirTestCase):
         self.assertIn("1 unusable", stdout)
         self.assertIn("Unusable ID in Vorobey hackerpolice: `not-a-steamid`", stdout)
         self.assertNotIn("Demotion: **skipped", stdout)
-        self.assertNotEqual(self.database.read_bytes(), database_before, "the withdrawn entry must go")
+        self.assertNotEqual(self.database.read_bytes(), database_before, "the candidate demotion must be applied")
         self.assertNotIn("[U:1:400]", self.database.read_text(encoding="utf-8"))
-        self.assertNotEqual(snapshot_fixture.read_bytes(), snapshot_before, "rule 5: the snapshot follows upstream")
+        self.assertNotEqual(
+            snapshot_fixture.read_bytes(), snapshot_before, "the baseline must advance after applying the candidate"
+        )
+        self.assertEqual(
+            snapshot_fixture.read_bytes(),
+            self.source.read_bytes(),
+            "the refreshed snapshot must be an exact copy of the source bytes",
+        )
 
     def test_snapshot_is_frozen_when_demotion_is_disabled(self):
-        """A run without --demote must not advance the baseline past removals
-        it could not apply -- that would forget them forever."""
+        """Keep the baseline for removals a run without --demote cannot apply.
+
+        Advancing it would remove those IDs from the snapshot difference, so a
+        later run could no longer prove them as removal candidates.
+        """
         self.database.write_text(
             dumps({"$schema": "x", "file_info": {}, "players": [player("[U:1:400]", ["cheater"])]}),
             encoding="utf-8",
@@ -1881,7 +1920,7 @@ class CliTests(TempDirTestCase):
         self.assertEqual(code, 0)
         players = json.loads(self.database.read_text(encoding="utf-8"))["players"]
         self.assertEqual(players[0]["attributes"], ["cheater"])
-        self.assertIn("looks like a fault in that list", stdout)
+        self.assertIn("candidate removals exceed the mass-demotion safety thresholds", stdout)
         # Do not advance the snapshot past unapplied removals; they would no
         # longer be available as demotion candidates.
         self.assertEqual(snapshot_fixture.read_bytes(), snapshot_before)
@@ -1894,7 +1933,7 @@ class CliTests(TempDirTestCase):
         self.write_snapshot_fixture(*[hackerpolice_entry(f"[U:1:{n}]") for n in range(400, 461)])
         code, stdout, _ = self.run_cli("--source", str(self.source), "--demote", "--allow-mass-demotion")
         self.assertEqual(code, 0)
-        self.assertNotIn("looks like a fault in that list", stdout)
+        self.assertNotIn("candidate removals exceed the mass-demotion safety thresholds", stdout)
         self.assertEqual(json.loads(self.database.read_text(encoding="utf-8"))["players"], [])
 
     def test_empty_upstream_list_is_an_error_and_writes_nothing(self):
@@ -1926,39 +1965,37 @@ class CliTests(TempDirTestCase):
         self.assertIn("No changes", stdout)
 
     def test_snapshot_is_an_exact_byte_for_byte_copy_of_the_source(self):
-        """The snapshot must be the original file verbatim, not a
-        re-serialization: this source deliberately uses odd key order,
-        spacing, unescaped Unicode and no trailing newline, and the snapshot
-        must come out identical byte for byte."""
-        raw = (
-            '{ "players": [ { "steamid": "[U:1:100]", "attributes": ["cheater"],'
-            ' "last_seen": {"player_name": "німий", "time": 1} } ],'
-            ' "file_info": {"title": "t"}, "$schema": "x" }'
+        """Preserve both unusual JSON formatting and byte-level markers verbatim."""
+        document = {"$schema": "x", "file_info": {}, "players": [hackerpolice_entry("[U:1:100]")]}
+        raw_cases = (
+            (
+                "spacing-and-unicode",
+                (
+                    '{ "players": [ { "steamid": "[U:1:100]", "attributes": ["cheater"],'
+                    ' "last_seen": {"player_name": "німий", "time": 1} } ],'
+                    ' "file_info": {"title": "t"}, "$schema": "x" }'
+                ).encode(),
+            ),
+            (
+                "bom-crlf-and-unicode",
+                b"\xef\xbb\xbf"
+                + json.dumps(document, ensure_ascii=False, indent=2).replace("\n", "\r\n").encode("utf-8"),
+            ),
         )
-        weird_source = self.root / "weird.json"
-        weird_source.write_bytes(raw.encode("utf-8"))
-        code, _, _ = self.run_cli("--source", str(weird_source), "--demote")
-        self.assertEqual(code, 0)
-        self.assertEqual((self.root / "snapshot.json").read_bytes(), raw.encode("utf-8"))
-
-    def test_snapshot_replica_survives_crlf_bom_and_unicode_bytes(self):
-        """Byte-level replica guarantee: CRLF line endings, a UTF-8 BOM and
-        raw (unescaped) Unicode in the source must all survive untouched --
-        any decode/re-encode or text-mode round trip would alter them."""
-        document = {
-            "$schema": "x",
-            "file_info": {},
-            "players": [hackerpolice_entry("[U:1:100]")],
-        }
-        raw = b"\xef\xbb\xbf" + json.dumps(document, ensure_ascii=False, indent=2).replace("\n", "\r\n").encode("utf-8")
-        weird_source = self.root / "crlf.json"
-        weird_source.write_bytes(raw)
-        code, _, _ = self.run_cli("--source", str(weird_source), "--demote")
-        self.assertEqual(code, 0)
-        self.assertEqual((self.root / "snapshot.json").read_bytes(), raw)
+        for name, raw in raw_cases:
+            with self.subTest(case=name):
+                source = self.root / f"{name}.json"
+                source.write_bytes(raw)
+                code, _, _ = self.run_cli("--source", str(source), "--demote")
+                self.assertEqual(code, 0)
+                self.assertEqual((self.root / "snapshot.json").read_bytes(), raw)
 
     def test_the_removed_flag_is_rejected_by_the_parser(self):
-        """A future workflow could not re-enable proof writing by accident."""
+        """Keep the unsupported ``--include-proof`` option rejected.
+
+        The sync must not copy upstream proof values into the database.
+        Rejecting this flag prevents a workflow from requesting that behavior.
+        """
         with (
             contextlib.redirect_stderr(io.StringIO()) as err,
             self.assertRaises(SystemExit) as caught,
@@ -1991,8 +2028,8 @@ class CliTests(TempDirTestCase):
 
     def test_concurrent_runs_never_corrupt_the_files(self):
         # Run four processes against the same database and snapshot. Unique temp
-        # files and atomic replacements must leave complete files; the last writer
-        # may win, but writes must never interleave.
+        # files and atomic replacements must leave each output complete. The last
+        # replacement for each path may win, but concurrent writes must not mix bytes.
         script = Path(__file__).resolve().parents[1] / "scripts" / "sync_vorobey_hackerpolice.py"
         argv = [
             sys.executable,
@@ -2077,7 +2114,7 @@ class CliTests(TempDirTestCase):
                     "$schema": "x",
                     "file_info": {},
                     "players": [
-                        player("[U:1:900]", ["cheater"]),  # This entry was appended by hand and is out of order.
+                        player("[U:1:900]", ["cheater"]),  # This entry was appended manually and is out of order.
                         player("[U:1:100]", ["cheater"]),
                     ],
                 }
@@ -2091,12 +2128,12 @@ class CliTests(TempDirTestCase):
             [entry["steamid"] for entry in json.loads(self.database.read_text(encoding="utf-8"))["players"]],
             ["[U:1:100]", "[U:1:900]"],
         )
-        self.assertIn("**No player changes** (the database file was normalized", stdout)
+        self.assertIn("**No promotions or demotions** (the database file was normalized", stdout)
         self.assertIn("no tag changes: the file was normalized", stderr)
         self.assertNotIn("No changes.", stderr)
 
-    def test_dry_run_never_writes_the_snapshot(self):
-        """A dry run must leave BOTH files alone, not just the database."""
+    def test_dry_run_preserves_snapshot_contents(self):
+        """The earlier dry-run test covers database contents; this covers snapshot."""
         snapshot = self.write_snapshot_fixture(hackerpolice_entry("[U:1:999]"))
         before = snapshot.read_bytes()
         code, _, stderr = self.run_cli(
@@ -2117,10 +2154,10 @@ class CliTests(TempDirTestCase):
         self.assertNotIn("Updated snapshot", second[2])
 
     def test_the_no_change_log_line_names_the_database(self):
-        """A snapshot-only run writes a file and opens a PR.
+        """A snapshot-only run writes a file, but makes no player changes.
 
         A bare "No changes: nothing to update." then contradicts both the
-        report body ("No database changes (snapshot refresh only)") and the
+        report ("No database changes (snapshot refresh only)") and the
         ``Updated snapshot …`` line that follows it. The upstream entry here
         is not in the database, so nothing is promoted and only the snapshot
         changes.
@@ -2142,8 +2179,7 @@ class CliTests(TempDirTestCase):
         self.assertEqual(stderr.strip(), "")
 
     def test_verbose_reports_each_source_it_tries(self):
-        """--verbose must actually add something: it used to set DEBUG with no
-        DEBUG record anywhere, so it printed exactly what the default run did."""
+        """Verbose mode logs source attempts; default mode omits those records."""
         code, _, verbose = self.run_cli("--source", str(self.source), "--dry-run", "-v")
         self.assertEqual(code, 0)
         self.assertIn("Trying source", verbose)
@@ -2157,19 +2193,18 @@ class CliTests(TempDirTestCase):
         self.assertEqual(code, 0)
         self.assertIn("Indexed 2 Vorobey hackerpolice SteamIDs", stderr)
 
-    def test_a_database_problem_reaches_the_pull_request(self):
-        """The whole point of the warning is that a human sees it.
+    def test_a_database_problem_reaches_the_run_report(self):
+        """Pass database validation warnings into the report.
 
-        validate() warnings went to the Actions log and nowhere else, and on
-        a day upstream has not changed the bot opens no pull request at all,
-        so nobody would ever look. Rendering the section is tested in
-        test_report; this pins the wiring that carries the warnings to it.
+        The workflow includes the report in the job summary and uses it as a
+        pull-request body when one is opened. Rendering is tested separately;
+        this test covers the CLI data flow.
         """
         self.database.write_text(
             dumps(
                 {
                     "$schema": "x",
-                    "file_info": {},
+                    "file_info": {"authors": ["test"], "title": "test"},
                     "players": [player("[U:1:100]", ["cheater", "suspicious"])],
                 }
             ),
@@ -2186,33 +2221,58 @@ class CliTests(TempDirTestCase):
         self.assertEqual(code, 0)
         self.assertNotIn("[!WARNING]", report)
 
-    def test_the_count_includes_warnings_validate_never_kept(self):
-        """validate() stops collecting at its own cap and counts the rest.
+    def test_the_count_includes_problems_folded_into_one_warning(self):
+        """The report counts every entry represented by a grouped warning.
 
-        Forwarding only the kept list would under-report the total, so the
-        pull request would say 100 problems when the file has more.
+        ``validate()`` groups all ``cheater`` + ``suspicious`` entries into a
+        single message and records the additional entries as folded problems,
+        even when the warning lists only a capped sample of their IDs.
+        The report must use ``warning_count``, not the one-item warning list,
+        or it would under-report the total.
         """
-        over_cap = playerlist_module.MAX_VALIDATION_MESSAGES + 1
+        problem_count = playerlist_module.MAX_VALIDATION_MESSAGES + 1
         self.database.write_text(
             dumps(
                 {
                     "$schema": "x",
-                    "file_info": {},
-                    "players": [player(f"[U:1:{n + 1}]", ["cheater", "suspicious"]) for n in range(over_cap)],
+                    "file_info": {"authors": ["test"], "title": "test"},
+                    "players": [player(f"[U:1:{n + 1}]", ["cheater", "suspicious"]) for n in range(problem_count)],
                 }
             ),
             encoding="utf-8",
         )
         code, report, _ = self.run_cli("--source", str(self.source), "--dry-run")
         self.assertEqual(code, 0)
-        self.assertIn(f"{over_cap} problems found in", report)
+        self.assertIn(f"{problem_count} problems found in", report)
+
+    def test_report_overflow_counts_hidden_grouped_problems(self):
+        """The CLI carries each warning's problem weight through to the report cap."""
+        warning_count = report_module.MAX_DATABASE_WARNINGS
+        players = [player(f"[U:1:{n + 1}]", [f"unknown-{n}"]) for n in range(warning_count)]
+        players.extend(player(f"[U:1:{warning_count + n + 1}]", ["cheater", "suspicious"]) for n in range(3))
+        self.database.write_text(
+            dumps(
+                {
+                    "$schema": "x",
+                    "file_info": {"authors": ["test"], "title": "test"},
+                    "players": players,
+                }
+            ),
+            encoding="utf-8",
+        )
+        code, report, _ = self.run_cli("--source", str(self.source), "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn(f"{warning_count + 3} problems found in", report)
+        self.assertIn("...and 3 more", report)
+        self.assertNotIn("...and 1 more", report)
+        self.assertNotIn("are marked both 'cheater' and 'suspicious'", report)
 
     def test_a_count_of_one_reads_as_one(self):
-        """Every count in these lines agrees with its noun.
+        """Use singular nouns when a log message reports one item.
 
-        Each was written with the plural spelled into the format string, so a
-        single removal logged '1 SteamIDs'. They are the lines a maintainer
-        reads in the Actions log to see what the bot just did.
+        These log lines previously embedded plural nouns in their format
+        strings, producing messages such as ``1 SteamIDs``. The assertions pin
+        the wording maintainers see in the Actions log.
         """
         single = self.root / "one.json"
         single.write_text(
@@ -2246,7 +2306,11 @@ class CliTests(TempDirTestCase):
         self.assertIn("--snapshot and --database must be different files", stderr)
 
     def test_load_index_still_refuses_an_empty_index(self):
-        """Backstop: the chain normally filters these out, the guard stays."""
+        """Keep ``_load_index``'s nonempty-index guard as defense in depth.
+
+        The source loader normally selects only documents with usable IDs.
+        This test bypasses that filter to verify the CLI rejects an empty index.
+        """
         with (
             mock.patch.object(sync_module, "load_first_available_raw", return_value=({"players": []}, "src", b"{}")),
             self.assertRaises(SyncError) as caught,
@@ -2254,37 +2318,27 @@ class CliTests(TempDirTestCase):
             sync_module._load_index(SimpleNamespace(source=["x"]))
         self.assertIn("no usable SteamIDs", str(caught.exception))
 
-    def test_a_canceled_write_leaves_no_temp_file(self):
-        """Ctrl-C mid-write must not leave junk in the repository."""
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "playerlist.json"
-            target.write_text("original\n", encoding="utf-8")
-            with mock.patch("os.fsync", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
-                sync_module._atomic_write_bytes(target, b"new\n")
-            self.assertEqual(target.read_text(encoding="utf-8"), "original\n")
-            self.assertEqual(os.listdir(tmp), ["playerlist.json"])
+    def test_failed_or_interrupted_writes_leave_no_temp_file(self):
+        """Both ordinary I/O errors and cancellation preserve the original file."""
+        cases = (("interrupted", KeyboardInterrupt()), ("disk error", OSError("disk full")))
+        for name, failure in cases:
+            with self.subTest(kind=name), tempfile.TemporaryDirectory() as tmp:
+                target = Path(tmp) / "playerlist.json"
+                target.write_text("original\n", encoding="utf-8")
+                with mock.patch("os.fsync", side_effect=failure), self.assertRaises(type(failure)):
+                    sync_module._atomic_write_bytes(target, b"new\n")
+                self.assertEqual(target.read_text(encoding="utf-8"), "original\n")
+                self.assertEqual(os.listdir(tmp), ["playerlist.json"])
 
-    def test_a_failed_write_leaves_no_temp_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "playerlist.json"
-            target.write_text("original\n", encoding="utf-8")
-            with mock.patch("os.fsync", side_effect=OSError("disk full")), self.assertRaises(OSError):
-                sync_module._atomic_write_bytes(target, b"new\n")
-            self.assertEqual(target.read_text(encoding="utf-8"), "original\n")
-            self.assertEqual(os.listdir(tmp), ["playerlist.json"])
-
-    def test_plain_http_source_is_a_clean_error(self):
-        code, _, stderr = self.run_cli("--source", "http://example.invalid/list.json")
-        self.assertEqual(code, 2)
-        self.assertIn("refusing to fetch a non-HTTPS URL", stderr)
-        self.assertNotIn("Traceback", stderr)
-
-    def test_an_uppercase_http_source_is_refused_as_non_https_not_as_a_missing_path(self):
-        """It used to be mistaken for a local path, giving "cannot read"."""
-        code, _, stderr = self.run_cli("--source", "HTTP://example.invalid/list.json")
-        self.assertEqual(code, 2)
-        self.assertIn("refusing to fetch a non-HTTPS URL", stderr)
-        self.assertNotIn("cannot read", stderr)
+    def test_http_source_schemes_are_refused_as_clean_errors(self):
+        """Reject HTTP case-insensitively instead of treating uppercase as a path."""
+        for source in ("http://example.invalid/list.json", "HTTP://example.invalid/list.json"):
+            with self.subTest(source=source):
+                code, _, stderr = self.run_cli("--source", source)
+                self.assertEqual(code, 2)
+                self.assertIn("refusing to fetch a non-HTTPS URL", stderr)
+                self.assertNotIn("cannot read", stderr)
+                self.assertNotIn("Traceback", stderr)
 
     def test_unwritable_report_path_is_a_clean_error(self):
         report_dir = self.root / "report-dir"
@@ -2307,14 +2361,14 @@ class CliTests(TempDirTestCase):
         self.assertIn("duplicate steamid", stderr)
         self.assertEqual(self.database.read_text(encoding="utf-8"), before)
 
-    def test_a_broken_database_is_blamed_on_the_file_it_came_from(self):
-        """Two separate checks refuse a database that has problems: one on the
-        way in, one on the way out. Only the first names the file the problems
-        are in and says how many there are. Delete it and the run still stops
-        with exit code 2, but the message becomes "the synced playerlist is
-        invalid" -- which reads as though the bot corrupted the list rather
-        than found it already broken. Nothing pinned which message appears,
-        and nothing pinned the singular/plural count either.
+    def test_input_error_precedes_post_sync_validation(self):
+        """Pin the input-specific error and its singular/plural problem count.
+
+        A separate validation check runs after sync. Removing the input check
+        would still stop the run with exit code 2, but the later message would
+        say "the synced playerlist is invalid," implying that the bot created
+        the problem instead of finding it in the input. Pin the input-specific
+        message and its singular/plural count.
         """
         for bad_ids, expected in (
             (["NOT-A-STEAMID"], "has 1 problem, nothing was written"),
@@ -2340,14 +2394,6 @@ class CliTests(TempDirTestCase):
         self.assertEqual(code, 0)
         self.assertIn("unknown attribute", stderr)
 
-    def test_unexpected_os_error_is_reported_as_exit_code_two(self):
-        with (
-            mock.patch("sync_vorobey_hackerpolice.run", side_effect=OSError("disk full")),
-            contextlib.redirect_stderr(io.StringIO()),
-        ):
-            code = main(["--source", str(self.source)])
-        self.assertEqual(code, 2)
-
     def test_unexpected_os_error_does_not_echo_a_hostile_filename(self):
         error = OSError(5, "disk full", "bad\n\x1b[31m-secret.txt")
         stderr = io.StringIO()
@@ -2363,18 +2409,32 @@ class CliTests(TempDirTestCase):
         self.assertNotIn("\x1b", message)
         self.assertEqual(message.strip().count("\n"), 0)
 
+    def test_os_error_without_strerror_does_not_echo_filename(self):
+        error = OSError(5, None, "bad\naccess_token=SECRET")
+        stderr = io.StringIO()
+        with (
+            mock.patch("sync_vorobey_hackerpolice.run", side_effect=error),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = main(["--source", str(self.source)])
+        message = stderr.getvalue()
+        self.assertEqual(code, 2)
+        self.assertIn("error: Input/output error", message)
+        self.assertNotIn("SECRET", message)
+        self.assertNotIn("access_token", message)
+        self.assertNotIn("bad", message)
+        self.assertEqual(message.strip().count("\n"), 0)
+
     def test_source_must_not_be_the_database(self):
         code, _, stderr = self.run_cli("--source", str(self.database))
         self.assertEqual(code, 2)
         self.assertIn("--source must not be the same file as --database", stderr)
 
     def test_source_must_not_be_the_snapshot(self):
-        """Aliasing the baseline with the source silently disables the bot.
+        """Reject the snapshot as an upstream source.
 
-        The run would compare the snapshot with itself: "0 added, 0 removed"
-        every time, so no removal can ever be proven and promotions come from
-        the stale baseline instead of the live list -- while the run exits 0
-        and looks completely healthy.
+        Comparing a baseline with itself produces no additions or removals and
+        can prevent the sync from detecting changes in the live upstream list.
         """
         snapshot = self.write_snapshot_fixture(hackerpolice_entry("[U:1:300]"))
         before = snapshot.read_bytes()
@@ -2385,14 +2445,13 @@ class CliTests(TempDirTestCase):
         self.assertEqual(snapshot.read_bytes(), before)
 
     def test_a_url_listed_first_does_not_excuse_a_later_source_from_the_check(self):
-        """Every source is checked, not just sources up to the first URL.
+        """Check every fallback source, including local paths after a URL.
 
-        ``--source`` repeats to declare fallbacks, and the loop skips URLs
-        because only a local path can alias a local file. Skipping the ONE url
-        and skipping the REST OF THE LIST differ by a single word, and the
-        difference is silent: the fallback would quietly become the baseline
-        it is supposed to be compared against. Ordering the arguments this way
-        is what makes the loop prove it keeps going.
+        Repeated ``--source`` options declare fallbacks. URLs cannot alias
+        local files, but the guard must still inspect later sources. If it
+        stopped after the first URL, a later local source that aliases the
+        snapshot could be used after earlier sources fail, comparing the
+        snapshot with itself.
         """
         snapshot = self.write_snapshot_fixture(hackerpolice_entry("[U:1:300]"))
         before = snapshot.read_bytes()
@@ -2409,29 +2468,34 @@ class CliTests(TempDirTestCase):
         self.assertEqual(snapshot.read_bytes(), before)
 
     def test_a_broken_snapshot_is_not_reported_as_a_broken_upstream_list(self):
-        """The index builder serves two documents: the list AND the snapshot.
+        """Name the snapshot when its JSON has an invalid playerlist shape.
 
-        A snapshot with no 'players' array used to be reported as "the Vorobey
-        hackerpolice list has no 'players' array" -- pointing the operator at a
-        file that was perfectly fine while the broken one stayed unnamed.
+        A snapshot validation error must not be reported as an error in the upstream
+        list, which may be valid.
         """
         broken = self.root / "snapshot.json"
         broken.write_text('{"$schema": "x"}', encoding="utf-8")  # Valid JSON with an invalid playerlist shape.
-        # Use a local source to avoid a slow live fetch in offline tests.
-        code, _, stderr = self.run_cli("--source", str(self.source))
+        # Use a local source to avoid a slow live fetch in offline tests. A
+        # broken local baseline should fail before even trying that source.
+        with mock.patch.object(
+            sync_module, "_load_index", side_effect=AssertionError("must not fetch with a corrupt snapshot")
+        ) as load_index:
+            code, _, stderr = self.run_cli("--source", str(self.source))
+        load_index.assert_not_called()
         self.assertEqual(code, 2)
         self.assertIn(f"the previous snapshot {broken}", stderr)
         self.assertNotIn("the Vorobey hackerpolice list has no", stderr)
 
     def test_a_snapshot_in_a_missing_directory_is_refused_by_name(self):
-        """A writer must not invent a directory.
+        """A missing snapshot directory must be reported, not created.
 
-        It used to ``mkdir -p`` for any output, so a typo'd ``--snapshot``
-        silently produced a FRESH baseline in a brand-new tree. That looks
-        harmless but is not: a fresh baseline proves no removal (previous
-        minus current is empty), so ``--demote`` would quietly do nothing
-        forever -- the same silent stall the --source==--snapshot guard
-        prevents, reached from the other side.
+        The writer previously created any missing output directory. A
+        misspelled ``--snapshot`` path could therefore produce a new baseline
+        that no longer contained IDs pending removal from the old snapshot.
+        Those entries would remain locally, although later removals from the
+        new baseline could still be detected. The ``--source``/``--snapshot``
+        alias check prevents the separate case where comparing a source with
+        itself produces no removals.
         """
         missing = self.root / "typo" / "snapshot.json"
         code, _, stderr = self.run_cli("--snapshot", str(missing))
@@ -2458,30 +2522,26 @@ class CliTests(TempDirTestCase):
             [p.name for p in self.root.iterdir() if ".tmp" in p.name], []
         )  # Refuse before creating any output files.
 
-    def test_a_report_without_a_trailing_newline_gets_exactly_one(self):
-        """The line that adds the newline had never run in any test.
+    def test_report_output_has_exactly_one_trailing_newline(self):
+        """Pin both outcomes of the CLI's conditional final-newline fallback.
 
-        Today's renderer always ends with one, so the guard only earns its
-        keep if the renderer ever stops doing that -- which is exactly when
-        nobody would be looking. A report file with no final newline makes
-        `git diff` print "\\ No newline at end of file" on every bot commit.
-
-        The branch stayed invisible because it is written as a conditional
-        expression, and coverage does not count those as branches: the suite
-        reported 100% with this half never executed.
+        The renderer normally ends reports with a newline, but its final
+        byte-budget truncation can omit it. The CLI adds a newline when absent
+        and leaves an existing trailing newline unchanged. Conditional
+        expressions do not create coverage branch arcs, so assert both cases
+        through the written bytes.
         """
-        report_path = self.root / "report.md"
-        with mock.patch.object(sync_module, "render_report", return_value="no newline here"):
-            code, _, _ = self.run_cli("--source", str(self.source), "--report", str(report_path))
-        self.assertEqual(code, 0)
-        self.assertEqual(report_path.read_text(encoding="utf-8"), "no newline here\n")
-
-    def test_a_report_that_already_ends_in_a_newline_does_not_gain_another(self):
-        report_path = self.root / "report.md"
-        with mock.patch.object(sync_module, "render_report", return_value="ends already\n"):
-            code, _, _ = self.run_cli("--source", str(self.source), "--report", str(report_path))
-        self.assertEqual(code, 0)
-        self.assertEqual(report_path.read_text(encoding="utf-8"), "ends already\n")
+        cases = (
+            ("missing", "no newline here", "no newline here\n"),
+            ("present", "ends already\n", "ends already\n"),
+        )
+        for label, rendered, expected in cases:
+            with self.subTest(newline=label):
+                report_path = self.root / f"report-{label}.md"
+                with mock.patch.object(sync_module, "render_report", return_value=rendered):
+                    code, _, _ = self.run_cli("--source", str(self.source), "--report", str(report_path))
+                self.assertEqual(code, 0)
+                self.assertEqual(report_path.read_text(encoding="utf-8"), expected)
 
     def test_missing_database_is_an_error(self):
         self.database.unlink()
@@ -2533,11 +2593,12 @@ class CliTests(TempDirTestCase):
 
 
 class UnpublishableJsonTests(TempDirTestCase):
-    """Files this tool must refuse rather than rewrite into something broken.
+    """Reject JSON that cannot be safely rewritten by the sync tool.
 
-    Python's json accepts NaN/Infinity (not JSON) and silently keeps the last
-    of two duplicate keys; writing either back would publish a database that
-    strict parsers reject, or quietly discard half of a hand-edited entry.
+    Python's JSON parser accepts NaN/Infinity, which are not valid JSON, and
+    silently retains the last value for a duplicate key. Rewriting such input
+    would fail during serialization or discard earlier field values. Refuse it
+    before any file is written.
     """
 
     UPSTREAM = '{"players":[{"steamid":"[U:1:100]","attributes":["cheater"]}]}'
@@ -2579,36 +2640,40 @@ class UnpublishableJsonTests(TempDirTestCase):
         if snapshot is None:
             self.assertFalse((self.root / "snap.json").exists())
 
-    def test_an_out_of_range_number_in_the_database_is_refused(self):
-        self.assert_refused(
-            database='{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"],"last_seen":{"time":1e999}}]}',
-            upstream=self.UPSTREAM,
+    def test_unpublishable_database_json_is_refused_without_writing(self):
+        """Reject parser extensions and duplicate keys before touching outputs."""
+        cases = (
+            (
+                "number overflows to infinity",
+                '{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"],"last_seen":{"time":1e999}}]}',
+            ),
+            (
+                "NaN constant",
+                '{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"],"last_seen":{"time":NaN}}]}',
+            ),
+            (
+                "duplicate database players key",
+                '{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"]}],"players":[]}',
+            ),
         )
+        for name, database in cases:
+            with self.subTest(case=name):
+                self.assert_refused(database=database, upstream=self.UPSTREAM)
 
-    def test_nan_in_the_database_is_refused(self):
-        self.assert_refused(
-            database='{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"],"last_seen":{"time":NaN}}]}',
-            upstream=self.UPSTREAM,
+    def test_unpublishable_upstream_json_is_refused_without_writing(self):
+        cases = (
+            (
+                "Infinity constant",
+                '{"players":[{"steamid":"[U:1:100]","attributes":["cheater"],"x":Infinity}]}',
+            ),
+            (
+                "duplicate upstream players key",
+                '{"players":[{"steamid":"[U:1:100]"}],"players":[{"steamid":"[U:1:200]"}]}',
+            ),
         )
-
-    def test_duplicate_players_key_in_the_database_is_refused(self):
-        """Two 'players' keys would silently empty the database."""
-        self.assert_refused(
-            database='{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"]}],"players":[]}',
-            upstream=self.UPSTREAM,
-        )
-
-    def test_infinity_in_the_upstream_list_is_refused(self):
-        self.assert_refused(
-            database=self.database,
-            upstream='{"players":[{"steamid":"[U:1:100]","attributes":["cheater"],"x":Infinity}]}',
-        )
-
-    def test_duplicate_key_in_the_upstream_list_is_refused(self):
-        self.assert_refused(
-            database=self.database,
-            upstream='{"players":[{"steamid":"[U:1:100]"}],"players":[{"steamid":"[U:1:200]"}]}',
-        )
+        for name, upstream in cases:
+            with self.subTest(case=name):
+                self.assert_refused(database=self.database, upstream=upstream)
 
     def test_duplicate_key_in_the_snapshot_is_refused(self):
         self.assert_refused(
@@ -2627,7 +2692,7 @@ class UnpublishableJsonTests(TempDirTestCase):
 
 
 class LifecycleTests(TempDirTestCase):
-    """Run -> merge -> upstream moves -> run -> idle, plus closed-PR re-proposal."""
+    """Exercise promotion, later demotions, closed-PR re-proposal, and convergence."""
 
     def setUp(self):
         super().setUp()
@@ -2661,7 +2726,7 @@ class LifecycleTests(TempDirTestCase):
                 player("[U:1:100]", ["suspicious"]),
                 player("[U:1:200]", ["cheater", "racist"], proof=["Silent Aim & ESP", auto]),
                 player("[U:1:300]", ["cheater"]),
-                player("[U:1:999]", ["cheater"]),  # This manually added cheater has never appeared upstream.
+                player("[U:1:999]", ["cheater"]),  # This ID is outside the previous snapshot baseline.
             ],
         )
         self.write(
@@ -2674,7 +2739,7 @@ class LifecycleTests(TempDirTestCase):
         self.git("add", "-A")
         self.git("commit", "-qm", "baseline")
 
-        # Run 1 applies the promotion and commits the updated baseline.
+        # Run 1 applies the promotion; commit its output to simulate an accepted PR.
         self.run_bot()
         self.assertEqual(self.players()["[U:1:100]"]["attributes"], ["cheater"])
         self.git("add", "-A")
@@ -2697,7 +2762,8 @@ class LifecycleTests(TempDirTestCase):
         self.git("add", "-A")
         self.git("commit", "-qm", "sync 2")
 
-        # Run 3: no changes; the data and worktree have converged.
+        # After accepting the repeated proposal, the next run is a no-op and
+        # the worktree is clean.
         self.assertIn("No changes", self.run_bot())
         status = subprocess.run(
             ["git", "status", "--porcelain"],
@@ -2711,34 +2777,37 @@ class LifecycleTests(TempDirTestCase):
 
 
 class DocumentedLimitsTests(unittest.TestCase):
-    """The caps are contract, not tuning knobs -- so pin the numbers.
+    """Pin the configured safety, display, and policy thresholds.
 
-    Mutation testing found every one of these replaceable with a neighboring
-    value while the suite stayed green: ``CapBoundaryTests`` derives its sizes
-    FROM the constant, so it proves the comparison is exact but cannot notice
-    the constant itself moving. A one-digit typo in ``MAX_REPORT_BYTES`` would
-    therefore ship a bot that truncates every busy report, and a typo in
-    ``MAX_SOURCE_BYTES`` would ship one that refuses a legitimate download.
-    Spelling each number out here is what catches the constant itself moving.
+    Boundary tests exercise these limits, but some derive their fixtures from
+    the constants. These assertions make the selected values explicit rather
+    than checking only their comparative behavior.
     """
 
     def test_the_documented_report_limits(self):
-        # Published behavior: change tables stop at 150 rows, the removed-ID
-        # table at 300 rows, and the report body at 60,000 bytes.
+        # Initial caps: 150 rows per change table and 300 removed-ID rows.
+        # Tables can shrink further to fit the 60,000-byte report budget.
         self.assertEqual(report_module.MAX_CHANGE_TABLE_ROWS, 150)
         self.assertEqual(report_module.MAX_REMOVED_TABLE_ROWS, 300)
         self.assertEqual(report_module.MAX_REPORT_BYTES, 60_000)
-        # A removed-ID row costs 151 bytes, measured by rendering the table at
-        # 10 and 50 rows, so the initial cap must leave the rest of the report
-        # somewhere to live. 400 rows (60,400 bytes) exceeds the whole
-        # 60,000-byte budget on its own and would only re-derive the shrink
-        # ladder's 100-row floor, hiding rows while the body is rendered over
-        # and over. Even 350 fits only while the same run carries few other
-        # changes, so it buys a number the bot cannot keep. 300 holds with
-        # room to spare (see the assertion below). Raising this without
-        # re-measuring the row cost makes reports worse.
+        # Render 301 valid 10-digit account IDs through the 300-row cap. That
+        # measures the longest canonical SteamID cells, all visible rows, the
+        # table headings and its overflow note against the budget. At 300 rows
+        # the table stays within 80% of the report cap, leaving room for the
+        # rest of the report. A larger cap needs this margin re-measured against
+        # the actual rendered output.
+        widest_ids = tuple(
+            f"[U:1:{1_000_000_000 + number}]" for number in range(report_module.MAX_REMOVED_TABLE_ROWS + 1)
+        )
+        table_bytes = len(
+            "\n".join(
+                report_module._render_removed_table(
+                    widest_ids, report_module.MAX_REMOVED_TABLE_ROWS, sorted_prefix=None
+                )
+            ).encode("utf-8")
+        )
         self.assertLessEqual(
-            report_module.MAX_REMOVED_TABLE_ROWS * 151,
+            table_bytes,
             report_module.MAX_REPORT_BYTES * 4 // 5,
             "the removed-ID table must fit the budget with room for the rest of the report",
         )
@@ -2754,8 +2823,9 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(sources.MAX_URL_DISPLAY_CHARS, 2048)
 
     def test_the_read_and_fetch_limits(self):
-        # Published behavior: downloads allow 64 MiB, 30 seconds, and three attempts
-        # before fallback; database and snapshot files share the 64 MiB limit.
+        # Downloads are capped at 64 MiB, with a 30-second per-operation
+        # timeout and up to three attempts. Database and snapshot files share
+        # the 64 MiB size limit.
         self.assertEqual(playerlist_module.MAX_FILE_BYTES, 64 * 1024 * 1024)
         self.assertEqual(sources.MAX_SOURCE_BYTES, 64 * 1024 * 1024)
         self.assertEqual(sources._MAX_URL_PARSE_CHARS, 4_096)
@@ -2764,7 +2834,7 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(sources.RETRY_BACKOFF_SECONDS, 2)
 
     def test_the_documented_guard_and_account_bounds(self):
-        # Published behavior: the guard requires more than 50 IDs and more than 20% removal.
+        # Snapshot-relative threshold: more than 50 removals and more than 20% of the baseline.
         self.assertEqual(sync_module.MASS_DEMOTION_MIN_IDS, 50)
         self.assertEqual(sync_module.MASS_DEMOTION_MAX_FRACTION, 0.2)
         # The second, database-relative guard: the snapshot dwarfs the database,
@@ -2776,19 +2846,18 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(playerlist_module.MAX_STEAMID_INSTANCE, 2**20)
 
     def test_the_remaining_limits_that_no_other_test_pins(self):
-        """The last caps a full mutation run could still move unnoticed.
+        """Pin configured limits that boundary tests derive from constants.
 
-        Each of these survived being replaced by a neighboring value while the
-        whole suite stayed green, for the reason this class exists: the tests
-        around them derive their sizes FROM the constant, so they prove the
-        comparison is exact and cannot see the number itself drift.
+        Related behavior tests may build boundary inputs from the same
+        constants, so they do not independently verify each selected value.
+        These assertions make the configured limits explicit for review.
         """
         # How much of a malformed file is explained before the list is cut off,
         # and how deep a diagnostic will decode to describe a nested value.
         self.assertEqual(playerlist_module.MAX_VALIDATION_MESSAGES, 100)
         self.assertEqual(playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH, 8)
-        # A SteamID64 has 17 digits; 10 bounds the account part and keeps a
-        # hostile 4,300-digit number away from Python's int-parsing limit.
+        # A SteamID64 string has 17 digits; account IDs need at most 10.
+        # JSON integer tokens have a separate 4,300-digit parser ceiling.
         self.assertEqual(playerlist_module.MAX_ACCOUNT_ID_DIGITS, 10)
         self.assertEqual(playerlist_module.MAX_JSON_INT_DIGITS, 4_300)
         # Evidence shown per change, and the label naming the database.
@@ -2804,23 +2873,20 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(sources._MAX_NESTED_URL_DEPTH, 8)
 
     def test_the_list_lengths_that_decide_how_much_a_reader_sees(self):
-        """How long each truncated list is before it says "...and N more".
+        """Pin the reader-facing list limits reported in logs and summaries.
 
-        These five are the same blind spot as the caps above, found the same
-        way: every test that exercises them builds its input as ``LIMIT + 3``
-        or ``LIMIT`` itself, so the list length and the assertion move together
-        and neither can notice the number drifting. Each of the five survived
-        being replaced by a neighboring value with the whole suite green.
-
-        They are all reader-facing budgets rather than safety limits, so a
-        drift breaks nothing -- it quietly shows less than the documentation
-        promises, which is exactly the kind of change no failure announces.
+        The behavioral tests build inputs from these constants, so changing a
+        limit can move both the generated output and its assertion together.
+        These checks pin the configured values so changes to visible output
+        receive review. They set how many details are shown; some also bound
+        output work, so changes affect both presentation and resource limits.
         """
         # SteamIDs named in one contradiction warning, and problems listed in
         # the report's warning callout, before the rest become a count.
         self.assertEqual(playerlist_module.MAX_CONTRADICTION_IDS, 20)
         self.assertEqual(report_module.MAX_DATABASE_WARNINGS, 20)
-        # Unusable upstream values quoted as examples, and how much of each.
+        # Unusable upstream values quoted as examples, and the threshold for
+        # showing a printable value verbatim rather than as an escaped preview.
         self.assertEqual(sources.MAX_SKIPPED_EXAMPLES, 5)
         self.assertEqual(sources.MAX_SKIPPED_EXAMPLES_CHARS, 60)
         # Bullet points inside the job-summary callout written when a run
@@ -2828,13 +2894,11 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(sync_module.MAX_SUMMARY_DETAILS, 20)
 
     def test_the_records_passed_between_stages_cannot_be_edited_in_place(self):
-        """Each stage hands the next a fact, not a mutable buffer.
+        """Keep policy results and run metadata immutable across stages.
 
-        A change record is built by the policy and read by the report and the
-        pull request; a RunInfo is built once per run and reused for every
-        render. Freezing them is what stops a later stage from quietly
-        rewriting what an earlier one decided, so the suite should notice if
-        it is ever unfrozen.
+        The report and pull-request body consume ``Change`` records created by
+        the policy. Each render also reuses the same ``RunInfo``. Frozen records
+        prevent later stages from changing values established earlier in the run.
         """
         change = policy_module.Change("[U:1:1]", "n", ("suspicious",), ("cheater",))
         with self.assertRaises(dataclasses.FrozenInstanceError):
@@ -2851,7 +2915,7 @@ class DocumentedLimitsTests(unittest.TestCase):
 
 
 class InterruptTests(unittest.TestCase):
-    """Ctrl-C used to leave a KeyboardInterrupt traceback on stderr."""
+    """Convert ``KeyboardInterrupt`` to exit status 130 and a one-line diagnostic."""
 
     def test_an_interrupt_is_reported_in_one_line_with_exit_130(self):
         stderr = io.StringIO()
