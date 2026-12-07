@@ -995,7 +995,6 @@ class SourceFetchTests(unittest.TestCase):
                 shown = sources.redact_url(url)
 
                 self.assertEqual(shown, url)
-                self.assertNotIn("=REDACTED", shown)
 
     def test_a_blank_credential_parameter_is_still_named_and_redacted(self):
         """``access_token=`` carries no secret today, but the name is the signal.
