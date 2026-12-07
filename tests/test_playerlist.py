@@ -1067,23 +1067,21 @@ class DisplayPathTests(unittest.TestCase):
 
     def test_bare_secret_pair_parser_handles_quoted_empty_and_punctuated_values(self):
         cases = (
-            ("access_token   =   SPACED_SECRET", "SPACED_SECRET", "access_token   =   REDACTED"),
-            ('"access_token": "JSON_VALUE_SECRET"', "JSON_VALUE_SECRET", '"access_token": REDACTED'),
-            ('"client_secret":"value\\"STILL_SECRET"', "STILL_SECRET", '"client_secret":REDACTED'),
-            ('"client_secret":"', "", '"client_secret":REDACTED'),
-            ("access_token=...", "...", "access_token=REDACTED"),
-            ("access_token=TRAILING_SECRET.", "TRAILING_SECRET", "access_token=REDACTED."),
-            ("access_token=TRAILING_SECRET).", "TRAILING_SECRET", "access_token=REDACTED)."),
-            ("access_token=LEFT#RIGHT]TAIL", "LEFT#RIGHT]TAIL", "access_token=REDACTED"),
-            ("access_token=", "", "access_token="),
-            ("access_token=&ref=main", "", "access_token=&ref=main"),
+            ("access_token   =   SPACED_SECRET", "access_token   =   REDACTED"),
+            ('"access_token": "JSON_VALUE_SECRET"', '"access_token": REDACTED'),
+            ('"client_secret":"value\\"STILL_SECRET"', '"client_secret":REDACTED'),
+            ('"client_secret":"', '"client_secret":REDACTED'),
+            ("access_token=...", "access_token=REDACTED"),
+            ("access_token=TRAILING_SECRET.", "access_token=REDACTED."),
+            ("access_token=TRAILING_SECRET).", "access_token=REDACTED)."),
+            ("access_token=LEFT#RIGHT]TAIL", "access_token=REDACTED"),
+            ("access_token=", "access_token="),
+            ("access_token=&ref=main", "access_token=&ref=main"),
         )
-        for value, secret, safe in cases:
+        for value, safe in cases:
             with self.subTest(value=value):
                 shown = playerlist_module.redact_diagnostic_text(value)
                 self.assertEqual(shown, safe)
-                if secret:
-                    self.assertNotIn(secret, shown)
 
     def test_a_credential_name_spelled_as_character_references_is_still_matched(self):
         """Decode HTML character references before matching credential field names.
