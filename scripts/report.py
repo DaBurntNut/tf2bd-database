@@ -759,8 +759,9 @@ class RunInfo:
     # grouped warnings can represent several entries at once.
     database_warnings_omitted: int = 0
     # Warning problems represented, including grouped findings that name
-    # multiple entries. If None, the renderer counts one problem per retained
-    # message and adds the omitted-problem count.
+    # multiple entries. If None, the renderer sums per-message weights when
+    # supplied; otherwise it counts one problem per retained message. It then
+    # adds the omitted-problem count.
     database_warning_count: int | None = None
 
     @property
