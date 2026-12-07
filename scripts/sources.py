@@ -401,8 +401,8 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
     return HackerpoliceIndex.build(document, what=f"the previous snapshot {display_path(path)}"), raw
 
 
-# Keep query-key display restricted to simple ASCII identifiers; the shared
-# credential marker matcher lives in playerlist.py so both redactors agree.
+# Keep query-key display restricted to simple ASCII identifiers. Credential
+# marker matching uses the shared vocabulary in playerlist.py.
 _SAFE_QUERY_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 
 # Stable omission messages for malformed URLs, excessive encoding, and
