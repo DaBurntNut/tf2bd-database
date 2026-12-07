@@ -789,21 +789,24 @@ class PolicyPropertyTests(unittest.TestCase):
 
 
 class EvidenceTests(unittest.TestCase):
-    def test_evidence_ignores_non_strings_and_blank_entries(self):
-        index = index_of(hackerpolice_entry("[U:1:100]", [1, "  ", None, "https://x", "https://x"]))
+    def _promote_with_proofs(self, proofs):
+        index = index_of(hackerpolice_entry("[U:1:100]", proofs))
         database = {"players": [player("[U:1:100]", ["suspicious"])]}
         changes = promote(database, index)
-        self.assertEqual(changes[0].evidence, ("https://x",))  # Deduplicate values; skip non-string and blank proofs.
-        self.assertEqual(changes[0].evidence_omitted, 0)
+        self.assertEqual(len(changes), 1)
+        return changes[0]
+
+    def test_evidence_ignores_non_strings_and_blank_entries(self):
+        change = self._promote_with_proofs([1, "  ", None, "https://x", "https://x"])
+        self.assertEqual(change.evidence, ("https://x",))  # Deduplicate values; skip non-string and blank proofs.
+        self.assertEqual(change.evidence_omitted, 0)
 
     def test_a_change_retains_only_the_evidence_the_report_can_show(self):
         links = [f"https://example.invalid/{number}" for number in range(policy.MAX_EVIDENCE_LINKS + 2)]
         # Ignore duplicates among displayed links; count overflow entries without retaining them.
         proofs = [*links, links[0], links[-1]]
-        index = index_of(hackerpolice_entry("[U:1:100]", proofs))
-        database = {"players": [player("[U:1:100]", ["suspicious"])]}
 
-        change = promote(database, index)[0]
+        change = self._promote_with_proofs(proofs)
 
         self.assertEqual(change.evidence, tuple(links[: policy.MAX_EVIDENCE_LINKS]))
         self.assertEqual(change.evidence_omitted, 3)
@@ -811,11 +814,7 @@ class EvidenceTests(unittest.TestCase):
 
     def test_an_oversized_evidence_value_is_bounded_before_it_is_retained(self):
         link = "https://example.invalid/" + "x" * 100_000
-        index = index_of(hackerpolice_entry("[U:1:100]", [link]))
-        database = {"players": [player("[U:1:100]", ["suspicious"])]}
-
-        change = promote(database, index)[0]
-
+        change = self._promote_with_proofs([link])
         self.assertEqual(len(change.evidence[0]), policy.MAX_EVIDENCE_LINK_CHARS + 1)
         self.assertEqual(change.evidence_omitted, 0)
 
@@ -834,10 +833,8 @@ class EvidenceTests(unittest.TestCase):
                 password = "TRUNCATION_SECRET_" * 40
                 link = f"https://user:{password}{delimiter}example.invalid/proof"
                 self.assertGreater(link.index(delimiter), policy.MAX_EVIDENCE_LINK_CHARS)
-                index = index_of(hackerpolice_entry("[U:1:100]", [link]))
-                database = {"players": [player("[U:1:100]", ["suspicious"])]}
 
-                change = promote(database, index)[0]
+                change = self._promote_with_proofs([link])
 
                 self.assertEqual(change.evidence, ("[value omitted: unsafe to truncate]",))
                 self.assertNotIn("TRUNCATION_SECRET", repr(change.evidence))
@@ -851,11 +848,7 @@ class EvidenceTests(unittest.TestCase):
         """
         link = "https://example.invalid/" + "x" * (policy.MAX_EVIDENCE_LINK_CHARS - 24)
         self.assertEqual(len(link), policy.MAX_EVIDENCE_LINK_CHARS)
-        index = index_of(hackerpolice_entry("[U:1:100]", [link]))
-        database = {"players": [player("[U:1:100]", ["suspicious"])]}
-
-        change = promote(database, index)[0]
-
+        change = self._promote_with_proofs([link])
         self.assertEqual(change.evidence, (link,))
 
 

@@ -195,6 +195,16 @@ class SourceFetchTests(unittest.TestCase):
             result = load_first_available_raw([self.URL])
         return result, urlopen.call_count
 
+    def _assert_download_url_not_followed(self, download_url: object) -> None:
+        envelope = json.dumps({"encoding": "none", "content": "", "download_url": download_url}).encode("utf-8")
+        with (
+            mock.patch("sources._OPENER.open", side_effect=[_FakeResponse(envelope)]) as urlopen,
+            mock.patch("sources.time.sleep"),
+            self.assertRaises(SyncError),
+        ):
+            load_first_available_raw([self.URL])
+        self.assertEqual(urlopen.call_count, 1, "the API envelope was the only request")
+
     def test_fetch_returns_body_bytes_verbatim(self):
         (document, source, raw), _ = self.fetch([_FakeResponse(self.BODY)])
         self.assertEqual(raw, self.BODY)  # Preserve the fixture's BOM and exact source bytes in the snapshot.
@@ -248,17 +258,10 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertEqual(calls, 2)
 
     def test_non_https_download_url_is_never_followed(self):
-        # Treat download_url as untrusted response data; reject plaintext and local
-        # targets before opening a follow-up request.
+        # Treat download_url as untrusted response data; reject plaintext and local targets.
         for bad_url in ("http://example.invalid/raw.json", "/etc/passwd"):
-            envelope = json.dumps({"encoding": "none", "content": "", "download_url": bad_url}).encode("utf-8")
-            with (
-                mock.patch("sources._OPENER.open", side_effect=[_FakeResponse(envelope)]) as urlopen,
-                mock.patch("sources.time.sleep"),
-                self.assertRaises(SyncError),
-            ):
-                load_first_available_raw([self.URL])
-            self.assertEqual(urlopen.call_count, 1)  # Only the API envelope was fetched.
+            with self.subTest(download_url=bad_url):
+                self._assert_download_url_not_followed(bad_url)
 
     def test_cross_origin_https_download_urls_are_never_followed(self):
         """A Contents response cannot choose an unrelated direct download host."""
@@ -269,14 +272,7 @@ class SourceFetchTests(unittest.TestCase):
             "https://example.invalid:not-a-port/raw.json",
         ):
             with self.subTest(download_url=bad_url):
-                envelope = json.dumps({"encoding": "none", "content": "", "download_url": bad_url}).encode("utf-8")
-                with (
-                    mock.patch("sources._OPENER.open", side_effect=[_FakeResponse(envelope)]) as urlopen,
-                    mock.patch("sources.time.sleep"),
-                    self.assertRaises(SyncError),
-                ):
-                    load_first_available_raw([self.URL])
-                self.assertEqual(urlopen.call_count, 1)  # The response URL was not followed.
+                self._assert_download_url_not_followed(bad_url)
 
     def test_the_contents_api_allowlist_accepts_same_origin_and_github_raw(self):
         """The Contents API download allowlist accepts the shipped source.
@@ -319,17 +315,11 @@ class SourceFetchTests(unittest.TestCase):
             _, _, raw = load_first_available_raw([source])
         self.assertEqual(raw, self.BODY)
 
-    def test_a_non_string_download_url_is_ignored(self):
+    def test_a_non_string_download_url_is_not_followed(self):
         """The ``download_url`` field is response data and may be any JSON type, not just text."""
         for value in (42, None, {"url": "https://example.invalid/x"}, ["https://example.invalid/x"], True):
-            envelope = json.dumps({"encoding": "none", "content": "", "download_url": value}).encode("utf-8")
-            with (
-                mock.patch("sources._OPENER.open", side_effect=[_FakeResponse(envelope)]) as urlopen,
-                mock.patch("sources.time.sleep"),
-                self.assertRaises(SyncError),
-            ):
-                load_first_available_raw([self.URL])
-            self.assertEqual(urlopen.call_count, 1, value)  # No follow-up URL was fetched.
+            with self.subTest(value=value):
+                self._assert_download_url_not_followed(value)
 
     def test_large_file_envelope_falls_back_to_download_url(self):
         envelope = json.dumps(

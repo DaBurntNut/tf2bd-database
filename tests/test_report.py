@@ -2606,8 +2606,12 @@ class CapBoundaryTests(unittest.TestCase):
                 self.assertEqual(render_report(info), full)  # Exact fit: no shrink or truncation.
 
 
-class RenderMemoTests(unittest.TestCase):
+class RenderMemoTests(_ReportInfoMixin, unittest.TestCase):
     """The per-run proof-link memo must never change what the report says."""
+
+    def report_info_with_evidence(self):
+        change = Change("[U:1:1]", "name", ("suspicious",), ("cheater",), evidence=("https://e.invalid/1",))
+        return self.info(source_total=1, changes=(change,))
 
     def test_a_link_is_redacted_once_across_repeated_renders(self):
         """Repeated links in one report should reuse the cached redaction result.
@@ -2652,15 +2656,7 @@ class RenderMemoTests(unittest.TestCase):
 
     def test_render_report_leaves_no_proof_text_in_the_memo(self):
         """The memo is per-report state, not a cache that outlives the run."""
-        info = RunInfo(
-            database_path=Path("playerlist.garou3299.json"),
-            source="https://example.invalid/list.json",
-            source_total=1,
-            source_skipped=0,
-            dry_run=False,
-            changes=(Change("[U:1:1]", "name", ("suspicious",), ("cheater",), evidence=("https://e.invalid/1",)),),
-        )
-        render_report(info)
+        render_report(self.report_info_with_evidence())
         self.assertEqual(report_module._EVIDENCE_STATUS_CACHE, {})
 
     def test_a_render_that_does_not_finish_leaves_no_proof_text_either(self):
@@ -2669,21 +2665,13 @@ class RenderMemoTests(unittest.TestCase):
         The patched length check raises after the memo is populated. The test
         verifies cleanup runs before ``KeyboardInterrupt`` propagates.
         """
-        info = RunInfo(
-            database_path=Path("playerlist.garou3299.json"),
-            source="https://example.invalid/list.json",
-            source_total=1,
-            source_skipped=0,
-            dry_run=False,
-            changes=(Change("[U:1:1]", "name", ("suspicious",), ("cheater",), evidence=("https://e.invalid/1",)),),
-        )
         report_module._EVIDENCE_STATUS_CACHE.clear()
         # Raise after the first render has populated the memo, not before.
         with (
             mock.patch.object(report_module, "_utf8_len", side_effect=KeyboardInterrupt),
             self.assertRaises(KeyboardInterrupt),
         ):
-            render_report(info)
+            render_report(self.report_info_with_evidence())
         self.assertEqual(report_module._EVIDENCE_STATUS_CACHE, {})
 
 

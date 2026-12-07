@@ -2362,14 +2362,6 @@ class CliTests(TempDirTestCase):
         self.assertEqual(code, 0)
         self.assertIn("unknown attribute", stderr)
 
-    def test_unexpected_os_error_is_reported_as_exit_code_two(self):
-        with (
-            mock.patch("sync_vorobey_hackerpolice.run", side_effect=OSError("disk full")),
-            contextlib.redirect_stderr(io.StringIO()),
-        ):
-            code = main(["--source", str(self.source)])
-        self.assertEqual(code, 2)
-
     def test_unexpected_os_error_does_not_echo_a_hostile_filename(self):
         error = OSError(5, "disk full", "bad\n\x1b[31m-secret.txt")
         stderr = io.StringIO()

@@ -721,21 +721,26 @@ class DisplayPathTests(unittest.TestCase):
                 self.assertNotIn(secret, shown)
                 self.assertIn("omitted: too long to inspect safely", shown)
 
-    def test_encoded_userinfo_delimiters_are_safe_at_each_cut_boundary(self):
+    def _assert_userinfo_delimiters_safe_at_cut_boundaries(self, delimiters, expected_preview=None):
         limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
         head = "https://user:"
-        for delimiter in ("%40", "&commat;"):
+        for delimiter in delimiters:
             for position in range(limit - 2, limit + 2):
                 with self.subTest(delimiter=delimiter, position=position):
                     secret = "E" * (position - len(head))
                     value = head + secret + delimiter + "host.invalid/path"
                     self.assertEqual(value.index(delimiter), position)
 
+                    if expected_preview is not None:
+                        shown = playerlist_module._redact_diagnostic_preview(value, limit)
+                        self.assertNotIn(secret, shown)
+                        self.assertEqual(shown, expected_preview)
                     self.assertFalse(playerlist_module._can_truncate_without_exposing_credentials(value, limit))
 
+    def test_encoded_userinfo_delimiters_are_safe_at_each_cut_boundary(self):
+        self._assert_userinfo_delimiters_safe_at_cut_boundaries(("%40", "&commat;"))
+
     def test_nested_html_userinfo_delimiters_are_safe_at_each_cut_boundary(self):
-        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
-        head = "https://user:"
         deeply_nested = "&" + "amp;" * (playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH + 1) + "commat;"
         delimiters = (
             "&amp;commat;",
@@ -746,22 +751,11 @@ class DisplayPathTests(unittest.TestCase):
             "&#x26;#64;",
             deeply_nested,
         )
-        for delimiter in delimiters:
-            for position in range(limit - 2, limit + 2):
-                with self.subTest(delimiter=delimiter, position=position):
-                    secret = "E" * (position - len(head))
-                    value = head + secret + delimiter + "host.invalid/path"
-                    self.assertEqual(value.index(delimiter), position)
-
-                    shown = playerlist_module._redact_diagnostic_preview(value, limit)
-
-                    self.assertNotIn(secret, shown)
-                    self.assertEqual(shown, "[credential-bearing URL omitted: too long to inspect safely]")
-                    self.assertFalse(playerlist_module._can_truncate_without_exposing_credentials(value, limit))
+        self._assert_userinfo_delimiters_safe_at_cut_boundaries(
+            delimiters, "[credential-bearing URL omitted: too long to inspect safely]"
+        )
 
     def test_html_encoded_percent_escapes_cannot_hide_a_truncated_userinfo_delimiter(self):
-        limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
-        head = "https://user:"
         deeply_nested = "&" + "amp;" * (playerlist_module._MAX_DIAGNOSTIC_DECODE_DEPTH + 1) + "percnt;40"
         delimiters = (
             "&percnt;40",
@@ -773,18 +767,9 @@ class DisplayPathTests(unittest.TestCase):
             "&#38;percnt;40",
             deeply_nested,
         )
-        for delimiter in delimiters:
-            for position in range(limit - 2, limit + 2):
-                with self.subTest(delimiter=delimiter, position=position):
-                    secret = "E" * (position - len(head))
-                    value = head + secret + delimiter + "host.invalid/path"
-                    self.assertEqual(value.index(delimiter), position)
-
-                    shown = playerlist_module._redact_diagnostic_preview(value, limit)
-
-                    self.assertNotIn(secret, shown)
-                    self.assertEqual(shown, "[nested URL omitted: too long to inspect safely]")
-                    self.assertFalse(playerlist_module._can_truncate_without_exposing_credentials(value, limit))
+        self._assert_userinfo_delimiters_safe_at_cut_boundaries(
+            delimiters, "[nested URL omitted: too long to inspect safely]"
+        )
 
     def test_an_earlier_at_sign_does_not_hide_a_later_credential_url(self):
         limit = playerlist_module.MAX_SHOWN_VALUE_CHARS - 1
@@ -1210,6 +1195,9 @@ class ErrorReasonTests(unittest.TestCase):
                 self.assertNotIn("access_token", shown)
                 self.assertNotIn("/tmp", shown)
                 self.assertNotIn("\n", shown)
+
+    def test_oserror_without_a_filename_uses_its_message(self):
+        self.assertEqual(playerlist_module.error_reason(OSError("disk full")), "disk full")
 
 
 class ValidateTests(unittest.TestCase):
