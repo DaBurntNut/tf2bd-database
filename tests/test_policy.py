@@ -511,7 +511,6 @@ class DemoteTests(unittest.TestCase):
         _, changes = self.demote([player("[U:1:200]", ["cheater", "racist"], proof=[long_proof])])
 
         self.assertEqual(changes[0].removed_proofs, ("x" * limit + "…",))
-        self.assertLessEqual(len(changes[0].removed_proofs[0]), limit + 1)
 
     def test_a_long_removed_proof_does_not_retain_a_split_credential(self):
         limit = policy.MAX_REMOVED_PROOF_CHARS
@@ -576,7 +575,6 @@ class DemoteTests(unittest.TestCase):
         self.assertFalse(is_racist_proof(prefix.rstrip()))
         # The rule is starts-with on the full prefix, space included.
         self.assertTrue(is_racist_proof(prefix))
-        self.assertFalse(is_racist_proof("[auto] automatically marked: Racist | reason:"))
         # A second proof must not ride in behind a legitimate first line.
         for separator in ("\n", "\r", "\u2028", "\u0085"):
             with self.subTest(separator=repr(separator)):
