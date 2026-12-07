@@ -2760,7 +2760,8 @@ class LifecycleTests(TempDirTestCase):
         self.git("add", "-A")
         self.git("commit", "-qm", "sync 2")
 
-        # Run 3: no changes; the data and worktree have converged.
+        # After accepting the repeated proposal, the next run is a no-op and
+        # the worktree is clean.
         self.assertIn("No changes", self.run_bot())
         status = subprocess.run(
             ["git", "status", "--porcelain"],

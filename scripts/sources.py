@@ -1147,12 +1147,12 @@ def _allowed_download_url(source: str, candidate: str) -> bool:
 
     The envelope is untrusted data. HTTPS alone does not constrain the
     destination: an arbitrary ``download_url`` could make a write-capable CI
-    job contact an unrelated host. Allow the source's HTTPS origin, plus
-    ``raw.githubusercontent.com`` only when the source origin is
-    ``api.github.com``. Reject userinfo so the response cannot supply Basic
-    credentials. This checks the initial URL only; the redirect handler permits
-    redirects to other HTTPS hosts while stripping credential headers on an
-    origin change.
+    job contact an unrelated host. Allow the source's HTTPS origin, plus the
+    default HTTPS origin of ``raw.githubusercontent.com`` when the source uses
+    the default HTTPS origin of ``api.github.com``. Reject userinfo so the
+    response cannot supply Basic credentials. This checks the initial URL
+    only; the redirect handler permits redirects to other HTTPS hosts while
+    stripping credential headers on an origin change.
     """
     if len(candidate) > _MAX_URL_PARSE_CHARS or http_scheme(candidate) != "https":
         return False
