@@ -242,10 +242,10 @@ def _declared_length(response: object) -> int | None:
 def _unusable_preview(value: Any) -> str:
     """Return a readable preview of an unusable SteamID value.
 
-    A short printable string is shown as written so a reader can search for
-    it in the source file. Other values go through ``_shown``, which bounds
-    string previews, summarizes JSON containers, and makes control characters
-    visible in string representations.
+    Return a short printable string unchanged so it can remain searchable in
+    the source file. Report rendering subsequently redacts and sanitizes it.
+    Other values go through ``_shown``, which bounds string previews,
+    summarizes JSON containers, and makes controls visible in representations.
     """
     if isinstance(value, str) and value.isprintable() and len(value) <= MAX_SKIPPED_EXAMPLES_CHARS:
         return value

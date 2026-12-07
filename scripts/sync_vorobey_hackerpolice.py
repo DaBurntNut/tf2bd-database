@@ -664,10 +664,10 @@ def _plan_demotion(
 
     Demotion candidates are determined by SteamID alone: an ID in the previous
     snapshot but absent from the current usable index is a removal candidate.
-    The sync does not infer why that ID is absent. It is demoted only when
-    ``--demote`` is enabled and the safety checks allow it. The run report
-    counts unusable upstream rows and includes a bounded sample; those rows do
-    not independently veto candidate removals.
+    The sync does not infer why that ID is absent. A matching local entry is
+    demoted only if it is eligible, ``--demote`` is enabled, and the safety
+    checks allow it. The run report counts unusable upstream rows and includes
+    a bounded sample; those rows do not independently veto candidate removals.
 
     ``demotion_impact`` is ``(to_demote, at_risk)`` for this database (see
     :func:`_demotion_impact`). The database-relative safeguard uses it to veto
