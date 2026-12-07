@@ -650,6 +650,14 @@ def _reject_path_aliases(args: argparse.Namespace) -> None:
             raise SyncError("GITHUB_STEP_SUMMARY must not be the same file as GITHUB_OUTPUT")
 
 
+def _write_atomically(path: Path, data: bytes) -> None:
+    """Atomically write bytes and map OS/path errors to a path-safe ``SyncError``."""
+    try:
+        sync._atomic_write_bytes(path, data)
+    except (OSError, ValueError) as exc:
+        raise SyncError(write_error_message(display_path(path), error_reason(exc))) from exc
+
+
 def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
     """Perform the check and report; returns the process exit status."""
     if args.compare:
@@ -667,22 +675,15 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
     _write_outputs(decision)
 
     if args.report:
-        try:
-            # Atomic, like the sync's report: a half-written summary must not
-            # become the body of the pull request this workflow opens.
-            sync._atomic_write_bytes(args.report, report.encode("utf-8"))
-        except (OSError, ValueError) as exc:
-            raise SyncError(write_error_message(display_path(args.report), error_reason(exc))) from exc
+        # Atomic, like the sync's report: a half-written summary must not
+        # become the body of the pull request this workflow opens.
+        _write_atomically(args.report, report.encode("utf-8"))
 
     if args.write and decision.target is not None:
         updated = rewrite_version(workflow_text, decision.target)
-        try:
-            # Atomic rename, the same way the sync writes the workflow's other
-            # files: a crash must not leave the repo's runtime pin truncated.
-            sync._atomic_write_bytes(args.workflow, updated.encode("utf-8"))
-        except (OSError, ValueError) as exc:
-            # ValueError also covers paths the OS cannot encode.
-            raise SyncError(write_error_message(display_path(args.workflow), error_reason(exc))) from exc
+        # Atomic rename, the same way the sync writes the workflow's other
+        # files: a crash must not leave the repo's runtime pin truncated.
+        _write_atomically(args.workflow, updated.encode("utf-8"))
         LOGGER.info("Pinned %s in %s.", decision.target, display_path(args.workflow))
 
     # Treat stdout as best-effort; a closed pipe must not replace the check's result.
