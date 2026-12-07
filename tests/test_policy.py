@@ -529,7 +529,7 @@ class DemoteTests(unittest.TestCase):
         self.assertEqual(changes[0].removed_proofs, ())
 
     def test_a_malformed_proof_is_reported_as_one_deleted_value(self):
-        """The low-level filter reports a non-list proof as one removed value.
+        """Demotion reports a non-list proof as one removed value.
 
         The CLI's normal load path rejects malformed proof shapes before a real
         sync reaches demotion.
@@ -928,12 +928,11 @@ class MalformedEntryTests(unittest.TestCase):
                 player("[U:1:201]", [1]),
                 player("[U:1:202]", ["cheater"]),  # Already a cheater.
                 player("[U:1:203]", ["suspicious"]),
-                # A promotable attribute next to a non-string one. Dropping the
-                # all-strings check lets this entry through, and the bot writes
-                # ["cheater", "suspicious", 1] -- an integer in attributes, which
-                # makes TF2BD reject the whole file. A list of only non-string
-                # attributes cannot catch that: it is skipped a few lines later
-                # anyway, for having nothing promotable in it.
+                # Without the all-strings check, promotion would replace
+                # "suspicious" with "cheater" while retaining the integer.
+                # The CLI validator rejects such entries before promotion. A
+                # list of only non-strings would not exercise this guard: it
+                # has no promotable attribute and is skipped later anyway.
                 mixed,
                 player("[U:1:999]", ["suspicious"]),  # Not listed upstream.
             ]
