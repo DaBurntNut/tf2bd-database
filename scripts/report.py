@@ -367,7 +367,8 @@ _YOUTUBE_ID_PATH = re.compile(r"^/(?:shorts|embed|live|v)/(?P<id>[A-Za-z0-9_-]+)
 # cannot survive just because the proof link happened to use the short spelling.
 _YOUTUBE_SHORT = re.compile(r"^https?://youtu\.be/(?P<id>[A-Za-z0-9_-]+)(?:\?(?P<query>[^#]*))?(?:#.*)?$", re.ASCII)
 _VIDEO_ID = re.compile(r"^[A-Za-z0-9_-]+$", re.ASCII)
-# The exact shape normalize_steamid emits; anything else is untrusted text.
+# Match the spelling shape emitted by normalize_steamid for Markdown display.
+# This pattern does not validate the account ID's range or reject leading zeros.
 _CANONICAL_STEAMID = re.compile(r"^\[U:1:\d+\]$", re.ASCII)
 # The renderer treats ``t`` and ``start`` as timestamp keys. This parser accepts
 # bare ASCII seconds ("42" or "42s") and ordered hour/minute/second components
