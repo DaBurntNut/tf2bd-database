@@ -2221,10 +2221,11 @@ class CliTests(TempDirTestCase):
         self.assertNotIn("[!WARNING]", report)
 
     def test_the_count_includes_problems_folded_into_one_warning(self):
-        """The report counts every contradictory entry named by one warning.
+        """The report counts every entry represented by a grouped warning.
 
         ``validate()`` groups all ``cheater`` + ``suspicious`` entries into a
-        single message and records the remaining entries as folded problems.
+        single message and records the additional entries as folded problems,
+        even when the warning lists only a capped sample of their IDs.
         The report must use ``warning_count``, not the one-item warning list,
         or it would under-report the total.
         """

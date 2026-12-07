@@ -594,13 +594,14 @@ def _demotion_impact(
 ) -> tuple[int, int]:
     """Return ``(to_demote, at_risk)`` for this database, in entries.
 
-    ``at_risk`` is every entry carrying ``cheater`` whose ID appears in the
-    PREVIOUS snapshot -- the whole population this policy could demote. Entries
-    whose IDs are outside that baseline are not candidates, regardless of how
-    they entered the database, so counting them would distort the guard.
+    ``at_risk`` counts object entries with a list of attributes containing
+    ``cheater`` and a usable ID in the previous snapshot. Entries outside that
+    baseline are not candidates, regardless of how they entered the database.
+    The CLI validates entries before this count; direct callers can supply a
+    mixed-type attribute list, which is counted here but skipped by demotion.
 
-    ``to_demote`` is the part of that population this run would change, i.e.
-    the entries among ``removed`` (previous snapshot minus the current list).
+    ``to_demote`` counts those entries whose IDs are also in ``removed``.
+    The CLI supplies the previous snapshot's IDs minus the current index's IDs.
 
     Using the CURRENT index for ``at_risk`` would exclude the removed IDs this
     guard needs to evaluate. The denominator must include the previous-snapshot
