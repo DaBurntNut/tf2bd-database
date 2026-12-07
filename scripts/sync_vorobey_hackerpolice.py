@@ -659,8 +659,9 @@ def _plan_demotion(
     """Decide what may be demoted, and whether the baseline may advance.
 
     Returns ``(removed, update_snapshot, demotion_note, snapshot_note)``.
-    The snapshot is held back whenever removals could not be applied, so a
-    skipped removal is never silently forgotten.
+    The snapshot is held back when pending removals cannot be applied
+    because demotion is disabled or a safety threshold vetoes them. The
+    ``--no-update-snapshot`` option also prevents a refresh.
 
     Demotion candidates are determined by SteamID alone: an ID in the previous
     snapshot but absent from the current usable index is a removal candidate.
