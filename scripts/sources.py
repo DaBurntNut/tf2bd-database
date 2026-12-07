@@ -733,7 +733,7 @@ def _redact_url(url: str, depth: int) -> str:
 
 
 def redact_url(url: str) -> str:
-    """Hide credentials in a URL before it is logged or published."""
+    """Redact recognized credentials in a URL before it is logged or published."""
     return _redact_url(url, 0)
 
 

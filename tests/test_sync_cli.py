@@ -2523,11 +2523,11 @@ class CliTests(TempDirTestCase):
     def test_report_output_has_exactly_one_trailing_newline(self):
         """Pin both outcomes of the CLI's conditional final-newline fallback.
 
-        The production renderer already ends reports with a newline, so the
-        missing-newline case exercises a defensive path. Keeping both cases
-        together makes the single-output-format contract explicit: add one
-        when absent, and never add a second. Conditional expressions do not
-        create coverage branch arcs, so assert the written bytes directly.
+        The renderer normally ends reports with a newline, but its final
+        byte-budget truncation can omit it. The CLI adds a newline when absent
+        and leaves an existing trailing newline unchanged. Conditional
+        expressions do not create coverage branch arcs, so assert both cases
+        through the written bytes.
         """
         cases = (
             ("missing", "no newline here", "no newline here\n"),

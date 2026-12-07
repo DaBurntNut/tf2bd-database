@@ -1050,7 +1050,7 @@ def steamid_sort_key(steamid: Any) -> tuple[bool, int]:
 
 
 def _player_sort_key(player: Player) -> tuple[bool, int]:
-    """Order entries by account ID, with no usable SteamID kept last.
+    """Order entries by account ID, with entries lacking a usable SteamID last.
 
     Stable sorting preserves input order among entries with no usable ID.
     """

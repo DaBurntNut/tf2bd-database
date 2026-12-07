@@ -1890,7 +1890,7 @@ class RemovedProofTableTests(_ReportInfoMixin, unittest.TestCase):
 
 class ClosingMessageTests(unittest.TestCase):
     def test_single_attribute_changes_use_the_same_closing_sentence(self):
-        """Both promotion and partial demotion change one attribute, not an entry."""
+        """Both fixtures report an attribute change without removing an entry."""
         cases = (
             ("promotion", Change("[U:1:400]", "a", ("suspicious",), ("cheater",), kind="promote")),
             ("partial demotion", Change("[U:1:200]", "a", ("cheater", "racist"), ("racist",), kind="demote")),
@@ -1930,9 +1930,11 @@ class ClosingMessageTests(unittest.TestCase):
         )
 
     def test_closing_sentence_admits_the_proof_it_deleted(self):
-        """Demoting cheater+racist also removes proof values. Their authorship
-        is not established by the filter, so the closing wording stays neutral
-        while still identifying the additional change."""
+        """Report proof values removed from a surviving cheater+racist entry.
+
+        The filter does not establish authorship, so the closing wording stays
+        neutral while identifying the additional change.
+        """
         change = Change("[U:1:300]", "b", ("cheater", "racist"), ("racist",), kind="demote", removed_proofs=("a", "b"))
         self.assertEqual(
             render_closing([change], database="Garou3299"),
