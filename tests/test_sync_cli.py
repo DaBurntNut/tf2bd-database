@@ -592,10 +592,11 @@ class ValidationLoggingTests(unittest.TestCase):
                     self.assertNotIn("(s)", output)
 
     def test_the_summary_is_flushed_before_the_outcome_is_logged(self):
-        """A piped stdout is block-buffered while stderr is not.
+        """Flush the summary before logging the outcome.
 
-        Without an explicit flush, the outcome lines ("Updated N entries ...")
-        reached the reader BEFORE the summary they refer to.
+        When stdout is buffered, an unflushed summary can reach the reader
+        after the outcome on stderr. Record the flush and log calls to verify
+        their order without relying on the test runner's stream buffering.
         """
         events = []
 

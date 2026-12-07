@@ -75,9 +75,9 @@ jobs:
           # Always the default branch: a manual dispatch may start from another
           # ref, and the version this proposes to change lives on the default one.
           ref: ${{ github.event.repository.default_branch }}
-          # Do not expose write credentials to the pinned tools and tests. The
-          # publishing fallback configures gh as Git's credential helper only
-          # inside the step that needs to push.
+          # Do not persist checkout credentials for the pinned tools and tests.
+          # The publishing fallback configures gh as Git's credential helper
+          # after those checks; the helper configuration remains in the job.
           persist-credentials: false
 
       - name: Read the pinned version

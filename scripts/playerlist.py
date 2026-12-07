@@ -834,7 +834,7 @@ def _open_regular_file_descriptor(path: Path, flags: int, mode: int = 0o666) -> 
 
 
 def read_bounded_regular_file(path: Path, max_bytes: int) -> bytes:
-    """Read at most ``max_bytes + 1`` from a regular file, without blocking on a FIFO.
+    """Read at most ``max_bytes + 1`` bytes from a verified regular file.
 
     The path and opened descriptor are both checked because the path could be
     replaced after ``stat()``. Nonblocking mode prevents a substituted FIFO from

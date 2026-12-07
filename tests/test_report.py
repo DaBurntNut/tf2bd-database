@@ -407,7 +407,8 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
             "https://github.com/Nocrex/Tom/blob/main/playerlist.vorobey-hackerpolice.json",
             report,
         )
-        # Keep the actual fetch URL visible for troubleshooting.
+        # Keep the selected source visible for troubleshooting; an API
+        # envelope may resolve through a different download URL.
         self.assertIn("- Fetched from: https://example.invalid/list.json", report)
 
     def test_the_fetch_line_never_publishes_a_credential(self):
