@@ -549,8 +549,11 @@ class DemoteTests(unittest.TestCase):
         self.assertNotIn(secret, changes[0].removed_proofs[0])
 
     def test_duplicate_proof_lines_are_each_accounted_for(self):
-        """Two identical kept lines must not make the filter think a third
-        copy survived; the count has to match what the file actually loses."""
+        """Repeated retained lines must not hide a different removed value.
+
+        The fixture places a removed value between identical retained lines;
+        the change record must report that value and not the retained copies.
+        """
         auto = "[auto] automatically marked: Racist | reason: slur"
         _, changes = self.demote([player("[U:1:200]", ["cheater", "racist"], proof=[auto, auto, "mine", auto])])
         self.assertEqual(changes[0].removed_proofs, ("mine",))
@@ -693,7 +696,7 @@ class MalformedProofTests(unittest.TestCase):
     """``_filter_racist_proofs`` promises an empty list for a non-list proof."""
 
     def test_a_malformed_proof_is_dropped_rather_than_iterated(self):
-        """Ensure ``demote()`` discards malformed proof fields without iterating them.
+        """Ensure ``demote()`` discards non-list proof fields without iterating them.
 
         ``validate()`` refuses such a file before a real run reaches here, but
         ``demote`` is exported and the docstring promises this: without the
