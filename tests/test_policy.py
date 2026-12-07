@@ -41,9 +41,9 @@ class MassDemotionGuardTests(unittest.TestCase):
 
     Each safeguard needs both of its operands. The snapshot-relative check
     trips past 50 IDs and past 20% of the snapshot; the database-relative check
-    trips at 5 or more demotable entries and past 25% of them. An inverted
-    comparison in either operand could let a large candidate set through or
-    block smaller sets.
+    trips at 5 or more demotable entries and past 25% of snapshot-backed local
+    cheater entries. An inverted comparison in either operand could let a large
+    candidate set through or block smaller sets.
     """
 
     @staticmethod

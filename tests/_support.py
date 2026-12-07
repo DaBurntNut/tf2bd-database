@@ -69,15 +69,14 @@ def frozen_clock():
 
 
 def _tick_the_clock_on_every_read() -> None:
-    """Make the displayed clock read later on every call, process-wide.
+    """Add a growing offset to no-argument ``gmtime`` calls, process-wide.
 
     The inverse of ``frozen_clock`` and the guard behind it: freezing the
     clock fixes tests that compare two renders of one run, but it does not
-    prevent another test from making the same assumption. Here, each
-    no-argument ``gmtime`` read advances by at least a minute, plus any real
-    elapsed time. Tests that rely on an unchanged displayed timestamp therefore
-    fail deterministically rather than only when a real minute boundary falls
-    between renders.
+    prevent another test from making the same assumption. Each no-argument
+    ``gmtime`` read adds a growing one-minute offset to the current system
+    time. This exposes timestamp-dependent comparisons without waiting for a
+    real minute boundary; a system-clock adjustment can still affect the result.
 
     Enabled only by TF2BD_TICKING_CLOCK=1, which CI sets for a second pass
     over the suite. Only ``gmtime`` moves, and only when called without a

@@ -176,7 +176,7 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn(hidden, options)
 
     def test_every_optional_flag_it_declares_is_actually_passed(self):
-        """Verify that every optional sync flag reaches the command.
+        """Verify that both optional workflow-controlled sync flags reach the command.
 
         Each optional flag travels in two parts: an ``env:`` entry that turns
         the input into a flag or an empty string, and a ``$VAR`` on the sync

@@ -140,9 +140,9 @@ def _shown_proof(value: Any) -> str:
 def _filter_racist_proofs(proofs: Any) -> list[str]:
     """Keep only single-line proof strings accepted by :func:`is_racist_proof`.
 
-    When a snapshot-confirmed ``cheater`` + ``racist`` entry is demoted to
-    ``racist``, the policy preserves strings matching the exact prefix rule
-    and removes every other proof value. This is a format rule: the filter
+    When a snapshot-confirmed ``cheater`` + ``racist`` entry loses its
+    ``cheater`` tag, the policy preserves strings matching the exact prefix
+    rule and removes every other proof value. This is a format rule: the filter
     does not determine who wrote a value or what it supports. A malformed
     (non-list) proof yields an empty list because it cannot supply a string
     that passes the retention rule.

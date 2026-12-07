@@ -3,8 +3,9 @@
 
 Promotes eligible local matches by adding ``cheater`` and removing
 ``suspicious`` when present; ``racist`` and other attributes are retained.
-With ``--demote``, snapshot-confirmed removals lose ``cheater`` if they also
-have ``racist``; otherwise the whole entry is dropped.
+With ``--demote``, eligible ``cheater`` entries whose IDs were removed from
+the upstream index lose ``cheater`` if they also have ``racist``; otherwise
+the whole entry is dropped. Safety checks can defer these demotions.
 
 Demotion is snapshot-based, never just "absent from the current list": an ID
 is a removal candidate only if it is in the previous snapshot (``--snapshot``,
