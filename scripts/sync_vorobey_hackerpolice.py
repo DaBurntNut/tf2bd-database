@@ -30,8 +30,9 @@ intended removals or add a separate veto to the candidate set; the usual
 mass-demotion safeguards still apply.
 
 When a previous snapshot exists, the report (pull request body / job summary)
-counts every distinct ID in its difference with the current usable-ID index;
-on the first run, all current usable IDs count as added. The
+counts every distinct ID in its difference with the current usable-ID index.
+Without a previous snapshot, the report shows all current usable IDs as added
+only when an initial snapshot is marked for update. The
 ``| SteamID | Profile Link | SteamHistory |`` table lists up to 300 removed IDs,
 or fewer when the body budget requires; an overflow note counts rows omitted
 by the table cap. If the report still exceeds the byte budget, a final cut
