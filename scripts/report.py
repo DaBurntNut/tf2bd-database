@@ -22,7 +22,7 @@ import re
 import time
 import unicodedata
 import urllib.parse
-from collections.abc import Iterable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -937,6 +937,22 @@ def _demotion_row(change: Change) -> str:
     return _row((steamid, name, before, after or "entry removed", _steam_history_cell(change.steamid)))
 
 
+def _change_table_lines(
+    changes: Sequence[Change],
+    limit: int,
+    header: Sequence[str],
+    render_row: Callable[[Change], str],
+    action: str,
+    database: str,
+) -> list[str]:
+    """Render a bounded change table with its count, headline, and overflow note."""
+    count = len(changes)
+    overflow = _overflow_note(count, limit, "entry", "entries")
+    rows = [render_row(change) for change in changes[:limit]]
+    headline = f"**{_count(count)} {plural(count, 'entry', 'entries')} {action} in the {_text(database)} database:**"
+    return [headline, "", *_table(header, rows, overflow), ""]
+
+
 def _promotion_lines(promotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE_ROWS, *, database: str) -> list[str]:
     """Render the "promoted to cheater" table block.
 
@@ -944,29 +960,19 @@ def _promotion_lines(promotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE
     data like any other -- a database called ``<b>x.json`` must not open a tag
     in the report.
     """
-    count = len(promotions)
-    overflow = _overflow_note(count, limit, "entry", "entries")
-    rows = [_promotion_row(change) for change in promotions[:limit]]
-    entries = plural(count, "entry", "entries")
-    headline = f"**{_count(count)} {entries} promoted to `cheater` in the {_text(database)} database:**"
-    return [headline, "", *_table(PROMOTION_HEADER, rows, overflow), ""]
+    return _change_table_lines(promotions, limit, PROMOTION_HEADER, _promotion_row, "promoted to `cheater`", database)
 
 
 def _demotion_lines(demotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE_ROWS, *, database: str) -> list[str]:
     """Render the "demoted" table block."""
-    count = len(demotions)
-    overflow = _overflow_note(count, limit, "entry", "entries")
-    rows = [_demotion_row(change) for change in demotions[:limit]]
-    headline = (
-        f"**{_count(count)} {plural(count, 'entry', 'entries')} demoted (present in the previous snapshot, "
-        f"absent from the current Vorobey hackerpolice list) in the {_text(database)} database:**"
+    return _change_table_lines(
+        demotions,
+        limit,
+        DEMOTION_HEADER,
+        _demotion_row,
+        "demoted (present in the previous snapshot, absent from the current Vorobey hackerpolice list)",
+        database,
     )
-    return [
-        headline,
-        "",
-        *_table(DEMOTION_HEADER, rows, overflow),
-        "",
-    ]
 
 
 def _removed_proof_lines(
