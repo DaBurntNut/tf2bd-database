@@ -544,6 +544,33 @@ class BadInputTests(unittest.TestCase):
         body = json.dumps({"encoding": "base64", "content": malformed, "download_url": download_url}).encode()
         self.assert_manifest_download_fallback(body, download_url, content)
 
+    def test_unusable_inline_manifest_uses_the_download_fallback(self):
+        content = manifest("3.14.10")
+        for unusable in (b'"not a manifest"', b"[]", manifest("3.15.0", stable=False)):
+            with self.subTest(unusable=unusable):
+                body = json.dumps({"encoding": "base64", "content": base64.b64encode(unusable).decode()}).encode()
+                self.assert_manifest_download_fallback(body, checker.MANIFEST_RAW_URL, content)
+
+    def test_unusable_download_manifest_falls_through_to_git_blob(self):
+        sha = "d" * 40
+        blob_url = f"https://api.github.com/repos/actions/python-versions/git/blobs/{sha}"
+        body = json.dumps({"encoding": "none", "content": "", "sha": sha}).encode()
+        content = manifest("3.14.10")
+        seen = []
+
+        def fetch(url):
+            seen.append(url)
+            if url == checker.MANIFEST_URL:
+                return body
+            if url == checker.MANIFEST_RAW_URL:
+                return b"[]"
+            if url == blob_url:
+                return content
+            raise AssertionError(f"unexpected fetch: {url}")
+
+        self.assertEqual(checker.fetch_manifest(fetch), json.loads(content))
+        self.assertEqual(seen, [checker.MANIFEST_URL, checker.MANIFEST_RAW_URL, blob_url])
+
     def test_a_blob_response_may_be_a_base64_envelope(self):
         sha = "b" * 40
         blob_url = f"https://api.github.com/repos/actions/python-versions/git/blobs/{sha}"
@@ -1249,8 +1276,9 @@ class ReportTests(unittest.TestCase):
 
     def test_an_upgrade_body_names_both_versions_and_their_patches(self):
         body = checker.render_report(self.decide("3.14"), "2026-12-01 06:00 UTC")
-        self.assertIn("`3.12` (running 3.12.16)", body)
-        self.assertIn("`3.14` (running 3.14.10)", body)
+        self.assertIn("`3.12` (latest available: 3.12.16)", body)
+        self.assertIn("`3.14` (latest available: 3.14.10)", body)
+        self.assertNotIn("(running ", body)
         self.assertIn("all 2 tools support 3.14", body)
         self.assertIn("Only the Python version changes", body)
 
@@ -1310,8 +1338,8 @@ class ReportTests(unittest.TestCase):
             {"3.12": "3.12.16", "3.13": "3.13.9", "3.14": "3.14.10"},
         )
         body = checker.render_report(decision, "2026-12-01 06:00 UTC")
-        self.assertIn("- Newest stable: `3.14` (running 3.14.10)", body)
-        self.assertIn("- Target: `3.13` (running 3.13.9)", body)
+        self.assertIn("- Newest stable: `3.14` (latest available: 3.14.10)", body)
+        self.assertIn("- Target: `3.13` (latest available: 3.13.9)", body)
         self.assertIn("all 2 tools support 3.13", body)
         self.assertIn("| Tool | Pinned version | Supports 3.13 |", body)
         self.assertIn("**Upgrading `3.12` -> `3.13`:**", body)

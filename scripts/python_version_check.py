@@ -297,8 +297,9 @@ def fetch_manifest(fetch: Fetch) -> object:
 
     The Contents API embeds base64 file content only below its size threshold.
     Larger files return an empty/unsupported inline payload and a ``download_url``;
-    keep the raw mirror and Git Blob endpoint as bounded fallbacks. All
-    untrusted download URLs are checked against the API origin before fetching.
+    keep the raw mirror and Git Blob endpoint as bounded fallbacks. Envelope
+    candidates must contain at least one usable stable release. All untrusted
+    download URLs are checked against the API origin before fetching.
     """
     try:
         document = _decode_json(fetch(MANIFEST_URL), MANIFEST_URL)
@@ -318,9 +319,12 @@ def fetch_manifest(fetch: Fetch) -> object:
     inline = sources._unwrap_github_contents_envelope(document)
     if inline is not None:
         try:
-            return _decode_json(inline, MANIFEST_URL)
+            candidate = _decode_json(inline, MANIFEST_URL)
+            newest_releases(candidate)
         except SyncError:
             pass
+        else:
+            return candidate
 
     candidates: list[str] = []
     download_url = document.get("download_url")
@@ -347,6 +351,10 @@ def fetch_manifest(fetch: Fetch) -> object:
                 candidate = _decode_json(content, url)
             except SyncError:
                 continue
+        try:
+            newest_releases(candidate)
+        except SyncError:
+            continue
         return candidate
 
     detail = document.get("message") if isinstance(document.get("message"), str) else None
@@ -388,14 +396,10 @@ def gather(workflow_text: str, config_text: str, fetch: Fetch) -> Decision:
     return Decision(current, newest, candidate, target, verdicts, releases)
 
 
-def _running(decision: Decision, series: str) -> str:
-    """Format a series with its newest manifest patch, if available.
-
-    The "running" label describes the patch selected from the manifest; this
-    helper does not inspect the interpreter actually running the checker.
-    """
+def _series_with_latest_patch(decision: Decision, series: str) -> str:
+    """Format a series with its newest stable manifest patch, if available."""
     release = decision.releases.get(series)
-    return f"`{series}` (running {release})" if release else f"`{series}`"
+    return f"`{series}` (latest available: {release})" if release else f"`{series}`"
 
 
 def render_report(decision: Decision, checked_at: str) -> str:
@@ -410,9 +414,9 @@ def render_report(decision: Decision, checked_at: str) -> str:
     lines = [
         "## Python version check",
         "",
-        f"- Current version: {_running(decision, decision.current)}",
-        f"- Newest stable: {_running(decision, decision.newest)}",
-        f"- Target: {_running(decision, decision.target) if decision.target else 'none'}",
+        f"- Current version: {_series_with_latest_patch(decision, decision.current)}",
+        f"- Newest stable: {_series_with_latest_patch(decision, decision.newest)}",
+        f"- Target: {_series_with_latest_patch(decision, decision.target) if decision.target else 'none'}",
         f"- Checked at: {checked_at}",
     ]
     total = len(decision.verdicts)
