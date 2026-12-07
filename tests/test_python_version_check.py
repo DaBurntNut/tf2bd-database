@@ -676,6 +676,18 @@ class WorkflowEditTests(unittest.TestCase):
         self.assertEqual(after[differing[0]], '  PYTHON_VERSION: "3.14"')
         self.assertNotRegex(updated, r'PYTHON_VERSION: "\d+\.\d+\.\d+"')
 
+    def test_the_rewrite_preserves_line_endings(self):
+        for workflow in (
+            WORKFLOW.replace("\n", "\r\n"),
+            WORKFLOW.replace("\n", "\r"),
+            'on:\r\n  schedule: []\renv:\n  PYTHON_VERSION: "3.12"\r\njobs:\r  checks:',
+        ):
+            with self.subTest(workflow=repr(workflow)):
+                self.assertEqual(
+                    checker.rewrite_version(workflow, "3.14"),
+                    workflow.replace('  PYTHON_VERSION: "3.12"', '  PYTHON_VERSION: "3.14"'),
+                )
+
     def test_the_rewrite_refuses_a_file_it_cannot_identify(self):
         with self.assertRaises(SyncError):
             checker.rewrite_version("nothing here\n", "3.14")
@@ -968,6 +980,20 @@ class CommandLineTests(unittest.TestCase):
             self.assertEqual(self.invoke(args, fetch), 0)
             self.assertIn('PYTHON_VERSION: "3.14"', workflow.read_text(encoding="utf-8"))
             self.assertIn("all 2 tools support 3.14", report.read_text(encoding="utf-8"))
+
+    def test_write_preserves_workflow_line_endings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workflow = root / "w.yml"
+            original = WORKFLOW.replace("\n", "\r\n").encode("utf-8")
+            workflow.write_bytes(original)
+            pins = root / "p.toml"
+            pins.write_text(PINS, encoding="utf-8")
+            fetch = fetcher(manifest("3.12.16", "3.14.10"), ruff=pypi("3.12", "3.14"), mypy=pypi("3.12", "3.14"))
+            self.assertEqual(self.invoke(self.args(workflow=workflow, pins=pins, write=True), fetch), 0)
+            self.assertEqual(
+                workflow.read_bytes(), original.replace(b'PYTHON_VERSION: "3.12"', b'PYTHON_VERSION: "3.14"')
+            )
 
     def test_report_output_cannot_alias_the_workflow_or_pins(self):
         with tempfile.TemporaryDirectory() as directory:

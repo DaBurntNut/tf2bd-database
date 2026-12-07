@@ -79,10 +79,9 @@ _RELEASE = re.compile(
 # The pinned version lives in exactly one line of the workflow; capture its
 # halves so a rewrite cannot disturb the quoting or indentation around it.
 _PINNED_VERSION_KEY = re.compile(r"^  PYTHON_VERSION[ \t]*:", re.MULTILINE | re.ASCII)
-_PINNED_VERSION = re.compile(
-    rf'^(?P<head>  PYTHON_VERSION: ")(?P<series>{_VERSION_SERIES_PATTERN})(?P<tail>")$',
-    re.MULTILINE,
-)
+_PINNED_VERSION_LINE = rf'(?P<head>  PYTHON_VERSION: ")(?P<series>{_VERSION_SERIES_PATTERN})(?P<tail>")'
+_PINNED_VERSION = re.compile(rf"^{_PINNED_VERSION_LINE}$", re.MULTILINE)
+_RAW_PINNED_VERSION = re.compile(rf"(?<![^\r\n]){_PINNED_VERSION_LINE}(?=[\r\n]|\Z)")
 # Anchored with fullmatch, so anything it cannot read is reported, not skipped.
 # PEP 508 project names may start with a digit (for example, ``3to2``) and
 # allow whitespace around ``==``. PEP 440 exact versions may contain epochs,
@@ -256,11 +255,12 @@ def current_series(workflow_text: str) -> str:
 
 
 def rewrite_version(workflow_text: str, target: str) -> str:
-    """Return the workflow with its pinned series replaced by ``target``."""
-    current_series(workflow_text)  # Refuse to edit a file with 0 or 2+ pins.
+    """Replace the pinned series without changing the workflow's line endings."""
+    current_series(_normalize_newlines(workflow_text))  # Refuse 0 or 2+ pins.
     if _SERIES.fullmatch(target) is None:
         raise SyncError("the target Python version must be an ASCII major.minor series")
-    return _PINNED_VERSION.sub(lambda match: f"{match['head']}{target}{match['tail']}", workflow_text, count=1)
+    # Match the same line in the original text without consuming its newline.
+    return _RAW_PINNED_VERSION.sub(lambda match: f"{match['head']}{target}{match['tail']}", workflow_text, count=1)
 
 
 def choose_target(current: str, available: Mapping[str, str], support: Mapping[str, frozenset[str]]) -> str | None:
@@ -591,11 +591,14 @@ def _decode_utf8_input(path: Path, raw: bytes) -> str:
         raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
 
 
-def _read(path: Path) -> str:
-    """Read a bounded UTF-8 input, preserving the text reader's newline normalization."""
-    text = _decode_utf8_input(path, _read_bounded_bytes(path))
-    # Path.read_text() uses universal-newline mode; keep that behavior for YAML/TOML.
+def _normalize_newlines(text: str) -> str:
+    """Normalize CRLF and CR to LF, as a universal-newline text reader does."""
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _read(path: Path) -> str:
+    """Read a bounded UTF-8 input with universal-newline normalization."""
+    return _normalize_newlines(_decode_utf8_input(path, _read_bounded_bytes(path)))
 
 
 def _read_report(path: Path) -> str:
@@ -666,8 +669,8 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
     _reject_path_aliases(args)
     # Fail before fetching metadata or reading input contents if Actions cannot accept the result.
     sync._check_github_output()
-    workflow_text = _read(args.workflow)
-    decision = gather(workflow_text, _read(args.pins), fetch)
+    workflow_text = _decode_utf8_input(args.workflow, _read_bounded_bytes(args.workflow))
+    decision = gather(_normalize_newlines(workflow_text), _read(args.pins), fetch)
     report = render_report(decision, time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime()))
 
     # Publish the decision to the step-output file before changing repository
