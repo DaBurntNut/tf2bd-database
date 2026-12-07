@@ -2302,11 +2302,12 @@ class CapBoundaryTests(unittest.TestCase):
     accepted YouTube URL and timestamp forms used in proof links.
     """
 
-    def test_a_youtube_link_targets_its_short_form(self):
-        """The normalizer uses the short URL form for recognized YouTube links.
+    def test_youtube_short_form_conversion_does_not_invent_timestamps(self):
+        """Normalize recognized links while keeping timestamps input-driven.
 
-        The label stays uniform (see the evidence-label tests below), and the
-        target retains the video ID in the short form.
+        The target retains the video ID in the short form. A timestamp is kept
+        only when the input supplies one; bare links and unrelated query
+        parameters do not create a ``t`` value.
         """
         for link, expected in (
             ("https://www.youtube.com/watch?v=DXQ5gEDIhzE", "https://youtu.be/DXQ5gEDIhzE"),
@@ -2439,17 +2440,6 @@ class CapBoundaryTests(unittest.TestCase):
         ):
             with self.subTest(link=link):
                 self.assertEqual(report_module._youtube_short_url(link), expected)
-
-    def test_no_timestamp_is_ever_invented(self):
-        # Carry a timestamp only when the input URL supplies a valid one.
-        for link in (
-            "https://www.youtube.com/watch?v=DXQ5gEDIhzE",
-            "https://www.youtube.com/watch?v=DXQ5gEDIhzE&si=share-tag",
-            "https://www.youtube.com/watch?v=DXQ5gEDIhzE&list=PLabc",
-            "https://www.youtube.com/shorts/DXQ5gEDIhzE",
-        ):
-            with self.subTest(link=link):
-                self.assertEqual(report_module._youtube_short_url(link), "https://youtu.be/DXQ5gEDIhzE")
 
     def test_only_a_real_timestamp_survives_the_rewrite(self):
         # Invalid t=/start= values must not be copied into the rewritten link, and
