@@ -407,7 +407,7 @@ def _write_if_changed(path: Path, content: str | bytes, *, changed: bool, dry_ru
 
 
 def write_database(path: Path, rendered: str, *, modified: bool, dry_run: bool) -> None:
-    """Write the serialized playerlist, if the caller decided it changed.
+    """Write the serialized playerlist when changed and not in dry-run mode.
 
     ``rendered`` is the text the caller already produced to decide what
     changed, so the database is never serialized twice and what was compared
@@ -419,7 +419,7 @@ def write_database(path: Path, rendered: str, *, modified: bool, dry_run: bool) 
 
 
 def write_snapshot(path: Path, raw: bytes, *, changed: bool, dry_run: bool) -> None:
-    """Overwrite the snapshot with the supplied source-file bytes, if changed.
+    """Write the source-file bytes to the snapshot when changed and not in dry-run mode.
 
     The loader parses a separate UTF-8 view but passes the retained file bytes
     here. This function writes that buffer verbatim instead of serializing the
