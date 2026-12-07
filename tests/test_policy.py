@@ -971,8 +971,8 @@ class OwnerAcceptanceTests(TempDirTestCase):
     5. Preserve upstream snapshot bytes exactly and refresh the snapshot even
        when the database does not change.
 
-    Each test runs the real entry point with temporary files, covering input
-    parsing, policy, report generation, and database and snapshot writes.
+    Each test runs the real entry point with temporary files, exercising input
+    parsing, policy, report generation, and writes when changes require them.
     """
 
     RACIST_LINE = '[auto] automatically marked: Racist | reason: "slur"'
@@ -1061,9 +1061,11 @@ class OwnerAcceptanceTests(TempDirTestCase):
         self.assertEqual(after["players"], [])
 
     def test_rule_4_cheater_and_racist_removed_upstream_keeps_only_prefix_matches(self):
-        """The cheater tag goes, and only single-line values matching the
-        exact racist-prefix rule survive. Other values, including gibberish,
-        are removed without an assessment of what they might support."""
+        """Remove the cheater tag and retain the value matching the racist-prefix rule.
+
+        Other values, including gibberish, are removed without assessing what
+        they might support. Separate tests cover embedded line separators.
+        """
         self.write(
             self.database,
             [
