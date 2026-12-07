@@ -270,11 +270,11 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertEqual(link.read_bytes(), b"new\n")
 
     def test_write_through_a_symlink_whose_target_does_not_exist_yet(self):
-        """A dangling link is where the first snapshot or report lands.
+        """A first snapshot or report can be written through a dangling symlink.
 
         Resolving strictly would raise instead of returning the path to
-        create, so the very first run through a prepared symlink would fail
-        while every later run succeeded.
+        create, preventing the first write through a prepared dangling symlink.
+        Once the target exists, strict resolution would no longer fail for that reason.
         """
         missing = self.root / "not-yet.json"
         link = self.root / "link.json"
