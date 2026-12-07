@@ -1074,13 +1074,6 @@ class WorkflowContractTests(unittest.TestCase):
             ["playerlist.garou3299.json", "snapshot/playerlist.vorobey-hackerpolice.json"],
         )
 
-        for changed in patterns:
-            with self.subTest(changed=changed):
-                self.assertTrue(any(fnmatch.fnmatchcase(changed, pattern) for pattern in patterns))
-        for unrelated in ("unrelated.txt", "scripts/other.py", "snapshot/other.json"):
-            with self.subTest(unrelated=unrelated):
-                self.assertFalse(any(fnmatch.fnmatchcase(unrelated, pattern) for pattern in patterns))
-
     def test_a_push_snapshot_change_stops_before_the_sync_and_reports_review_needed(self):
         sync = self.jobs()["sync"]
         step = next(

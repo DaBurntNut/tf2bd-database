@@ -1590,13 +1590,6 @@ class RemovedFromVorobeyTableTests(_ReportInfoMixin, unittest.TestCase):
             ],
         )
 
-    def test_table_is_shown_after_the_change_tables(self):
-        change = Change("[U:1:400]", "a", ("suspicious",), ("cheater",))
-        report = render_report(self.info(changes=(change,), removed_upstream=("[U:1:5]",)))
-        self.assertLess(
-            report.index("promoted to `cheater`"), report.index("removed from the Vorobey hackerpolice list")
-        )
-
     def test_the_three_tables_always_come_in_promote_demote_removed_order(self):
         """The body never reorders the tables, whether one, two or three are present."""
         promote = Change("[U:1:400]", "a", ("suspicious",), ("cheater",), kind="promote")
@@ -1607,24 +1600,19 @@ class RemovedFromVorobeyTableTests(_ReportInfoMixin, unittest.TestCase):
             "removed from the Vorobey hackerpolice list since the previous snapshot",
         )
         cases = {
-            "all three": {"changes": (demote, promote), "removed_upstream": ("[U:1:300]", "[U:1:500]")},
-            "promote + removed": {"changes": (promote,), "removed_upstream": ("[U:1:500]",)},
-            "demote + removed": {"changes": (demote,), "removed_upstream": ("[U:1:300]",)},
-            "promote only": {"changes": (promote,), "removed_upstream": ()},
-            "removed only": {"changes": (), "removed_upstream": ("[U:1:500]",)},
+            "all three": ({"changes": (demote, promote), "removed_upstream": ("[U:1:300]", "[U:1:500]")}, (0, 1, 2)),
+            "promote + removed": ({"changes": (promote,), "removed_upstream": ("[U:1:500]",)}, (0, 2)),
+            "demote + removed": ({"changes": (demote,), "removed_upstream": ("[U:1:300]",)}, (1, 2)),
+            "promote only": ({"changes": (promote,), "removed_upstream": ()}, (0,)),
+            "removed only": ({"changes": (), "removed_upstream": ("[U:1:500]",)}, (2,)),
         }
-        for title, kwargs in cases.items():
+        for title, (kwargs, expected) in cases.items():
             with self.subTest(title):
                 report = render_report(self.info(**kwargs))
-                present = [marker for marker in markers if marker in report]
-                self.assertEqual(
-                    [report.index(marker) for marker in present],
-                    sorted(report.index(marker) for marker in present),
-                    f"{title}: {present}",
-                )
-                # Demotions retain the raw upstream-removal table in the report.
-                if "demoted (present" in report:
-                    self.assertIn(markers[2], report)
+                present = [index for index, marker in enumerate(markers) if marker in report]
+                self.assertEqual(present, list(expected))
+                positions = [report.index(markers[index]) for index in expected]
+                self.assertEqual(positions, sorted(positions), title)
 
     def test_closing_sentence_and_proof_note_are_always_last(self):
         """Keep the proof note after the closing sentence, with or without a removed-ID table."""
