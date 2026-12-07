@@ -465,7 +465,7 @@ class DocumentHandlingTests(unittest.TestCase):
         self.assertIn("entry 2 is not an object: 'not a dict'", result.errors)
 
     def test_an_unnamed_entry_falls_back_to_its_position(self):
-        """With no name and no usable SteamID, the position is all there is."""
+        """Use the entry position when neither a usable ID nor a name is available."""
         result = validate({"players": [player("[U:1:1]", ["cheater"]), {"steamid": "nonsense"}]})
         self.assertIn("entry 2 has an unusable steamid: 'nonsense'", result.errors)
 
