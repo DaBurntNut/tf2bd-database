@@ -95,9 +95,9 @@ _MAX_SHOWN_KEYS = 3
 # instead of repeating the explanation or building an unbounded list.
 MAX_CONTRADICTION_IDS = 20
 
-# CPython refuses to build an int from more than 4,300 digits by default; cap
-# the text before ``int()`` so the limit is ours and not a version-dependent
-# ValueError. See sys.set_int_max_str_digits.
+# Enforce a project ceiling before ``int()`` even if the interpreter's limit
+# is disabled or higher. A lower interpreter limit can still reject shorter
+# integers; see sys.set_int_max_str_digits.
 MAX_JSON_INT_DIGITS = 4_300
 # A Steam account id is a 32-bit value, so it never needs more than 10 digits.
 MAX_ACCOUNT_ID_DIGITS = 10
@@ -1111,7 +1111,7 @@ def _reject_out_of_range_float(text: str) -> float:
 
 
 def _parse_json_int(text: str) -> int:
-    """Parse a JSON integer with a fixed digit cap across supported Python versions."""
+    """Parse a JSON integer with a project cap and the interpreter's own limit."""
     digits = text.removeprefix("-")
     if len(digits) > MAX_JSON_INT_DIGITS:
         raise _StrictJSONError(f"{_shown(text)} is out of range for a JSON integer")

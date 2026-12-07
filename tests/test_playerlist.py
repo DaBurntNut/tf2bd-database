@@ -346,8 +346,9 @@ class StrictJsonTests(unittest.TestCase):
     def test_the_json_integer_digit_limit_is_exact(self):
         """Accept the configured maximum digit count and reject one more digit.
 
-        This fixed limit avoids depending on the interpreter's integer-string
-        conversion setting, which may differ across supported Python versions.
+        The project cap applies even if the interpreter allows larger integers.
+        Accepting the value at the cap also requires the interpreter's
+        integer-string conversion limit to be disabled or at least that high.
         """
         cap = playerlist_module.MAX_JSON_INT_DIGITS
         at_limit = "9" * cap
