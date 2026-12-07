@@ -398,9 +398,10 @@ def sync(
     """Apply promotion and optional demotion, then sort once.
 
     Demotion considers only IDs in ``removed_ids`` when
-    ``enable_demote`` is true. The default empty collection is a no-op; if a
-    caller omits the snapshot diff, the policy does not infer removals from every
-    cheater missing from the current index.
+    ``enable_demote`` is true. The default empty collection produces no
+    demotions; promotion and sorting still run. If a caller omits the snapshot
+    diff, the policy does not infer removals from cheaters missing from the
+    current index.
 
     Promotion and optional demotion run before the playerlist is sorted once,
     avoiding a second sort when both operations change entries.
