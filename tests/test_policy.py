@@ -1021,27 +1021,33 @@ class OwnerAcceptanceTests(TempDirTestCase):
         self.assertLessEqual(len(matches), 1)
         return matches[0] if matches else None
 
-    def test_rule_1_suspicious_is_promoted_without_adding_any_proof(self):
-        """Promotion replaces ``suspicious`` with ``cheater`` without changing proofs."""
+    def test_rule_1_promotion_does_not_copy_or_change_proofs(self):
+        """Promote both with and without local proof while upstream evidence exists."""
         existing = "https://youtu.be/already-there"
-        self.write(self.database, [player("[U:1:100]", ["suspicious"], proof=[existing])])
-        self.write(self.upstream, [hackerpolice_entry("[U:1:100]", [HACKERPOLICE_PROOF])])
+        cases = (
+            (
+                "preserve existing local proof",
+                player("[U:1:100]", ["suspicious"], proof=[existing]),
+                ("--demote",),
+                [existing],
+            ),
+            ("keep absent local proof absent", player("[U:1:101]", ["suspicious"]), (), None),
+        )
+        for case, local_entry, flags, expected_proof in cases:
+            with self.subTest(case=case):
+                steamid = local_entry["steamid"]
+                self.snapshot.unlink(missing_ok=True)
+                self.write(self.database, [local_entry])
+                self.write(self.upstream, [hackerpolice_entry(steamid, [HACKERPOLICE_PROOF])])
 
-        after = self.run_sync("--demote")
+                after = self.run_sync(*flags)
 
-        entry = self.entry(after, "[U:1:100]")
-        self.assertEqual(entry["attributes"], ["cheater"])
-        self.assertEqual(entry["proof"], [existing])
-
-    def test_rule_1_promotion_adds_no_proof_at_all_when_there_is_none(self):
-        self.write(self.database, [player("[U:1:101]", ["suspicious"])])
-        self.write(self.upstream, [hackerpolice_entry("[U:1:101]", [HACKERPOLICE_PROOF])])
-
-        after = self.run_sync()
-
-        entry = self.entry(after, "[U:1:101]")
-        self.assertEqual(entry["attributes"], ["cheater"])
-        self.assertNotIn("proof", entry)  # Promotion must not invent proof.
+                entry = self.entry(after, steamid)
+                self.assertEqual(entry["attributes"], ["cheater"])
+                if expected_proof is None:
+                    self.assertNotIn("proof", entry)
+                else:
+                    self.assertEqual(entry["proof"], expected_proof)
 
     def test_rule_2_suspicious_and_racist_becomes_cheater_and_racist_without_new_proofs(self):
         self.write(self.database, [player("[U:1:200]", ["suspicious", "racist"], proof=[self.RACIST_LINE])])

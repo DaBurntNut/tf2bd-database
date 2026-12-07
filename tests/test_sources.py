@@ -2108,6 +2108,7 @@ class SourceFetchTests(unittest.TestCase):
         # fetcher's no-response-stream branch.
         error.close()
         error.fp = None
+        self.assertIsNone(error.fp)
         with (
             mock.patch("sources._OPENER.open", side_effect=[error]),
             mock.patch("sources.time.sleep"),
