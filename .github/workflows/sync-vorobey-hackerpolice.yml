@@ -150,8 +150,9 @@ jobs:
         with:
           # Always check out the default branch; manual dispatch may start from another ref.
           ref: ${{ github.event.repository.default_branch }}
-          # The sync reads untrusted upstream JSON; do not leave a write token in Git config.
-          # Trusted workflow steps configure token-backed Git access only when needed.
+          # Do not persist the checkout token in Git config. On push events,
+          # the snapshot-review step configures gh as a credential helper before
+          # the sync; that helper configuration remains in the job afterward.
           persist-credentials: false
 
       - name: Stop for review if this push changes the snapshot
