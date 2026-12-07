@@ -208,8 +208,8 @@ def fold_name_for_matching(name: str) -> str:
     Applies Unicode NFKC normalization, removes characters in Unicode
     categories C and Z, and case-folds the result. This handles compatibility
     forms such as full-width letters and removes control, format, separator,
-    surrogate, private-use, and unassigned characters. ``sources`` uses the
-    same function for URL query names and diagnostic fields.
+    surrogate, private-use, and unassigned characters. This module uses it
+    for diagnostic field names; ``sources`` also uses it for URL query names.
     """
     folded = unicodedata.normalize("NFKC", name)
     return "".join(char for char in folded if unicodedata.category(char)[0] not in {"C", "Z"}).casefold()
