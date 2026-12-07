@@ -943,7 +943,6 @@ class SourceFetchTests(unittest.TestCase):
         shown = sources._redacted_encoded_urls(nested, sources._MAX_NESTED_URL_DEPTH)
 
         self.assertEqual(shown, "[nested URL omitted: too deep to inspect safely]")
-        self.assertNotIn("AT_LIMIT_SECRET", shown)
 
     def test_text_still_encoded_after_inspection_is_omitted_whole(self):
         """Fail closed over the whole value, never half-decoded.
@@ -980,7 +979,6 @@ class SourceFetchTests(unittest.TestCase):
         """
         shown = sources.redact_url("https://ok.invalid/p?ref=main;access_token=SEMICOLON_SECRET")
 
-        self.assertNotIn("SEMICOLON_SECRET", shown)
         self.assertEqual(shown, "https://ok.invalid/p?ref=main&access_token=REDACTED")
 
     def test_a_fragment_without_an_equals_sign_is_not_read_as_a_query(self):
@@ -1020,7 +1018,6 @@ class SourceFetchTests(unittest.TestCase):
                 shown = sources.redact_url(url)
 
                 self.assertEqual(shown, "[malformed URL omitted]")
-                self.assertNotIn("P4SSWORD", shown)
 
     def test_colon_split_credentials_are_redacted_in_prose(self):
         shown = sources.redact_urls_in_text("to:ken:PROSE_COLON_SECRET")
@@ -1031,19 +1028,14 @@ class SourceFetchTests(unittest.TestCase):
         text = "Context: https://user:PROSE_PASSWORD@example.invalid/watch?token=PROSE_TOKEN."
         shown = sources.redact_urls_in_text(text)
         self.assertEqual(shown, "Context: https://example.invalid/watch?token=REDACTED.")
-        self.assertNotIn("PROSE_PASSWORD", shown)
-        self.assertNotIn("PROSE_TOKEN", shown)
 
         parenthesized = "See (https://example.invalid/watch?token=PAREN_SECRET)."
         shown = sources.redact_urls_in_text(parenthesized)
         self.assertEqual(shown, "See (https://example.invalid/watch?token=REDACTED).")
-        self.assertNotIn("PAREN_SECRET", shown)
 
         protocol_relative = "Context: //user:RELATIVE_PASSWORD@example.invalid/watch?token=RELATIVE_TOKEN."
         shown = sources.redact_urls_in_text(protocol_relative)
         self.assertEqual(shown, "Context: //example.invalid/watch?token=REDACTED.")
-        self.assertNotIn("RELATIVE_PASSWORD", shown)
-        self.assertNotIn("RELATIVE_TOKEN", shown)
 
         encoded_relative = "Context ?redirect_uri=%2F%2Fuser%3AENCODED_RELATIVE_PASSWORD%40client.invalid/watch"
         shown = sources.redact_urls_in_text(encoded_relative)
@@ -1097,7 +1089,6 @@ class SourceFetchTests(unittest.TestCase):
         """
         shown = sources.redact_urls_in_text("see https://e.invalid/?token=SECRET; next")
         self.assertEqual("see https://e.invalid/?token=REDACTED; next", shown)
-        self.assertNotIn("SECRET", shown)
 
     def test_prose_tail_start_separates_a_link_from_the_prose_around_it(self):
         """Pin how the trim helper separates URL text from trailing prose.
@@ -1175,8 +1166,6 @@ class SourceFetchTests(unittest.TestCase):
         for blanks in (" ", "\n", "\t", "   ", " \n\t "):
             with self.subTest(blanks=blanks):
                 shown = sources.redact_urls_in_text(f"Proof: https://user{blanks}name:BLANKS_SECRET@host.invalid/x")
-                self.assertNotIn("BLANKS_SECRET", shown)
-                self.assertNotIn("username", shown)
                 self.assertEqual("Proof: https://host.invalid/x", shown)
 
     def test_an_encoded_at_sign_is_stripped_wherever_it_decodes(self):
@@ -1400,7 +1389,6 @@ class SourceFetchTests(unittest.TestCase):
                 with mock.patch("sources.urllib.parse.urlsplit", side_effect=AssertionError("must short-circuit")):
                     shown = sources.redact_url(url)
                 self.assertEqual(shown, "[URL omitted: too long to inspect safely]")
-                self.assertNotIn("SECRET", shown)
 
     def test_http_scheme_classifies_overlong_values_without_scanning_them(self):
         values = (
@@ -1430,8 +1418,6 @@ class SourceFetchTests(unittest.TestCase):
         url = "https://user:URL_SECRET@[::1/list?token=QUERY_SECRET"
         shown = sources.redact_url(url)
         self.assertEqual(shown, "[malformed URL omitted]")
-        self.assertNotIn("URL_SECRET", shown)
-        self.assertNotIn("QUERY_SECRET", shown)
 
     def test_redact_url_survives_an_undecodable_url(self):
         """On POSIX, Python decodes invalid command-line bytes with ``surrogateescape``.
@@ -2382,7 +2368,6 @@ class SourceFetchTests(unittest.TestCase):
         )
         # One step inside the limit it still does the inspection it exists for.
         inspected = sources._redact_nested_url(nested, sources._MAX_NESTED_URL_DEPTH - 1)
-        self.assertNotIn("PROSE_AT_LIMIT_SECRET", inspected)
         self.assertEqual(inspected, "https://client.invalid/callback")
 
     def test_declared_length_boundary_is_exact(self):
