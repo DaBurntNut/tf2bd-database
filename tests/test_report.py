@@ -1769,7 +1769,7 @@ class ClosingSentenceShapeTests(unittest.TestCase):
 
     Attributes come first, followed by proof removals and entry removals. A
     surviving demotion appears in both the attribute and proof clauses because
-    both changes can occur; the proof clause identifies the removed values.
+    both changes can occur; the proof clause identifies affected SteamIDs.
     """
 
     def test_the_three_clauses_come_in_a_fixed_order(self):
