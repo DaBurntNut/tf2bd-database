@@ -185,9 +185,9 @@ def _text(value: str, *, allow_autolinks: bool = False) -> str:
     ``[``/``]`` are escaped as well: this line carries a URL, and a URL holding
     ``[click](https://elsewhere.example)`` would otherwise render as a live
     link inside a bot-authored pull request. ``@`` becomes an entity for the
-    same reason it does in a table cell: ``@handle`` is a real mention, so a
-    URL (which can come from a document's ``download_url``, i.e. from someone
-    else) must not be able to ping a stranger from the bot's pull request.
+    same reason it does in a table cell: ``@handle`` can trigger a mention,
+    so a source URL supplied by the caller must not be able to ping someone
+    from the bot's pull request.
     Every character in ``_ESCAPES`` is escaped here too -- the same single map
     the table cells use, so a value cannot be safe in one place and not the
     other. Autolinks are disabled for data (database labels and demotion notes)

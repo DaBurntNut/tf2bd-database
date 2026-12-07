@@ -369,11 +369,11 @@ def _parse_document(raw: bytes, source: str) -> dict[str, Any]:
 def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
     """Load the previous hackerpolice snapshot, or ``None`` if there is none.
 
-    Returns the index and the file's raw bytes. A missing snapshot means no
-    baseline is available, so the run cannot prove removals and skips demotion.
-    An existing but unreadable snapshot raises ``SyncError`` rather than
-    allowing demotion against an uncertain baseline. The file is read once;
-    the returned index is parsed from those same bytes.
+    Returns the index and the file's raw bytes. A missing snapshot, or a path
+    that raises ``UnicodeError`` during resolution or stat, is treated as no
+    baseline, so the run cannot prove removals. Other resolution, stat, read,
+    and parse failures raise ``SyncError``. The file is read once; the returned
+    index is parsed from those same bytes.
     """
     try:
         # Resolve without requiring a target to exist. Some pathlib versions report
