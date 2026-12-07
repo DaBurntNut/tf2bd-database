@@ -17,6 +17,7 @@ import html
 import http.client
 import logging
 import re
+import ssl
 import time
 import unicodedata
 import urllib.error
@@ -924,7 +925,13 @@ def _safe_fetch_error(exc: Exception) -> str:
         return str(exc)  # Generated locally from byte counts; safe to display.
     if isinstance(exc, http.client.IncompleteRead):
         return "incomplete HTTP response"
+    if isinstance(exc, ssl.SSLError):
+        # SSLError inherits both OSError and ValueError; classify it before the
+        # malformed-URL check below so a TLS failure is not mislabeled.
+        return "TLS error"
     if isinstance(exc, urllib.error.URLError):
+        if isinstance(exc.reason, ssl.SSLError):
+            return "TLS error"
         if isinstance(exc.reason, (ValueError, http.client.HTTPException)):
             return "malformed URL or HTTP response"
         return "network error"
@@ -1020,8 +1027,11 @@ def _fetch_bytes(url: str) -> bytes:
             _pause_before_retry(attempt, exc)
         except urllib.error.URLError as exc:
             # URL construction errors wrapped by urllib are not transient; do
-            # not retry a request that cannot be sent.
-            if isinstance(exc.reason, (ValueError, http.client.HTTPException)):
+            # not retry a request that cannot be sent. SSLError also inherits
+            # ValueError, but is a network failure and follows the retry path.
+            if isinstance(exc.reason, (ValueError, http.client.HTTPException)) and not isinstance(
+                exc.reason, ssl.SSLError
+            ):
                 raise SyncError(f"could not fetch {redact_url(url)}: {_safe_fetch_error(exc)}") from exc
             last_error = exc
             _pause_before_retry(attempt, exc)

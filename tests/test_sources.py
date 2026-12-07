@@ -8,6 +8,7 @@ import http.client
 import io
 import json
 import os
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -1970,6 +1971,37 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("malformed URL or HTTP response", str(caught.exception))
         self.assertNotIn("URL_PASSWORD", str(caught.exception))
         self.assertNotIn("URL_SECRET", str(caught.exception))
+
+    def test_tls_failures_are_retried_and_not_mislabeled_as_malformed_urls(self):
+        """SSLError inherits ValueError, but a TLS failure is a network error.
+
+        urllib wraps certificate-verification failures in URLError. Treating
+        every ValueError reason as a malformed URL bypasses the retry path and
+        publishes a misleading diagnostic; the certificate detail itself must
+        remain hidden from logs.
+        """
+        certificate_error = ssl.SSLCertVerificationError(1, "CERTIFICATE_SECRET")
+        wrapped = urllib.error.URLError(certificate_error)
+        response = _FakeResponse(self.BODY)
+        with (
+            mock.patch("sources.FETCH_ATTEMPTS", 2),
+            mock.patch("sources._OPENER.open", side_effect=[wrapped, response]) as opener,
+            mock.patch("sources.time.sleep") as sleep,
+            self.assertLogs("vorobey_sources", level="DEBUG") as captured,
+        ):
+            document, origin, raw = load_first_available_raw([self.URL])
+
+        self.assertEqual(document["players"][0]["steamid"], "[U:1:100]")
+        self.assertEqual(origin, self.URL)
+        self.assertEqual(raw, self.BODY)
+        self.assertEqual(opener.call_count, 2)
+        sleep.assert_called_once_with(sources.RETRY_BACKOFF_SECONDS)
+        log = "\n".join(captured.output)
+        self.assertIn("TLS error", log)
+        self.assertNotIn("malformed URL", log)
+        self.assertNotIn("CERTIFICATE_SECRET", log)
+        self.assertEqual(sources._safe_fetch_error(certificate_error), "TLS error")
+        self.assertEqual(sources._safe_fetch_error(wrapped), "TLS error")
 
     def test_malformed_http_userinfo_is_not_echoed_from_path_or_nested_url_text(self):
         """``urlsplit()`` treats a URL with no authority as a path, so userinfo can evade normal stripping."""
