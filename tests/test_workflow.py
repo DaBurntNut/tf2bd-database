@@ -86,7 +86,7 @@ class WorkflowContractTests(unittest.TestCase):
     )
 
     #: Text markers for the bot's entry points. The ownership scan looks for
-    #: these paths in workflow files, regardless of the workflow's filename.
+    #: these paths in files matching ``*.y*ml`` in the workflow directory.
     OWN_ENTRY_POINTS: ClassVar[tuple[str, ...]] = (
         "scripts/sync_vorobey_hackerpolice.py",
         "scripts/python_version_check.py",
@@ -115,11 +115,11 @@ class WorkflowContractTests(unittest.TestCase):
         """A workflow mentioning a bot entry point must be on the list above.
 
         This ownership check is a text scan, not a YAML or shell parser: a
-        workflow is treated as bot-owned if its text contains one of the entry
-        point paths, regardless of its filename. Unlisted workflow files are
-        checked only for those references, not against the full contract
-        rules. Unreadable files are skipped; invalid UTF-8 bytes are ignored
-        during decoding while the remaining text is still scanned.
+        files matching ``*.y*ml`` are treated as bot-owned if their text
+        contains one of the entry-point paths. Unlisted files are checked only
+        for those references, not against the full contract rules. Unreadable
+        files are skipped; invalid UTF-8 bytes are ignored during decoding while
+        the remaining text is still scanned.
         """
         directory = self.root / ".github" / "workflows"
         runs_the_bot = []
