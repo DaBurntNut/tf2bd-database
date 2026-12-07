@@ -101,13 +101,14 @@ report, the **proof removed** table is the only place the database's proof
 text is shown: for a demoted `cheater` +
 `racist` entry, it lists removed values in separate rows with their SteamID,
 normally clipped to at most the first 200 characters plus an ellipsis when
-needed. If a cut could expose a recognized credential, the row uses a fixed
-omission marker instead. It shows up to 100 rows; the renderer can lower that
-row limit and adds an overflow note for values omitted by the table cap. If the
-smallest tables still exceed the byte budget, a final line-boundary cut can omit
-later content; a report-level truncation note marks that cut. The sync does not
-infer a removed value's author or meaning. Values matching the retention rule
-survive and are not reproduced in the report.
+needed. If redaction-aware inspection changes the preview or cannot confirm
+that the cut is safe, the row uses a fixed omission marker instead. It shows
+up to 100 rows; the renderer can lower that row limit and adds an overflow note
+for values omitted by the table cap. If the smallest tables still exceed the
+byte budget, a final line-boundary cut can omit later content; a report-level
+truncation note marks that cut. The sync does not infer a removed value's
+author or meaning. Values matching the retention rule survive and are not
+reproduced in the report.
 
 The report counts every ID in the difference between the previous snapshot and
 the current set of usable SteamIDs. The removed-ID table lists up to 300 with
@@ -129,13 +130,13 @@ For the promoted entry, the policy changes `attributes` and never writes
 local `proof`. The policy orders attributes on entries it changes, and the sync
 sorts the player list by SteamID. Each promotion row retains up to 10 nonempty
 string values from the upstream `proof` list, after trimming and bounding each
-to 501 characters for the change record; if a cut could expose a recognized
-credential, it stores a fixed omission marker instead. Blank and non-string
-values are skipped. A value whose bounded prefix has already been retained is
-skipped as a duplicate. After the 10-value cap, each further value not already
-shown increments the omitted count. The change record retains the shown values
-and that count, not the remaining values. Clickable URLs use the label `proof`
-when there is one
+to 501 characters for the change record; if redaction-aware inspection changes
+the preview or cannot confirm that the cut is safe, it stores a fixed omission
+marker instead. Blank and non-string values are skipped. A value whose bounded
+prefix has already been selected for a display slot is skipped as a duplicate.
+After the 10-value cap, each further value not already shown increments the
+omitted count. The change record retains the shown values and that count, not
+the remaining values. Clickable URLs use the label `proof` when there is one
 shown value, or `proof N` for their position when several values are shown,
 regardless of destination. A URL that passes the safety checks links to its
 upstream address; a recognized YouTube video link is normalized to the
