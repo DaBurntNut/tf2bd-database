@@ -98,11 +98,11 @@ _PACKAGE_NAME_SEPARATORS = re.compile(r"[-_.]+")
 
 # Workflow and pins files are small project configuration, not database inputs.
 MAX_CONFIG_BYTES = 1024 * 1024
-# At the eight-tool limit, the checker fetches eight PyPI releases plus the
-# manifest. Three 30-second attempts per URL with 2/4-second backoffs give a
-# nominal request-timeout budget of 14m24s. urllib's timeout is per blocking
-# operation, not an overall request deadline; the workflow's 30-minute timeout
-# is the hard job cap.
+# At the eight-tool limit, eight PyPI URLs plus one manifest URL have a nominal
+# 14m24s request-timeout budget: three 30-second attempts per URL, with 2- and
+# 4-second backoffs. Manifest retrieval can try up to three fallback URLs,
+# raising that nominal total to 19m12s. urllib's timeout applies per blocking
+# operation, not per request; the workflow's 30-minute timeout is the hard cap.
 MAX_TOOLS = 8
 # Keep a malformed or hostile requirement from creating a huge URL or log entry.
 MAX_PIN_CHARS = 512

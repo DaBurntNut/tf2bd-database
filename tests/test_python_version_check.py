@@ -745,11 +745,13 @@ class ComparisonTests(unittest.TestCase):
 
         Behavioral tests use these constants to build inputs or expectations,
         so they exercise the comparisons without independently pinning the
-        selected thresholds. At the eight-tool limit,
-        eight PyPI releases plus the manifest have a nominal request-timeout
-        budget of 14m24s if all three 30-second attempts per URL time out,
-        including backoffs. urllib's timeout applies per blocking operation,
-        while the workflow's 30-minute timeout is the hard job cap.
+        selected thresholds. At the eight-tool limit, eight PyPI URLs plus one
+        manifest URL contribute a nominal 14m24s: three 30-second attempts per
+        URL with 2- and 4-second backoffs. Manifest retrieval can try up to
+        three fallback URLs, raising that nominal total to 19m12s. urllib's
+        timeout applies per blocking operation, not per request, so these are
+        not hard wall-clock bounds; the workflow's 30-minute timeout is the
+        hard job cap.
         """
         # Bound work and log output: at most eight tool pins are checked,
         # at most 2,000 report lines are compared, and at most 200 diff lines
