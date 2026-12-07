@@ -333,8 +333,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Commit any remaining worktree changes. If the PR action already
-          # committed the file, the branch check below reuses that commit.
+          # Commit the workflow file if it is still changed. If the PR action
+          # already committed it, the branch check below reuses that commit.
           if [ -n "$(git status --porcelain -- "$WORKFLOW")" ]; then
             git checkout -B "$BOT_BRANCH"
             git add -- "$WORKFLOW"

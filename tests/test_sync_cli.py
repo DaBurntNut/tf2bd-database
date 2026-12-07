@@ -226,7 +226,8 @@ class UntouchedPathTests(TempDirTestCase):
         target = self.root / "list.json"
         with mock.patch.object(Path, "replace", side_effect=OSError("disk full")), self.assertRaises(OSError):
             sync_module._atomic_write_bytes(target, b"{}\n")
-        self.assertEqual(list(self.root.iterdir()), [])  # Failed writes must not leave a temporary file behind.
+        # Cleanup succeeds after this simulated replacement failure.
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_a_valid_long_basename_can_still_be_written_atomically(self):
         name_limit = os.pathconf(self.root, "PC_NAME_MAX")
