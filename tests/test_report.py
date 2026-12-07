@@ -1182,8 +1182,8 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
             with self.subTest(name=name):
                 cell = report_module._cell(name)
                 self.assertEqual(cell, marker)
-                # Ordinary underscores remain readable after escaping.
-                self.assertEqual(report_module._cell("a_b_c"), "a\\_b\\_c")
+        # Ordinary underscores remain readable after escaping.
+        self.assertEqual(report_module._cell("a_b_c"), "a\\_b\\_c")
 
     def test_a_name_cannot_smuggle_an_html_entity_past_the_guards(self):
         """HTML character references can bypass checks if ampersands are unescaped.
@@ -2708,8 +2708,7 @@ class UnreadableRowTests(_ReportInfoMixin, unittest.TestCase):
     def test_markdown_in_an_unreadable_value_cannot_escape(self):
         """The value is attacker-controlled text from a downloaded file."""
         body = render_report(self.info(source_skipped=1, source_skipped_examples=("`x` [a](b)",)))
-        self.assertNotIn("[a](b)\n", body)
-        self.assertIn("Unusable ID in Vorobey hackerpolice", body)
+        self.assertIn("- Unusable ID in Vorobey hackerpolice: `` `x` [a](b) ``", body)
 
 
 class DatabaseWarningTests(_ReportInfoMixin, unittest.TestCase):
