@@ -1255,13 +1255,13 @@ class GithubOutputTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("not a regular file", result.stdout)
 
-    def test_without_the_environment_variable_nothing_is_written(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            target = Path(tmp) / "output"
-            environment = {key: value for key, value in os.environ.items() if key != "GITHUB_OUTPUT"}
-            with mock.patch.dict(os.environ, environment, clear=True):
-                sync_module._write_github_outputs(changed=True)
-            self.assertFalse(target.exists())
+    def test_without_the_environment_variable_no_output_file_is_opened(self):
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(sync_module, "_open_github_output") as opener,
+        ):
+            sync_module._write_github_outputs(changed=True)
+        opener.assert_not_called()
 
 
 class CliTests(TempDirTestCase):
