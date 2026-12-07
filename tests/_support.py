@@ -122,7 +122,7 @@ def operator_error_text(exc):
     """Combine a ``SyncError`` message and its detail lines for assertions.
 
     The exception stores a summary in ``str(exc)`` and additional context in
-    ``details``. Including both ensures tests cover each part of the failure.
+    ``details``. Combining them lets assertions inspect either part.
     """
     return "\n".join([str(exc), *getattr(exc, "details", ())])
 
