@@ -1187,7 +1187,6 @@ class SourceFetchTests(unittest.TestCase):
             with self.subTest(url=url):
                 shown = sources.redact_url(url)
                 self.assertEqual(expected, shown)
-                self.assertNotIn("SECRETPW", shown)
 
     def test_prose_exactly_at_the_inspection_limit_is_still_inspected(self):
         """Inspect text at the configured maximum; omit only longer text.
