@@ -524,8 +524,9 @@ def _redact_nested_url(value: str, depth: int) -> str:
 
     Query parsers decode one percent-encoding layer. Inspect additional
     percent-encoding and HTML-entity layers up to ``_MAX_NESTED_URL_DEPTH``
-    to detect nested URL delimiters. Values still encoded beyond the limit
-    are omitted rather than passed through uninspected.
+    to detect nested URL delimiters. If no URL markers emerge and percent
+    escapes remain, omit the value. Excessive HTML encoding or recursive URL
+    nesting also produces an omission marker.
     """
     candidate = value
 
