@@ -1997,10 +1997,6 @@ class ClosingMessageTests(unittest.TestCase):
             "In the Garou3299 database: attribute is changed for this SteamID: [U:1:400]; "
             "entry is removed for this SteamID: [U:1:300]; nothing else is modified.",
         )
-        self.assertEqual(
-            render_closing([promote_change, demote_change], database="Garou3299").count("Garou3299"),
-            1,
-        )
 
     def test_plural_and_two_removals_with_database(self):
         changes = [

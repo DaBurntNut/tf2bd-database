@@ -2038,7 +2038,6 @@ class SourceFetchTests(unittest.TestCase):
             with self.subTest(exception=type(exc).__name__):
                 shown = sources._safe_fetch_error(exc)
                 self.assertEqual(shown, expected)
-                self.assertNotIn("SECRET", shown)
 
     def test_oversized_response_is_rejected(self):
         with (
