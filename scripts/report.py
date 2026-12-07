@@ -1091,8 +1091,9 @@ def _render_body(
         lines += _promotion_lines(promotions, change_limit, database=info.database_label)
     if demotions:
         lines += _demotion_lines(demotions, change_limit, database=info.database_label)
-        # Reduce the proof-row limit with the change tables; a fixed cap could
-        # otherwise force the final byte-budget cut to drop later sections.
+        # Keep the proof table at its 100-row cap until the change-table limit
+        # falls below it; then reduce both limits together so the proof rows do
+        # not force the final byte-budget cut to drop later sections.
         lines += _removed_proof_lines(
             demotions, min(change_limit, MAX_REMOVED_PROOF_ROWS), database=info.database_label
         )

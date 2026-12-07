@@ -161,10 +161,11 @@ than the budget. Change tables initially stop at 150 rows, and the removed-ID
 table at 300; overflow notes count rows omitted by those caps. To fit the
 budget, the renderer first reduces the removed-ID table to 100 rows, then
 reduces change tables, and finally can reduce the removed-ID table further; the
-removed-proof table also shrinks with the change tables. If the smallest tables
-still exceed the budget, a last-resort 60,000-byte cap prefers a line-boundary
-cut, falls back within a line if needed, and adds a truncation note; later
-report content can be omitted. The tables aid
+removed-proof table stays at its 100-row cap until the change-table limit falls
+below it, then shrinks with that limit. If the smallest tables still exceed the
+budget, a last-resort 60,000-byte cap prefers a line-boundary cut, falls back
+within a line if needed, and adds a truncation note; later report content can be
+omitted. The tables aid
 review; the committed database and snapshot still contain the complete
 persisted state.
 
