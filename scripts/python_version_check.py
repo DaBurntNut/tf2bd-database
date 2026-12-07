@@ -48,7 +48,6 @@ from playerlist import (
     read_error_message,
     size_limit_message,
     strict_json_loads,
-    write_error_message,
 )
 from report import MAX_REPORT_BYTES
 from sources import SyncError
@@ -575,13 +574,17 @@ def _read_bounded_bytes(path: Path, max_bytes: int | None = None) -> bytes:
     return raw
 
 
-def _read(path: Path) -> str:
-    """Read a bounded UTF-8 input, preserving the text reader's newline normalization."""
-    raw = _read_bounded_bytes(path)
+def _decode_utf8_input(path: Path, raw: bytes) -> str:
+    """Decode UTF-8 input and map decoding failures to a path-safe read error."""
     try:
-        text = raw.decode("utf-8")
+        return raw.decode("utf-8")
     except UnicodeDecodeError as exc:
         raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
+
+
+def _read(path: Path) -> str:
+    """Read a bounded UTF-8 input, preserving the text reader's newline normalization."""
+    text = _decode_utf8_input(path, _read_bounded_bytes(path))
     # Path.read_text() uses universal-newline mode; keep that behavior for YAML/TOML.
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
@@ -596,10 +599,7 @@ def _read_report(path: Path) -> str:
     raw = _read_bounded_bytes(path, MAX_REPORT_BYTES + 1)
     if len(raw) > MAX_REPORT_BYTES and not raw.endswith(b"\n"):
         raise SyncError(f"{display_path(path)} is larger than the {MAX_REPORT_BYTES:,}-byte safety limit")
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError as exc:
-        raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
+    return _decode_utf8_input(path, raw)
 
 
 def run_comparison(args: argparse.Namespace) -> int:
@@ -650,14 +650,6 @@ def _reject_path_aliases(args: argparse.Namespace) -> None:
             raise SyncError("GITHUB_STEP_SUMMARY must not be the same file as GITHUB_OUTPUT")
 
 
-def _write_atomically(path: Path, data: bytes) -> None:
-    """Atomically write bytes and map OS/path errors to a path-safe ``SyncError``."""
-    try:
-        sync._atomic_write_bytes(path, data)
-    except (OSError, ValueError) as exc:
-        raise SyncError(write_error_message(display_path(path), error_reason(exc))) from exc
-
-
 def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
     """Perform the check and report; returns the process exit status."""
     if args.compare:
@@ -677,13 +669,13 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
     if args.report:
         # Atomic, like the sync's report: a half-written summary must not
         # become the body of the pull request this workflow opens.
-        _write_atomically(args.report, report.encode("utf-8"))
+        sync._write_atomically(args.report, report.encode("utf-8"))
 
     if args.write and decision.target is not None:
         updated = rewrite_version(workflow_text, decision.target)
         # Atomic rename, the same way the sync writes the workflow's other
         # files: a crash must not leave the repo's runtime pin truncated.
-        _write_atomically(args.workflow, updated.encode("utf-8"))
+        sync._write_atomically(args.workflow, updated.encode("utf-8"))
         LOGGER.info("Pinned %s in %s.", decision.target, display_path(args.workflow))
 
     # Treat stdout as best-effort; a closed pipe must not replace the check's result.

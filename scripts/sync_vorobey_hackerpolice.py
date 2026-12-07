@@ -386,16 +386,20 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
             tmp.unlink(missing_ok=True)
 
 
-def _write_if_changed(path: Path, content: str | bytes, *, changed: bool, dry_run: bool) -> None:
-    """Atomically write caller-approved output, converting write errors consistently."""
-    if not changed or dry_run:
-        return
+def _write_atomically(path: Path, content: str | bytes) -> None:
+    """Atomically write output and map OS/encoding errors to a path-safe ``SyncError``."""
     try:
         raw = content.encode("utf-8") if isinstance(content, str) else content
         _atomic_write_bytes(path, raw)
     except (OSError, ValueError) as exc:
         # Name the requested output path, not the temp file; ValueError also covers unencodable paths.
         raise SyncError(write_error_message(display_path(path), error_reason(exc))) from exc
+
+
+def _write_if_changed(path: Path, content: str | bytes, *, changed: bool, dry_run: bool) -> None:
+    """Atomically write caller-approved output, if changed and not a dry run."""
+    if changed and not dry_run:
+        _write_atomically(path, content)
 
 
 def write_database(path: Path, rendered: str, *, modified: bool, dry_run: bool) -> None:
