@@ -206,8 +206,8 @@ jobs:
 
           # A queued push can start after a later commit changes the default
           # branch. The checkout above uses that newer tree, so confirm its
-          # snapshot bytes still match this event's after-commit before using
-          # the snapshot as a demotion baseline.
+          # snapshot has no Git diff against this event's after-commit before
+          # using it as a demotion baseline.
           set +e
           git diff --quiet "$PUSH_AFTER" HEAD -- "$SNAPSHOT"
           checkout_diff_status=$?
@@ -316,8 +316,8 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Commit any remaining worktree changes. If the PR action already
-          # committed the outputs, the branch check below reuses that commit.
+          # Commit the database and snapshot if either is still changed. If
+          # the PR action already committed them, reuse that branch's commit.
           if [ -n "$(git status --porcelain -- "$DATABASE" "$SNAPSHOT")" ]; then
             git checkout -B "$BOT_BRANCH"
             # Stage only the two bot-owned outputs; broad adds could include
