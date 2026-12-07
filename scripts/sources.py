@@ -1078,9 +1078,9 @@ def _read_bytes(source: str) -> bytes:
 
     Plain HTTP and recognized non-HTTP(S) URL schemes are rejected. Local files
     are read up to ``MAX_SOURCE_BYTES + 1`` bytes rather than trusting their
-    reported size. Only regular files are accepted and opened non-blocking, so
-    FIFOs cannot hang the sync and devices cannot supply an endless stream.
-    The same byte limit applies to downloads.
+    reported size. The path and opened descriptor must be regular files; where
+    supported, nonblocking mode also prevents a substituted FIFO from hanging
+    the open. The same byte limit applies to downloads.
     """
     if _looks_like_url(source):
         # Name the unsupported scheme instead of reporting a missing local file.

@@ -304,8 +304,9 @@ def fetch_manifest(fetch: Fetch) -> object:
     The Contents API embeds base64 file content only below its size threshold.
     Larger files return an empty/unsupported inline payload and a ``download_url``;
     keep the raw mirror and Git Blob endpoint as bounded fallbacks. Envelope
-    candidates must contain at least one usable stable release. All untrusted
-    download URLs are checked against the API origin before fetching.
+    candidates must contain at least one usable stable release. An untrusted
+    download URL must match the API's HTTPS origin or the allowed GitHub raw
+    origin before fetching; subsequent HTTPS redirects may use other hosts.
     """
     try:
         document = _decode_json(fetch(MANIFEST_URL), MANIFEST_URL)
