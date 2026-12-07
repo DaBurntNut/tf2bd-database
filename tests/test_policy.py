@@ -179,10 +179,11 @@ class MassDemotionGuardTests(unittest.TestCase):
     def test_a_malformed_entry_midway_does_not_cut_the_count_short(self):
         """Continue measuring demotion impact after skipped malformed entries.
 
-        The database-relative guard uses this count as its denominator. A
-        non-dict row, unusable SteamID, or malformed attribute list must be
-        skipped individually; encountering one must not stop the scan before
-        later valid entries are counted.
+        The database-relative guard uses the at-risk count as its denominator.
+        The fixture includes a non-dict row, an entry without a SteamID, and
+        an entry whose attributes are a string rather than a list. These rows
+        must not stop the scan before later valid entries are counted. Mixed-type
+        attribute lists can still be counted by this helper.
         """
         good = [player(f"[U:1:{n}]", ["cheater"]) for n in range(1, 7)]
         junk = ["not an entry", {"attributes": ["cheater"]}, {"steamid": "[U:1:8]", "attributes": "cheater"}]
