@@ -864,7 +864,8 @@ class WorkflowContractTests(unittest.TestCase):
         The monthly writer installs pinned third-party tools before it may push
         a proposal. Persisting checkout's write token in the Git config would
         expose it to those tools, so checkout stays credential-free and the
-        fallback enables gh's credential helper only in its publishing step.
+        fallback configures gh's credential helper after those checks. The
+        helper configuration remains in the job after the publishing step.
         """
         workflow = (self.root / ".github/workflows/python-version-check.yml").read_text(encoding="utf-8")
         _, job_separator, job_body = workflow.partition("\n  check:\n")
@@ -929,7 +930,8 @@ class WorkflowContractTests(unittest.TestCase):
         The previous workflow granted ``contents: read`` globally, which any
         future job would silently inherit (and which is the wrong reading of
         "read-only": it still exposes a token). ``permissions: {}`` makes every
-        grant explicit, and the write-capable job is the only one that asks.
+        job's grants explicit. The checks job requests read access; the sync job
+        requests the write permissions needed for publishing.
         """
         self.assertNotIn("permissions: write-all", self.workflow)
         jobs = self.jobs()
