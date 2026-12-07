@@ -262,11 +262,12 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
 
     def test_bidi_overrides_cannot_reverse_the_rest_of_the_line(self):
         """U+202E would display "abcDEF" as "abcFED" and flip the next column."""
-        change = Change("[U:1:100]", "abc\u202eDEF", ("suspicious",), ("cheater",))
-        report = render_report(self.info([change]))
         for character in ("\u202a", "\u202b", "\u202c", "\u202d", "\u202e", "\u2066", "\u2067", "\u2068", "\u2069"):
-            self.assertNotIn(character, report)
-        self.assertIn("\ufffd", report)
+            with self.subTest(character=f"U+{ord(character):04X}"):
+                change = Change("[U:1:100]", f"abc{character}DEF", ("suspicious",), ("cheater",))
+                report = render_report(self.info([change]))
+                self.assertNotIn(character, report)
+                self.assertIn("\ufffd", report)
 
     def test_invisible_format_characters_cannot_make_two_names_look_alike(self):
         """Neutralize invisible format characters that can conceal or alter names.
@@ -318,7 +319,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         report = render_report(self.info(changes))
         for name in names:
             self.assertIn(name, report)
-            self.assertNotIn("\ufffd", name)
+        self.assertNotIn("\ufffd", report)
 
     def test_control_and_bidi_characters_in_a_proof_link_are_percent_encoded(self):
         change = Change(

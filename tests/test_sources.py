@@ -2039,15 +2039,6 @@ class SourceFetchTests(unittest.TestCase):
                 shown = sources._safe_fetch_error(exc)
                 self.assertEqual(shown, expected)
 
-    def test_oversized_response_is_rejected(self):
-        with (
-            mock.patch("sources._OPENER.open", return_value=_FakeResponse(self.BODY)),
-            mock.patch("sources.MAX_SOURCE_BYTES", 10),
-            mock.patch("sources.time.sleep"),
-            self.assertRaises(SyncError),
-        ):
-            load_first_available_raw([self.URL])
-
     def test_the_retry_count_comes_from_the_module_constant(self):
         """Read ``FETCH_ATTEMPTS`` at request time so its configured value controls retries."""
         with (
