@@ -1483,6 +1483,7 @@ class ContradictoryAttributeTests(unittest.TestCase):
             {"players": [{"steamid": f"[U:1:{n}]", "attributes": ["cheater", "suspicious"]} for n in range(1, 4)]}
         )
         self.assertEqual(len(result.warnings), 1)
+        self.assertEqual(result.warning_problem_counts, [3])
         self.assertEqual(result.warnings_folded, 2)
         self.assertEqual(result.warning_count, 3)
 

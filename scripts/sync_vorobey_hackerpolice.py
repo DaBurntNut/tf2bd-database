@@ -804,6 +804,7 @@ def run(args: argparse.Namespace) -> int:
             # Taken from the post-sync check, so the report describes the file
             # as it is being written rather than as it was found.
             database_warnings=tuple(result.warnings),
+            database_warning_problem_counts=tuple(result.warning_problem_counts),
             database_warnings_omitted=result.warnings_omitted,
             database_warning_count=result.warning_count,
         )

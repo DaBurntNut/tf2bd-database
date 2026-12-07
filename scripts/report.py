@@ -751,6 +751,9 @@ class RunInfo:
     # report in the job summary and uses it as a PR body when one is opened;
     # validation warnings are also logged by the sync CLI.
     database_warnings: tuple[str, ...] = ()
+    # Problem count for each retained warning, aligned with database_warnings.
+    # A grouped warning may represent several entries in one message.
+    database_warning_problem_counts: tuple[int, ...] = ()
     # Warning problems validate() counted but did not retain as messages;
     # grouped warnings can represent several entries at once.
     database_warnings_omitted: int = 0
@@ -876,13 +879,18 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
     # Keep this callout limited to validation warnings; run-level decisions
     # such as skipped demotions are reported separately in the header.
     shown = info.database_warnings[:MAX_DATABASE_WARNINGS]
-    # Combine validation's omitted-problem count with any retained messages
-    # beyond the display cap. The heading counts problems; a single displayed
-    # warning can represent several entries, so these counts may differ.
-    hidden = info.database_warnings_omitted + max(0, len(info.database_warnings) - len(shown))
+    problem_counts = info.database_warning_problem_counts
+    if len(problem_counts) == len(info.database_warnings):
+        retained_problems = sum(problem_counts)
+        hidden = info.database_warnings_omitted + sum(problem_counts[len(shown) :])
+    else:
+        # Older/manual RunInfo callers may not provide per-message weights;
+        # treat each retained message as one problem in that compatibility path.
+        retained_problems = len(info.database_warnings)
+        hidden = info.database_warnings_omitted + max(0, len(info.database_warnings) - len(shown))
     total = info.database_warning_count
     if total is None:
-        total = len(info.database_warnings) + info.database_warnings_omitted
+        total = retained_problems + info.database_warnings_omitted
     lines = [
         "> [!WARNING]",
         # Escape the filename-derived label before interpolating it into prose.

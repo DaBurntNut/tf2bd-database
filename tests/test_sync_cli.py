@@ -2234,6 +2234,28 @@ class CliTests(TempDirTestCase):
         self.assertEqual(code, 0)
         self.assertIn(f"{problem_count} problems found in", report)
 
+    def test_report_overflow_counts_hidden_grouped_problems(self):
+        """The CLI carries each warning's problem weight through to the report cap."""
+        warning_count = report_module.MAX_DATABASE_WARNINGS
+        players = [player(f"[U:1:{n + 1}]", [f"unknown-{n}"]) for n in range(warning_count)]
+        players.extend(player(f"[U:1:{warning_count + n + 1}]", ["cheater", "suspicious"]) for n in range(3))
+        self.database.write_text(
+            dumps(
+                {
+                    "$schema": "x",
+                    "file_info": {"authors": ["test"], "title": "test"},
+                    "players": players,
+                }
+            ),
+            encoding="utf-8",
+        )
+        code, report, _ = self.run_cli("--source", str(self.source), "--dry-run")
+        self.assertEqual(code, 0)
+        self.assertIn(f"{warning_count + 3} problems found in", report)
+        self.assertIn("...and 3 more", report)
+        self.assertNotIn("...and 1 more", report)
+        self.assertNotIn("are marked both 'cheater' and 'suspicious'", report)
+
     def test_a_count_of_one_reads_as_one(self):
         """Use singular nouns when a log message reports one item.
 

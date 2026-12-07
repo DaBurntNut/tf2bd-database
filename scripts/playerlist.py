@@ -1187,6 +1187,10 @@ class ValidationResult:
     # separate details. The combined 'cheater' + 'suspicious' warning names
     # multiple entries in one line; warning_count still includes each one.
     warnings_folded: int = 0
+    # Problem count for each retained message, aligned with ``warnings``. The
+    # report uses these weights when its smaller display cap hides a grouped
+    # warning, so its overflow count remains an exact problem count.
+    warning_problem_counts: list[int] = field(default_factory=list)
 
     def add_error(self, message: str) -> None:
         """Record an error, counting rather than keeping it past the cap."""
@@ -1204,6 +1208,7 @@ class ValidationResult:
         """
         if len(self.warnings) < MAX_VALIDATION_MESSAGES:
             self.warnings.append(message)
+            self.warning_problem_counts.append(problems)
             self.warnings_folded += problems - 1
         else:
             self.warnings_omitted += problems

@@ -2841,6 +2841,22 @@ class DatabaseWarningTests(_ReportInfoMixin, unittest.TestCase):
         # Nothing was held back from the list: the one message is printed.
         self.assertNotIn("...and", body)
 
+    def test_the_overflow_line_counts_problems_in_a_hidden_grouped_warning(self):
+        """A hidden grouped warning contributes every represented problem to the overflow."""
+        warnings = (*tuple(f"problem number {n}" for n in range(MAX_DATABASE_WARNINGS)), "three grouped problems")
+        problem_counts = (1,) * MAX_DATABASE_WARNINGS + (3,)
+        body = render_report(
+            self.info(
+                database_warnings=warnings,
+                database_warning_problem_counts=problem_counts,
+                database_warning_count=MAX_DATABASE_WARNINGS + 3,
+            )
+        )
+        self.assertIn(f"**{MAX_DATABASE_WARNINGS + 3} problems found in", body)
+        self.assertIn("...and 3 more", body)
+        self.assertNotIn("...and 1 more", body)
+        self.assertNotIn("three grouped problems", body)
+
     def test_one_hidden_problem_reads_as_one(self):
         """The overflow line counts too: '...and 1 more', never '1 mores'."""
         body = render_report(self.info(database_warnings=("kept",), database_warnings_omitted=1))
