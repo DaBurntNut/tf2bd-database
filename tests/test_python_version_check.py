@@ -843,16 +843,12 @@ class CommandLineTests(unittest.TestCase):
     def args(self, **overrides):
         return _command_args(Path("w.yml"), Path("p.toml"), **overrides)
 
-    def test_an_unreadable_file_exits_two(self):
-        with mock.patch.object(checker, "run", side_effect=SyncError("nope")), quiet_logger():
-            self.assertEqual(checker.main([]), 2)
-
     def test_an_interrupt_exits_one_hundred_and_thirty(self):
         with mock.patch.object(checker, "run", side_effect=KeyboardInterrupt), quiet_logger():
             self.assertEqual(checker.main([]), 130)
 
-    def test_a_failed_check_is_never_silent(self):
-        """If the checker cannot run, the workflow must fail."""
+    def test_a_failed_check_logs_and_exits_two(self):
+        """A failed check must be visible in the log and return the workflow's error status."""
         with (
             mock.patch.object(checker, "run", side_effect=SyncError("PyPI unreachable")),
             self.assertLogs(checker.LOGGER, level="ERROR") as logs,
