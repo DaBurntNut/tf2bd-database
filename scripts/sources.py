@@ -819,7 +819,7 @@ def _is_one_bare_url(text: str) -> bool:
 
 
 def _redacted_encoded_urls(text: str, depth: int) -> str | None:
-    """Redact URLs whose scheme is percent-encoded, or ``None`` if none survive decoding."""
+    """Redact URLs whose scheme is percent-encoded, or ``None`` if no rewrite is needed."""
     if depth >= _MAX_NESTED_URL_DEPTH:
         return NESTED_URL_TOO_DEEP
     candidate = text

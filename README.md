@@ -154,14 +154,17 @@ are dropped, including the `si=` share tag, so
 This is a pure text rewrite: it makes no network request and uses no
 third-party shortener.
 
-The report body is kept within its configured 60,000-byte UTF-8 budget. Each
-change table initially stops at 150 rows and the removed-ID table at 300, with
-an `… and N more` overflow note. To fit the budget, the renderer first reduces
-the removed-ID table to 100 rows, then reduces change tables, and finally can
-reduce the removed-ID table further; the removed-proof table also shrinks with
-the change tables. If the smallest tables still exceed the budget, a last-resort
-60,000-byte cap prefers a line-boundary cut, falls back within a line if needed,
-and adds a truncation note; later report content can be omitted. The tables aid
+The renderer keeps its Markdown body within the configured 60,000-byte UTF-8
+budget. The CLI appends a trailing newline when needed; if the last-resort cut
+leaves a full-budget body without one, the output file can be one byte larger
+than the budget. Change tables initially stop at 150 rows, and the removed-ID
+table at 300; overflow notes count rows omitted by those caps. To fit the
+budget, the renderer first reduces the removed-ID table to 100 rows, then
+reduces change tables, and finally can reduce the removed-ID table further; the
+removed-proof table also shrinks with the change tables. If the smallest tables
+still exceed the budget, a last-resort 60,000-byte cap prefers a line-boundary
+cut, falls back within a line if needed, and adds a truncation note; later
+report content can be omitted. The tables aid
 review; the committed database and snapshot still contain the complete
 persisted state.
 
