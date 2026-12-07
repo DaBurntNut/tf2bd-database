@@ -2227,14 +2227,12 @@ class SourceFetchTests(unittest.TestCase):
         with (
             mock.patch("sources._OPENER.open", return_value=_FakeResponse(self.BODY)),
             mock.patch("sources.MAX_SOURCE_BYTES", len(self.BODY)),
-            mock.patch("sources.time.sleep"),
         ):
             _, _, raw = load_first_available_raw([self.URL])
         self.assertEqual(raw, self.BODY)
         with (
             mock.patch("sources._OPENER.open", return_value=_FakeResponse(self.BODY)),
             mock.patch("sources.MAX_SOURCE_BYTES", len(self.BODY) - 1),
-            mock.patch("sources.time.sleep"),
             self.assertRaises(SyncError),
         ):
             load_first_available_raw([self.URL])
