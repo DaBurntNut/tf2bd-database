@@ -509,6 +509,13 @@ def _reject_source_aliases(args: argparse.Namespace, database_path: Path, snapsh
                 raise SyncError(f"--source must not be the same file as {flag}")
 
 
+def _reject_path_aliases(path: Path, label: str, protected: Sequence[tuple[str, Path]]) -> None:
+    """Reject an environment-managed output path that aliases a run file."""
+    for flag, other in protected:
+        if _same_file(path, other):
+            raise SyncError(f"{label} must not be the same file as {flag}")
+
+
 def _reject_github_output_aliases(args: argparse.Namespace, database_path: Path, snapshot_path: Path) -> None:
     """Keep the Actions output file from aliasing any input or output of the run."""
     github_output = os.environ.get("GITHUB_OUTPUT")
@@ -518,9 +525,7 @@ def _reject_github_output_aliases(args: argparse.Namespace, database_path: Path,
     if args.report:
         protected.append(("--report", Path(args.report)))
     protected.extend(("--source", path) for path in _local_source_paths(args))
-    for flag, path in protected:
-        if _same_file(Path(github_output), path):
-            raise SyncError(f"GITHUB_OUTPUT must not be the same file as {flag}")
+    _reject_path_aliases(Path(github_output), "GITHUB_OUTPUT", protected)
 
 
 def _reject_github_summary_aliases(args: argparse.Namespace, database_path: Path, snapshot_path: Path) -> None:
@@ -537,9 +542,7 @@ def _reject_github_summary_aliases(args: argparse.Namespace, database_path: Path
     if github_output:
         protected.append(("GITHUB_OUTPUT", Path(github_output)))
 
-    for flag, path in protected:
-        if _same_file(Path(summary), path):
-            raise SyncError(f"GITHUB_STEP_SUMMARY must not be the same file as {flag}")
+    _reject_path_aliases(Path(summary), "GITHUB_STEP_SUMMARY", protected)
 
 
 def _require_output_directories(args: argparse.Namespace, snapshot_path: Path) -> None:

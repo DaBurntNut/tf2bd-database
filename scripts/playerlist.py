@@ -979,14 +979,19 @@ def steamid64(steamid: Any) -> int | None:
     return None if account is None else STEAMID64_BASE + account
 
 
+def _steamid_url(steamid: Any, prefix: str) -> str | None:
+    """Append a usable SteamID64 to a permalink prefix."""
+    id64 = steamid64(steamid)
+    return None if id64 is None else f"{prefix}{id64}"
+
+
 def steam_profile_url(steamid: Any) -> str | None:
     """Steam Community profile permalink for a SteamID, or ``None`` if unusable.
 
     The permalink is the SteamID64 form, e.g. ``[U:1:269327660]`` ->
     ``https://steamcommunity.com/profiles/76561198229593388``.
     """
-    id64 = steamid64(steamid)
-    return None if id64 is None else f"https://steamcommunity.com/profiles/{id64}"
+    return _steamid_url(steamid, "https://steamcommunity.com/profiles/")
 
 
 def steam_history_url(steamid: Any) -> str | None:
@@ -996,8 +1001,7 @@ def steam_history_url(steamid: Any) -> str | None:
     ``[U:1:269327660]`` -> ``https://steamhistory.net/id/76561198229593388``.
     It is derived from the ID rather than the player's current name.
     """
-    id64 = steamid64(steamid)
-    return None if id64 is None else f"https://steamhistory.net/id/{id64}"
+    return _steamid_url(steamid, "https://steamhistory.net/id/")
 
 
 def player_name(player: Player) -> str:
