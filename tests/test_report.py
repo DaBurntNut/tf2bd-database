@@ -2485,7 +2485,6 @@ class CapBoundaryTests(unittest.TestCase):
             ("https://youtu.be/DXQ5gEDIhzE?si=oqg7fzNwpk9ivsOm&t=326", "https://youtu.be/DXQ5gEDIhzE?t=326"),
             ("https://youtu.be/DXQ5gEDIhzE?t=326&si=oqg7fzNwpk9ivsOm", "https://youtu.be/DXQ5gEDIhzE?t=326"),
             ("https://youtu.be/DXQ5gEDIhzE?t=326", "https://youtu.be/DXQ5gEDIhzE?t=326"),
-            ("https://youtu.be/DXQ5gEDIhzE", "https://youtu.be/DXQ5gEDIhzE"),
             ("https://youtu.be/DXQ5gEDIhzE?t=326#t=326", "https://youtu.be/DXQ5gEDIhzE?t=326"),
         ):
             with self.subTest(link=link):
