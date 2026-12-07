@@ -1,7 +1,7 @@
 name: Sync Vorobey hackerpolice
 
 # Promote eligible matches; demote snapshot-confirmed removals only, preserving cheaters whose IDs were never in the snapshot.
-# Keep upstream evidence in the report, never in the database.
+# Show bounded upstream evidence in promotion reports; do not copy it into the database.
 # Advance the byte-exact snapshot only when safe.
 # Read-only checks gate the write-capable sync job.
 # To create PRs with GITHUB_TOKEN, enable the repository setting; otherwise,

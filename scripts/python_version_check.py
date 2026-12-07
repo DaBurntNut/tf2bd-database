@@ -244,7 +244,11 @@ def pinned_tools(config_text: str) -> dict[str, str]:
 
 
 def current_series(workflow_text: str) -> str:
-    """Read the only top-level ``PYTHON_VERSION`` declaration in the workflow."""
+    """Read the only two-space-indented ``PYTHON_VERSION`` declaration.
+
+    This is a line-format check, not a YAML parser; it does not verify which
+    mapping contains the declaration.
+    """
     declarations = list(_PINNED_VERSION_KEY.finditer(workflow_text))
     if len(declarations) != 1:
         raise SyncError(f"expected exactly one PYTHON_VERSION line in the workflow, found {len(declarations)}")

@@ -15,18 +15,19 @@ safe to advance and ``--no-update-snapshot`` is not set, a missing snapshot
 is created and an existing one is replaced only when its bytes differ from
 the upstream file. The loader decodes a separate UTF-8 view for parsing but
 passes the retained bytes through unchanged, so the snapshot is an exact copy
-of the upstream file rather than a re-serialized document. Pull-request mode
-proposes the resulting file changes; manual direct-commit mode publishes them
-on the default branch. A held-back snapshot
-remains unchanged even if other safe database changes are published.
+of the upstream file rather than a re-serialized document. The workflow can
+propose the resulting file changes in a pull request or, on manual dispatch,
+commit them directly to the default branch. A held-back snapshot remains
+unchanged even if other safe database changes are published.
 
 The snapshot is not advanced when the run cannot apply removals it found:
 demotion is disabled (``--demote`` is absent) or the mass-demotion guard
 vetoes them. Advancing the snapshot would remove those IDs from the next diff,
 so later runs could no longer prove them as removal candidates.
-Unusable upstream rows appear in the run report (pull request body or job
-summary). Their previews do not identify intended removals or add a separate
-veto to the candidate set; the usual mass-demotion safeguards still apply.
+The run report (pull request body or job summary) counts unusable upstream
+rows and shows a bounded sample of their values. These previews do not identify
+intended removals or add a separate veto to the candidate set; the usual
+mass-demotion safeguards still apply.
 
 When a previous snapshot exists, the report (pull request body / job summary)
 counts every distinct ID in its difference with the current usable-ID index;

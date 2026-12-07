@@ -1579,15 +1579,14 @@ class RepositoryDataTests(unittest.TestCase):
             )
 
     @unittest.skipUnless(_HAS_CHECKER, _NEEDS_CHECKER)
-    def test_the_shell_and_the_checker_are_equally_strict_about_PYTHON_VERSION(self):
-        """Both readers reject missing, malformed, or duplicate pin declarations.
+    def test_the_shell_and_checker_require_one_quoted_PYTHON_VERSION_line(self):
+        """Both readers require one two-space-indented, quoted version line.
 
-        ``current_series`` refuses anything but one top-level PYTHON_VERSION
-        declaration in the supported quoted form. The shell step runs first;
-        it counts declarations and extracts only a complete major.minor value.
-        Without both checks, a malformed duplicate could hide beside one valid
-        line or extraction could corrupt ``GITHUB_OUTPUT``. Pin both readers to
-        the same exactly-one rule.
+        Neither reader verifies the containing YAML mapping. The shell step
+        counts declarations before extracting a major.minor value, preventing
+        malformed duplicates from hiding beside a valid line or corrupting
+        ``GITHUB_OUTPUT``. The checker also rejects leading zeros and components
+        longer than its digit limit; the shell extraction does not check those.
         """
         two = 'on:\n  schedule: []\n\nenv:\n  PYTHON_VERSION: "3.14"\n  PYTHON_VERSION: "3.15"\n\njobs: {}\n'
         malformed_duplicate = two.replace('  PYTHON_VERSION: "3.15"', '  PYTHON_VERSION: "3.15" # ignored suffix')

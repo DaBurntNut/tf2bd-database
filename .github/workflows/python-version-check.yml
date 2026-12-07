@@ -85,8 +85,9 @@ jobs:
         run: |
           set -euo pipefail
           # Parse the same line the check edits, so a drift in either is caught here.
-          # current_series() in the checker refuses anything but exactly one
-          # top-level PYTHON_VERSION declaration in the supported quoted form.
+          # current_series() in the checker requires exactly one two-space-indented
+          # PYTHON_VERSION declaration in the supported quoted form. Neither
+          # reader checks which YAML mapping contains the line.
           # Count declarations first so a malformed duplicate cannot hide beside
           # one valid line; then extract only a complete major.minor value.
           found="$(grep -cP '^  PYTHON_VERSION[[:blank:]]*:' "$WORKFLOW" || true)"

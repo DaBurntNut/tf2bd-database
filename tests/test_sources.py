@@ -1288,8 +1288,8 @@ class SourceFetchTests(unittest.TestCase):
     def test_a_proof_url_beside_an_unrelated_address_is_left_alone(self):
         """Failing closed may not cost the reader a real link.
 
-        Every evidence URL carries a path, and the scan stops at its first
-        ``/``, so the surrounding prose survives even when a later ``@``
+        Each URL in these examples carries a path, and the scan stops at its
+        first ``/``, so the surrounding prose survives even when a later ``@``
         appears on the same line.
         """
         for text in (
