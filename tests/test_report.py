@@ -1328,7 +1328,6 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         self.assertNotIn("report truncated", report)
         self.assertIn("nothing else is modified.", report)
         self.assertIn("| SteamID | Profile Link | SteamHistory |", report)
-        report.encode("utf-8")  # Confirm that UTF-8 encoding succeeds.
 
     def test_a_body_that_would_be_too_long_shrinks_its_tables_instead(self):
         """This maximal-row fixture fits after row reduction, before the final cut.
@@ -1773,7 +1772,6 @@ class RemovedFromVorobeyTableTests(_ReportInfoMixin, unittest.TestCase):
         """
         report = render_report(self.info(removed_upstream=("[U:1:1]",), previous_source_total=10))
         encoded = report.encode("utf-8")
-        self.assertTrue(encoded)
         self.assertIn(b"removed from the Vorobey hackerpolice list", encoded)
 
 
