@@ -188,11 +188,9 @@ def _text(value: str, *, allow_autolinks: bool = False) -> str:
     same reason it does in a table cell: ``@handle`` can trigger a mention,
     so a source URL supplied by the caller must not be able to ping someone
     from the bot's pull request.
-    Every character in ``_ESCAPES`` is escaped here too -- the same single map
-    the table cells use, so a value cannot be safe in one place and not the
-    other. Autolinks are disabled for data (database labels and demotion notes)
-    by default; only the explicitly selected fetch URL is allowed to remain a
-    clickable URI.
+    Running text and table cells share ``_ESCAPES``; table cells additionally
+    escape pipes. Autolinks are disabled for data such as database labels and
+    demotion notes by default. The caller can opt in for the fetch URL.
     """
     if allow_autolinks:
         return _neutralize(value).translate(_TEXT_ESCAPES)
@@ -428,10 +426,10 @@ def _youtube_short_url(link: str) -> str | None:
 
 
 def _evidence_link_status(link: str) -> tuple[str, bool]:
-    """Return safe display text and whether the value is a rendered link.
+    """Return redacted display text and whether the original URL may be linked.
 
     Both answers come from the same pass, so a caller never has to re-redact a
-    link just to learn whether it may be clicked.
+    value just to learn whether it may be clicked. The caller renders the link.
     """
     safe_link = redact_urls_in_text(link)
     clickable = len(link) <= MAX_EVIDENCE_LINK_CHARS and safe_link == link and _is_url(link)
