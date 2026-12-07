@@ -2619,8 +2619,8 @@ class CredentialVocabularyTests(unittest.TestCase):
     """Keep credential-name matching consistent across both redactors.
 
     ``sources`` checks URL query names, while ``playerlist`` checks fields in
-    free-form diagnostic text. Both use the shared marker list so a credential
-    is not classified differently based on where it appears.
+    free-form diagnostic text. Both use the shared marker list; these tests
+    compare their decisions for representative sensitive and harmless names.
     """
 
     CREDENTIAL_NAMES = (
