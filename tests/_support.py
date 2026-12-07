@@ -11,6 +11,7 @@ import contextlib
 import io
 import itertools
 import os
+import runpy
 import sys
 import tempfile
 import time as _time
@@ -139,6 +140,28 @@ def assert_fdopen_failure_closes_descriptor(
     ):
         operation()
     close.assert_called_once()
+
+
+def assert_script_help_uses_main(
+    testcase: unittest.TestCase,
+    module_name: str,
+    script_name: str,
+    expected_option: str,
+    forbidden_option: str | None = None,
+) -> None:
+    """Assert a workflow script reaches its CLI parser when run with ``--help``."""
+    output = io.StringIO()
+    with (
+        mock.patch.object(sys, "argv", [script_name, "--help"]),
+        contextlib.redirect_stdout(output),
+        testcase.assertRaises(SystemExit) as caught,
+    ):
+        runpy.run_module(module_name, run_name="__main__")
+    testcase.assertEqual(caught.exception.code, 0)
+    help_text = output.getvalue()
+    testcase.assertIn(expected_option, help_text)
+    if forbidden_option is not None:
+        testcase.assertNotIn(forbidden_option, help_text)
 
 
 def observe_name_check_lengths(checker: Callable[[str], bool]) -> tuple[list[int], Callable[[str], bool]]:

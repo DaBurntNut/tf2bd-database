@@ -10,7 +10,6 @@ import json
 import os
 import random
 import re
-import runpy
 import stat
 import subprocess
 import sys
@@ -28,6 +27,7 @@ from _support import (
     TempDirTestCase,
     _FakeResponse,
     assert_fdopen_failure_closes_descriptor,
+    assert_script_help_uses_main,
     hackerpolice_entry,
     index_of,
     player,
@@ -137,15 +137,13 @@ class UntouchedPathTests(TempDirTestCase):
 
     def test_running_the_module_as_a_script_uses_main(self):
         # Match the workflow's direct script invocation.
-        output = io.StringIO()
-        with (
-            mock.patch.object(sys, "argv", ["sync_vorobey_hackerpolice.py", "--help"]),
-            contextlib.redirect_stdout(output),
-            self.assertRaises(SystemExit) as caught,
-        ):
-            runpy.run_module("sync_vorobey_hackerpolice", run_name="__main__")
-        self.assertEqual(caught.exception.code, 0)
-        self.assertNotIn("--include-proof", output.getvalue())
+        assert_script_help_uses_main(
+            self,
+            "sync_vorobey_hackerpolice",
+            "sync_vorobey_hackerpolice.py",
+            "--database",
+            forbidden_option="--include-proof",
+        )
 
     def test_envelope_with_non_string_content_is_not_unwrapped(self):
         # Base64 content must be text; reject other types before decoding so

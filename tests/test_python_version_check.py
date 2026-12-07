@@ -20,7 +20,6 @@ import io
 import json
 import logging
 import os
-import runpy
 import tempfile
 import unittest
 from pathlib import Path
@@ -1227,15 +1226,7 @@ class EntryPointTests(unittest.TestCase):
     """The workflow runs this file as a script, not as an import."""
 
     def test_running_the_module_as_a_script_uses_main(self):
-        output = io.StringIO()
-        with (
-            mock.patch.object(checker.sys, "argv", ["python_version_check.py", "--help"]),
-            contextlib.redirect_stdout(output),
-            self.assertRaises(SystemExit) as caught,
-        ):
-            runpy.run_module("python_version_check", run_name="__main__")
-        self.assertEqual(caught.exception.code, 0)
-        self.assertIn("--compare", output.getvalue())
+        _support.assert_script_help_uses_main(self, "python_version_check", "python_version_check.py", "--compare")
 
     def test_the_default_fetcher_is_the_sync_s_hardened_one(self):
         """Reuse the sync HTTP client so HTTPS and response-size checks have one implementation."""
