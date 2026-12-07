@@ -70,16 +70,17 @@ on:
 # Grant no workflow-level token permissions; each job declares what it needs.
 permissions: {}
 
-# Use one major.minor version for both jobs so setup-python selects the latest
-# patch release, including security updates, without changing this pin.
+# Use one major.minor version for both jobs so setup-python can select newer
+# patch releases without changing this pin. With its default check-latest=false,
+# a cached patch may be used even when a newer release is available.
 #
 # The monthly checker in .github/workflows/python-version-check.yml proposes
 # the highest available stable series above this pin that every tool in
-# pyproject.toml's [dependency-groups.ci] declares support for. It opens a
-# pull request for review when a target qualifies, except during manual dry
-# runs. Manual changes to the pin remain possible. Automated proposals change
-# only this line; review the recorded full-CI and sync-comparison evidence
-# before merging.
+# pyproject.toml's [dependency-groups.ci] declares support for. When a target
+# qualifies, it attempts a pull request after the current-version sync succeeds,
+# except during manual dry runs. Manual changes to the pin remain possible.
+# Automated proposals change only this line; review the recorded full-CI and
+# sync-comparison evidence before merging.
 env:
   PYTHON_VERSION: "3.14"
 

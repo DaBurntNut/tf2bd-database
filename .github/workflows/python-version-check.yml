@@ -1,7 +1,7 @@
 # Propose a Python upgrade only when every pinned tool declares support for a
 # newer series.
 #
-# Both jobs in the sync workflow use one Python version. Each month, this check
+# Both jobs in the sync workflow use one Python series. Each month, this check
 # reads that pin and the CI tool pins in pyproject.toml, then proposes the
 # highest available stable series above the current pin that every tool
 # declares support for. If none qualifies, it reports no upgrade and leaves
@@ -84,7 +84,7 @@ jobs:
         id: pinned
         run: |
           set -euo pipefail
-          # Parse the same line the check edits, so a drift in either is caught here.
+          # Extract the line the checker edits; the checker validates its stricter version format later.
           # current_series() in the checker requires exactly one two-space-indented
           # PYTHON_VERSION declaration in the supported quoted form. Neither
           # reader checks which YAML mapping contains the line.

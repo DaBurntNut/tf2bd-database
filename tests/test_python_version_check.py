@@ -667,7 +667,7 @@ class WorkflowEditTests(unittest.TestCase):
                 checker.current_series(workflow)
 
     def test_the_rewrite_changes_only_the_major_minor_pin_line(self):
-        """Patch releases remain automatic; only the Python series is rewritten."""
+        """Rewrite only the major.minor pin, leaving patch selection to setup-python."""
         updated = checker.rewrite_version(WORKFLOW, "3.14")
         before, after = WORKFLOW.splitlines(), updated.splitlines()
         self.assertEqual(len(before), len(after))

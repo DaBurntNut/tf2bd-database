@@ -981,12 +981,13 @@ class WorkflowContractTests(unittest.TestCase):
         """Keep the checks and sync jobs on the same supported Python series.
 
         The project minimum is Python 3.14. A single workflow-level pin keeps
-        the read-only checks and write-capable sync on the same runtime while
-        allowing patch releases within the selected series.
+        the read-only checks and write-capable sync on the same Python series
+        while allowing patch releases within that series. Separate runners may
+        still select different cached patches.
         """
         version = self.python_version()
-        # Use major.minor only so setup-python selects later patch releases,
-        # including security fixes, automatically.
+        # Pin major.minor only so setup-python can select a later patch without
+        # changing this line; its cache-first default may not select the newest.
         self.assertRegex(version, r"^3\.\d+$", "pin the series, never the patch")
         self.assertGreaterEqual(
             tuple(map(int, version.split("."))),

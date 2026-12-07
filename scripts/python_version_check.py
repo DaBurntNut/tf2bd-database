@@ -6,8 +6,10 @@ write-capable sync job. This checker reads stable releases from the workflow's
 Python installer manifest and Python support classifiers for the exact tool
 versions pinned in ``pyproject.toml``. It selects the highest stable series
 above the current pin that every tool declares support for; missing
-classifiers do not count as support. The checker changes the minor series, not
-the patch number, so patch-level security updates remain automatic.
+classifiers do not count as support. The checker changes the major.minor pin,
+not a patch number. The setup-python action may select newer patches without a
+pin change, but its default cache-first behavior does not guarantee the latest
+available patch.
 
 Usage:
     python3 scripts/python_version_check.py --report out.md
