@@ -1,7 +1,7 @@
 """Load, fetch, and index the Vorobey hackerpolice list.
 
-The source loader accepts local files and HTTPS sources, with fallbacks, then
-builds a SteamID index for the sync policy.
+The source loader accepts local files and HTTPS sources with fallbacks. The
+index builder converts a loaded document into a SteamID index for the sync policy.
 
 Source loading and snapshot handling retain the original **bytes**, so the
 snapshot can be an exact replica of the upstream file (including CRLF, escapes,
@@ -1149,7 +1149,9 @@ def _allowed_download_url(source: str, candidate: str) -> bool:
     job contact an unrelated host. Allow the source's HTTPS origin, plus
     ``raw.githubusercontent.com`` only when the source origin is
     ``api.github.com``. Reject userinfo so the response cannot supply Basic
-    credentials.
+    credentials. This checks the initial URL only; the redirect handler permits
+    redirects to other HTTPS hosts while stripping credential headers on an
+    origin change.
     """
     if len(candidate) > _MAX_URL_PARSE_CHARS or http_scheme(candidate) != "https":
         return False

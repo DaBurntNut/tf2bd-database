@@ -1,8 +1,8 @@
 """Helpers for the TF2BD playerlist file format.
 
-This module normalizes SteamIDs, reads and writes playerlist JSON, validates
-entries, sorts players, and orders attributes. It does not load the Vorobey
-hackerpolice list.
+This module normalizes SteamIDs, reads and serializes playerlist JSON,
+validates entries, sorts players, and orders attributes. It does not load the
+Vorobey hackerpolice list.
 """
 
 from __future__ import annotations
@@ -107,7 +107,7 @@ MIN_OPAQUE_CREDENTIAL_CHARS = 12
 # The declared TF2BD v3 schema is stricter about SteamID spelling than this
 # runtime parser. It accepts legacy and SteamID64 forms for matching, but a
 # stored value in one of those forms can fail schema validation in the editor.
-# Report this mismatch as a warning; the sync can still normalize the ID.
+# Report this mismatch as a warning; the sync can still normalize the ID for matching.
 SCHEMA_STEAMID = re.compile(r"\[[A-Za-z]:\d:\d+(?::\d+)?\]", re.ASCII)
 SCHEMA_LAST_SEEN_KEYS = frozenset({"player_name", "time"})
 SCHEMA_ENTRY_KEYS = frozenset({"attributes", "last_seen", "proof", "steamid"})

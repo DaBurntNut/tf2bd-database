@@ -36,8 +36,9 @@ class TempDirTestCase(unittest.TestCase):
     """A TestCase with ``self.root``: an empty directory, removed afterward.
 
     Test classes that need a temporary root share this ``setUp`` implementation.
-    Cleanup uses ``addCleanup`` rather than ``tearDown`` so a subclass cannot
-    lose it by forgetting to call ``super()``.
+    Cleanup uses ``addCleanup`` rather than ``tearDown``, so an overriding
+    ``tearDown`` need not call ``super()`` to remove the directory. An overriding
+    ``setUp`` must still call ``super().setUp()`` to register the cleanup.
     """
 
     def setUp(self):
