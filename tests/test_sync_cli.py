@@ -2471,41 +2471,20 @@ class CliTests(TempDirTestCase):
         self.assertIn("--source must not be the same file as --database", stderr)
 
     def test_source_must_not_be_the_snapshot(self):
-        """Reject the snapshot as an upstream source.
+        """Reject snapshot aliases even when a URL precedes the local source.
 
-        Comparing a baseline with itself produces no additions or removals and
-        can prevent the sync from detecting changes in the live upstream list.
+        Comparing a baseline with itself hides upstream removals. Repeated
+        ``--source`` options declare fallbacks, so the guard must inspect local
+        paths after a URL as well as the first source.
         """
         snapshot = self.write_snapshot_fixture(hackerpolice_entry("[U:1:300]"))
         before = snapshot.read_bytes()
-        code, _, stderr = self.run_cli("--source", str(snapshot), "--snapshot", str(snapshot))
-        self.assertEqual(code, 2)
-        self.assertIn("--source must not be the same file as --snapshot", stderr)
-        # The failed run must leave the snapshot baseline unchanged.
-        self.assertEqual(snapshot.read_bytes(), before)
-
-    def test_a_url_listed_first_does_not_excuse_a_later_source_from_the_check(self):
-        """Check every fallback source, including local paths after a URL.
-
-        Repeated ``--source`` options declare fallbacks. URLs cannot alias
-        local files, but the guard must still inspect later sources. If it
-        stopped after the first URL, a later local source that aliases the
-        snapshot could be used after earlier sources fail, comparing the
-        snapshot with itself.
-        """
-        snapshot = self.write_snapshot_fixture(hackerpolice_entry("[U:1:300]"))
-        before = snapshot.read_bytes()
-        code, _, stderr = self.run_cli(
-            "--source",
-            "https://example.invalid/list.json",
-            "--source",
-            str(snapshot),
-            "--snapshot",
-            str(snapshot),
-        )
-        self.assertEqual(code, 2)
-        self.assertIn("--source must not be the same file as --snapshot", stderr)
-        self.assertEqual(snapshot.read_bytes(), before)
+        for prefix in ((), ("--source", "https://example.invalid/list.json")):
+            with self.subTest(preceding_url=bool(prefix)):
+                code, _, stderr = self.run_cli(*prefix, "--source", str(snapshot), "--snapshot", str(snapshot))
+                self.assertEqual(code, 2)
+                self.assertIn("--source must not be the same file as --snapshot", stderr)
+                self.assertEqual(snapshot.read_bytes(), before)
 
     def test_a_broken_snapshot_is_not_reported_as_a_broken_upstream_list(self):
         """Name the snapshot when its JSON has an invalid playerlist shape.
