@@ -722,7 +722,7 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertTrue((self.root / match.group(1)).is_file(), match.group(1))
 
     def test_read_only_checks_gate_the_write_capable_sync_job(self):
-        """Third-party test tools must never run with credentials that can write."""
+        """Gate the sync job on checks that have no write permissions or persisted checkout credentials."""
         jobs = self.jobs()
         self.assertEqual(set(jobs), {"checks", "sync"})
         checks, sync = jobs["checks"], jobs["sync"]

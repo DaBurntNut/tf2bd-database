@@ -69,11 +69,11 @@ class HackerpoliceIndexTests(unittest.TestCase):
         self.assertEqual(index.skipped, 2)
 
     def test_the_title_date_shaped_substring_is_read_from_the_document(self):
-        """The first YYYY-MM-DD-shaped substring in the title is reported.
+        """The first ASCII YYYY-MM-DD-shaped substring in the title is reported.
 
-        The snapshot keeps the source bytes verbatim, so this substring travels
-        with the saved copy. The extractor does not verify that the title uses
-        a fixed format or that the numbers form a calendar date.
+        A refreshed snapshot keeps the source bytes verbatim, so the substring
+        remains in the saved copy. The extractor does not require a fixed title
+        format or verify that the numbers form a calendar date.
         """
         document = {
             "file_info": {"title": "vorobey-hackerpolice - 2026-11-22 15:10:00"},

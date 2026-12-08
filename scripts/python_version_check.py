@@ -155,9 +155,10 @@ def _series_key(series: str) -> tuple[int, ...]:
 def newest_releases(manifest: object) -> dict[str, str]:
     """Map each stable series to its newest patch release.
 
-    Prereleases are skipped: ``stable`` must be exactly ``True``, never merely
-    truthy, so a manifest that ever starts sending strings cannot promote a
-    release candidate into the bot's runtime.
+    Only entries with ``stable`` exactly ``True`` and a valid numeric
+    major.minor.patch version are accepted. Truthy strings and prerelease
+    version spellings are ignored; the checker relies on the manifest's
+    stability flag rather than independently verifying each release.
     """
     if not isinstance(manifest, list):
         raise SyncError("the Python version manifest is not a list")

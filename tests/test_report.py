@@ -2824,7 +2824,7 @@ class DatabaseWarningTests(_ReportInfoMixin, unittest.TestCase):
 
         It must not claim whether unrelated changes were applied or published.
         The report describes computed changes; later workflow steps control
-        publication and qualify the result if one fails.
+        publication and attempt to qualify the result if one fails.
         """
         skipped = "skipped - today's Vorobey hackerpolice list has 1 entry with an unusable SteamID"
         body = render_report(self.info(database_warnings=("one", "two"), demotion_note=skipped))
