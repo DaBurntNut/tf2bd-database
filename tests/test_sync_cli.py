@@ -2948,11 +2948,12 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(sync_module.MAX_SUMMARY_DETAILS, 20)
 
     def test_the_records_passed_between_stages_cannot_be_edited_in_place(self):
-        """Keep policy results and run metadata immutable across stages.
+        """Prevent reassignment of fields on policy and report records.
 
-        The report and pull-request body consume ``Change`` records created by
-        the policy. Each render also reuses the same ``RunInfo``. Frozen records
-        prevent later stages from changing values established earlier in the run.
+        The report consumes ``Change`` records created by the policy and reuses
+        ``RunInfo`` across renders. These assertions verify that frozen
+        dataclasses reject field reassignment; they do not test deep immutability
+        of values supplied by arbitrary callers.
         """
         change = policy_module.Change("[U:1:1]", "n", ("suspicious",), ("cheater",))
         with self.assertRaises(dataclasses.FrozenInstanceError):

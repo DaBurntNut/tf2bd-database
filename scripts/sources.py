@@ -260,8 +260,8 @@ def _document_stamp(document: dict[str, Any]) -> str:
 
     The upstream title usually looks like
     ``vorobey-hackerpolice - 2026-11-22 15:10:00``. This extractor searches
-    any string-valued title for the first ``YYYY-MM-DD`` substring; it does
-    not require that title format or validate whether the numbers form a real
+    any string-valued title for the first ASCII ``YYYY-MM-DD`` substring; it
+    does not require that title format or validate whether the numbers form a real
     calendar date. Missing/non-string values and titles with no such substring
     yield "". The result is a reported upstream claim, not a verified date.
     """
