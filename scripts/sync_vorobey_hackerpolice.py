@@ -850,8 +850,8 @@ def run(args: argparse.Namespace) -> int:
     )
 
     # Print the report before writing the report file, database, or snapshot.
-    # Flush it so piped stdout precedes later stderr outcome logs; stdout failures
-    # are best-effort because CI publishes the same body from --report.
+    # Flush it so piped stdout precedes later stderr outcome logs. Treat stdout
+    # failures as best-effort; the workflow also requests a separate report file.
     with contextlib.suppress(OSError, ValueError):
         print(body, end="", flush=True)
     if args.report:

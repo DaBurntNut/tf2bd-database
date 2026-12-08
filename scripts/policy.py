@@ -285,7 +285,8 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
     without ``racist`` is dropped, even if it has other attributes). Entries
     with an unusable SteamID, missing or empty attributes, or attributes that
     are not a list of strings are left untouched. The CLI validator rejects
-    these shapes and other invalid attributes before writing. On a surviving
+    these shapes and duplicate attributes before applying policy; unknown
+    attribute strings produce warnings. On a surviving
     racist entry, a non-list proof is discarded; a list retains only string
     values that pass the retention rule, even if it also contains non-strings.
     The CLI validator rejects both malformed proof shapes before this function.

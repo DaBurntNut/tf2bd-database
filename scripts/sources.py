@@ -299,6 +299,8 @@ class HackerpoliceIndex:
 
         ``what`` identifies the document in validation errors. The same
         builder handles the live upstream list and the previous snapshot.
+        Duplicate usable IDs keep their first entry; only unusable rows count
+        as skipped.
         """
         entries = document.get("players")
         if not isinstance(entries, list):
