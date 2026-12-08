@@ -19,8 +19,7 @@ updates:
           - "*"
 
   # Track the exact CI-tool versions pinned in pyproject.toml so Dependabot
-  # can propose updates. Without this entry, those pins receive no automated
-  # updates.
+  # can propose updates for them.
   - package-ecosystem: "pip"
     directory: "/"
     schedule:
