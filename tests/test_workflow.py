@@ -338,7 +338,7 @@ class WorkflowContractTests(unittest.TestCase):
         # This callout runs before any publishing step. It must report the
         # demotion refusal without claiming that other changes were published;
         # a later write or publishing step can still fail. The final caution
-        # notice qualifies the report if a publishing step fails.
+        # step attempts to qualify the report if a later step fails.
         saving = [
             index
             for index, name in enumerate(names)

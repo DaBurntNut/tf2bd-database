@@ -733,9 +733,10 @@ class WriteOrderTests(unittest.TestCase):
 class UnusableStdoutTests(TempDirTestCase):
     """A stdout failure must not block the report and database writes tested here.
 
-    The workflow appends the report to the job summary and uses it as the
-    pull-request body when it opens one. The closed-stream case pins that the
-    report file and database are still written despite a failed stdout write.
+    The workflow attempts to append an existing report to the job summary and
+    uses it as the pull-request body when it opens one. The closed-stream case
+    verifies that the report file and database are still written despite a
+    failed stdout write.
     """
 
     def setUp(self):
@@ -2234,9 +2235,9 @@ class CliTests(TempDirTestCase):
     def test_a_database_problem_reaches_the_run_report(self):
         """Pass database validation warnings into the report.
 
-        The workflow includes the report in the job summary and uses it as a
-        pull-request body when one is opened. Rendering is tested separately;
-        this test covers the CLI data flow.
+        The workflow attempts to append an existing report to the job summary
+        and uses it as a pull-request body when one is opened. Rendering is
+        tested separately; this test covers the CLI data flow.
         """
         self.database.write_text(
             dumps(

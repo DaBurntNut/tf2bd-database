@@ -747,9 +747,9 @@ class RunInfo:
     # Report the snapshot path actually used.
     snapshot_path: Path | None = None
     # Problems validate() found in the database. Warnings only -- an error
-    # aborts the run before a report is ever rendered. The workflow shows this
-    # report in the job summary and uses it as a PR body when one is opened;
-    # validation warnings are also logged by the sync CLI.
+    # aborts the run before a report is rendered. The workflow attempts to
+    # append an existing report to the job summary and uses it as a PR body
+    # when one is opened; the sync CLI also logs validation warnings.
     database_warnings: tuple[str, ...] = ()
     # Problem count for each retained warning, aligned with database_warnings.
     # A grouped warning may represent several entries in one message.
