@@ -477,7 +477,7 @@ def _redact_encoded_query_pairs(value: str) -> str:
     """Redact query-shaped pairs after bounded decoding of each field name.
 
     This pass uses ``?``, ``#``, ``&``, and ``;`` as field boundaries rather
-    than relying on the backward scan used for key-value text elsewhere.
+    than the incremental field-name scan used for other key-value text.
     """
     parts: list[str] = []
     copied_through = 0

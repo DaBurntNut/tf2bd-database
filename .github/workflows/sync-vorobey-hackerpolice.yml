@@ -148,7 +148,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Always check out the default branch; manual dispatch may start from another ref.
+          # Check out the default branch explicitly, matching the job's ref gate.
           ref: ${{ github.event.repository.default_branch }}
           # Do not persist the checkout token in Git config. On push events,
           # the snapshot-review step configures gh as a credential helper before
@@ -185,8 +185,9 @@ jobs:
 
           # The remote default branch may advance while this run is queued.
           # Fetch only the event commits so the comparison covers this push.
-          # Checkout credentials are disabled; configure authentication for
-          # this fetch only after both event SHAs have been validated.
+          # Checkout credentials are disabled. Configure authentication after
+          # validating both event SHAs; the Git helper remains configured for
+          # later steps in this job.
           gh auth setup-git --hostname github.com
           if ! git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" "$PUSH_AFTER"; then
             review_required "Could not fetch both ends of this push; stopping for maintainer review."
@@ -291,7 +292,7 @@ jobs:
 
       - name: Open or update pull request
         id: pr
-        # A failed automatic PR attempt is handled by the fallback step below.
+        # Allow failure so the fallback step can try to publish the branch.
         continue-on-error: true
         # Publish only after sync succeeds and reports changes.
         if: steps.sync.outcome == 'success' && steps.sync.outputs.changed == 'true' && env.MODE != 'commit'

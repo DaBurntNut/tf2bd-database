@@ -966,7 +966,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         self.assertIn(f"Fetched from: `{source}`", line)
 
     def test_report_never_emits_raw_html(self):
-        """Markdown previews that escape HTML would show the tag as literal text."""
+        """The report must not use raw HTML line-break tags between evidence links."""
         change = Change("[U:1:1]", "a", ("suspicious",), ("cheater",), ("https://x/1", "https://x/2"))
         report = render_report(self.info([change], removed_upstream=("[U:1:2]",)))
         self.assertNotIn("<br>", report)

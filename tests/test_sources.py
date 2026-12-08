@@ -1437,7 +1437,7 @@ class SourceFetchTests(unittest.TestCase):
             self.assertIn("example.invalid", redacted)
 
     def test_an_oversized_database_is_refused_not_read_into_memory(self):
-        """An oversized file must be refused cleanly, not cause a MemoryError."""
+        """Reject a file larger than the configured database limit."""
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "big.json"
             path.write_bytes(b"{}" + b" " * 32)
@@ -1449,7 +1449,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("larger than the", str(raised.exception))
 
     def test_an_oversized_snapshot_is_refused_not_read_into_memory(self):
-        """And the refusal names the path redacted: it goes into a public log."""
+        """Reject an oversized snapshot without exposing credentials in its path."""
         secret = "OVERSIZE_PATH_SECRET"
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / f"big-snapshot?access_token={secret}.json"
@@ -2316,11 +2316,11 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(sources.http_scheme(unicode_at_limit + "y"), "")
 
     def test_a_source_url_of_exactly_the_parse_limit_is_still_fetched(self):
-        """The redactor stops at this length; the fetch gate must agree.
+        """The redactor and fetch gate must accept the same URL-length boundary.
 
-        ``redact_url`` is already pinned at the boundary, but the download
-        itself is a separate check against the same constant: one character
-        out and the sync refuses a source it is supposed to accept.
+        ``redact_url`` is already pinned at the boundary, but downloading
+        uses a separate check against the same constant. This test accepts
+        a URL at the limit and rejects one character beyond it.
         """
         head = "https://ok.invalid/p?x="
         at_limit = head + "y" * (sources._MAX_URL_PARSE_CHARS - len(head))
