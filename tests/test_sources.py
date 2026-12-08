@@ -1468,8 +1468,8 @@ class SourceFetchTests(unittest.TestCase):
 
         An embedded NUL is reported as a read error by both readers. A snapshot
         path containing an unencodable surrogate is treated as a missing
-        baseline, and the path-alias check returns false for the NUL path.
-        None of these cases should propagate a ValueError to the caller.
+        baseline. The path-alias check refuses the NUL path rather than
+        assuming it is distinct. None of these cases propagates ValueError.
         """
         bad = "a\x00b.json"
         with self.assertRaises(PlayerListError):
@@ -1478,7 +1478,8 @@ class SourceFetchTests(unittest.TestCase):
             sources._read_bytes(bad)
         # Treat an unrepresentable path as a missing snapshot.
         self.assertIsNone(sources.load_snapshot(Path("x\ud800.json")))
-        self.assertFalse(sync_module._same_file(Path(bad), Path("x")))
+        with self.assertRaisesRegex(sources.SyncError, "cannot verify"):
+            sync_module._same_file(Path(bad), Path("x"))
 
     def test_redact_url_keeps_a_url_on_one_line(self):
         """Control characters in a source URL must not create additional report lines.

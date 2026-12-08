@@ -210,7 +210,12 @@ def _write_failure_summary(message: str, details: Sequence[str] = (), *, protect
     if not path:
         return
     summary_path = Path(path)
-    if any(_same_file(summary_path, protected) for protected in protected_paths):
+    try:
+        if any(_same_file(summary_path, protected) for protected in protected_paths):
+            return
+    except SyncError:
+        # A failure summary must not risk appending to an input when alias
+        # verification itself fails.
         return
     # Diagnostics may contain source/database values; render them as bounded,
     # redacted inline code so their content cannot become Markdown syntax.
@@ -454,14 +459,21 @@ def _log_outcome(changes: list[Change], path: Path, *, modified: bool, dry_run: 
 
 
 def _same_file(first: Path, second: Path) -> bool:
-    """Return whether two paths resolve to the same location or existing file."""
+    """Compare resolved paths and existing inodes, failing closed on lookup errors."""
     try:
         if first.resolve() == second.resolve():
             return True
-        return first.exists() and second.exists() and first.samefile(second)
-    except OSError, ValueError, RuntimeError:
-        # Treat path-resolution failures as non-aliases; later file operations report unusable paths.
-        return False
+        try:
+            first_status = first.stat()
+        except FileNotFoundError:
+            first_status = None
+        try:
+            second_status = second.stat()
+        except FileNotFoundError:
+            second_status = None
+        return first_status is not None and second_status is not None and os.path.samestat(first_status, second_status)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise SyncError("cannot verify whether output and input paths refer to the same file") from exc
 
 
 def _local_source_paths(args: argparse.Namespace) -> list[Path]:

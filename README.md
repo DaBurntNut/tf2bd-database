@@ -248,6 +248,8 @@ than from the raw totals, so the line can never contradict itself.
   temporary file. These are separate atomic writes, not a multi-file transaction.
 - **Step-output safety** — `$GITHUB_OUTPUT` cannot alias an input or output file,
   and its real append happens before the report, database or snapshot is written.
+  Path-alias checks stop the run if they cannot verify a path; they cannot prevent
+  another process from changing paths after the check.
   If the runner's output file fails during the append, the run cannot leave an
   unpublished database or snapshot change behind.
 - **Checked changes** — the `pull_request` path filter selects ruff,

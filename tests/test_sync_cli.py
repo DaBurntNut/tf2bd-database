@@ -428,25 +428,50 @@ class UntouchedPathTests(TempDirTestCase):
         os.link(first, second)
         self.assertTrue(sync_module._same_file(first, second))
 
-    def test_same_file_treats_a_stat_error_as_different_files(self):
+    def test_same_file_refuses_a_stat_error_instead_of_assuming_distinct_files(self):
         first, second = self.root / "a.json", self.root / "b.json"
         first.write_text("{}", encoding="utf-8")
-        second.write_text("{}", encoding="utf-8")
-        with mock.patch("os.path.samefile", side_effect=OSError("no such file")):
-            self.assertFalse(sync_module._same_file(first, second))
+        os.link(first, second)
+        with (
+            mock.patch("os.path.samestat", side_effect=OSError("lookup failed")),
+            self.assertRaisesRegex(SyncError, "cannot verify"),
+        ):
+            sync_module._same_file(first, second)
         self.assertTrue(sync_module._same_file(first, first))
 
-    def test_same_file_treats_a_symlink_loop_as_different_files(self):
-        """Treat a symlink loop as non-aliasing instead of raising.
+    def test_same_file_checks_missing_paths_and_refuses_failed_stat(self):
+        existing = self.root / "a.json"
+        existing.write_text("{}", encoding="utf-8")
+        missing = self.root / "missing.json"
+        self.assertFalse(sync_module._same_file(existing, missing))
+        self.assertFalse(sync_module._same_file(missing, existing))
+        with (
+            mock.patch.object(Path, "stat", side_effect=PermissionError("denied")),
+            self.assertRaisesRegex(SyncError, "cannot verify"),
+        ):
+            sync_module._same_file(existing, missing)
 
-        ``Path.resolve()`` can raise ``RuntimeError`` for a loop, not only
-        ``OSError``. Both resolutions happen inside ``_same_file``; the helper
-        must catch that failure and return ``False`` for each path pair.
-        """
+    def test_failed_alias_verification_stops_before_writing_files(self):
+        database = self.root / "database.json"
+        database.write_text(dumps({"players": []}), encoding="utf-8")
+        before = database.read_bytes()
+        with (
+            mock.patch.object(sync_module, "_same_file", side_effect=SyncError("cannot verify")),
+            mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(database)}),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            code = main(["--database", str(database), "--snapshot", str(self.root / "snapshot.json")])
+        self.assertEqual(code, 2)
+        self.assertIn("cannot verify", stderr.getvalue())
+        self.assertEqual(database.read_bytes(), before)
+        self.assertFalse((self.root / "snapshot.json").exists())
+
+    def test_same_file_refuses_a_symlink_loop(self):
         loop = self.root / "loop.json"
         os.symlink(loop, loop)
-        self.assertFalse(sync_module._same_file(loop, self.root / "other.json"))
-        self.assertFalse(sync_module._same_file(self.root / "other.json", loop))
+        for first, second in ((loop, self.root / "other.json"), (self.root / "other.json", loop)):
+            with self.subTest(first=first), self.assertRaisesRegex(SyncError, "cannot verify"):
+                sync_module._same_file(first, second)
 
     def test_a_symlink_loop_on_any_path_is_never_a_traceback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1132,6 +1157,17 @@ class FailureSummaryTests(unittest.TestCase):
             self.assertTrue(unwritable.is_dir())
             self.assertEqual(list(unwritable.iterdir()), [])
             self.assertEqual(list(Path(tmp).iterdir()), [unwritable])
+
+    def test_failure_summary_is_not_written_when_alias_checks_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            summary.write_text("original", encoding="utf-8")
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}),
+                mock.patch.object(sync_module, "_same_file", side_effect=SyncError("cannot verify")),
+            ):
+                sync_module._write_failure_summary("failed", protected_paths=(Path(tmp) / "input.json",))
+            self.assertEqual(summary.read_text(encoding="utf-8"), "original")
 
     def test_a_failure_with_no_detail_lines_still_says_why(self):
         """Include the primary error when no itemized details are available.
