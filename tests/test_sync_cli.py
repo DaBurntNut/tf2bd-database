@@ -2063,9 +2063,10 @@ class CliTests(TempDirTestCase):
         self.assertIn("snapshot_removed=0", lines)
 
     def test_concurrent_runs_never_corrupt_the_files(self):
-        # Run four processes against the same database and snapshot. Unique temp
-        # files and atomic replacements must leave each output complete. The last
-        # replacement for each path may win, but concurrent writes must not mix bytes.
+        # Run four processes against the same inputs, then check their exit codes,
+        # the final database entry and snapshot bytes, and temporary-file cleanup.
+        # This does not observe intermediate states or test concurrent runs with
+        # different source data.
         script = Path(__file__).resolve().parents[1] / "scripts" / "sync_vorobey_hackerpolice.py"
         argv = [
             sys.executable,

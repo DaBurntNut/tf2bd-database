@@ -952,7 +952,7 @@ class WorkflowContractTests(unittest.TestCase):
     def test_a_noop_or_direct_commit_closes_a_stale_bot_pull_request(self):
         """A no-op or direct commit makes any previously opened bot PR stale.
 
-        Merging it later would undo a manual fix or newer upstream state. The
+        Merging it later could undo a manual fix or newer upstream state. The
         cleanup must not fire on a dry run, and must not turn a clean sync red
         if the token cannot manage pull requests. Check both the exact gate and
         the command that finds and closes the stale request.

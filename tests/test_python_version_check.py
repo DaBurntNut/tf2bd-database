@@ -1247,8 +1247,9 @@ class FailureToWriteTests(_support.TempDirTestCase):
     def test_a_dead_stdout_does_not_cost_a_finished_check_its_exit_code(self):
         """A closed stdout pipe must not change a completed check's exit status.
 
-        The workflow reads the summary from ``--report``, so the file remains
-        available even when stdout cannot accept the duplicate display.
+        The workflow writes its summary to ``--report`` before printing it.
+        This test checks the exit status with a closed stream; it does not
+        exercise or verify the report file.
         """
         dead = io.StringIO()
         dead.close()

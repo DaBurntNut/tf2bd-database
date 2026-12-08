@@ -332,10 +332,10 @@ def added_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) -> s
 def removed_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) -> set[str]:
     """IDs in the previous snapshot but absent from the current usable index.
 
-    This set -- and only this set -- may be demoted in the Garou database.
-    IDs absent from both indexes are not in it, regardless of how a matching
-    local entry was created; IDs added upstream since the snapshot are not in
-    it either.
+    The sync CLI uses this set as its pool of demotion candidates; eligibility
+    and safety checks can further restrict which entries are changed. IDs absent
+    from both indexes are not in it, regardless of how a matching local entry
+    was created; IDs added upstream since the snapshot are not in it either.
     """
     return previous.by_steamid.keys() - current.by_steamid.keys()
 
