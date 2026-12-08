@@ -62,7 +62,7 @@ def fetcher(manifest_body: bytes, **tools: bytes):
     """A fetch function answering the manifest and each tool URL from memory."""
 
     def fetch(url: str) -> bytes:
-        if url == MANIFEST_URL:
+        if url in (MANIFEST_URL, checker.MANIFEST_RAW_URL):
             return manifest_body
         for name, body in tools.items():
             if f"/{name}/" in url:
@@ -529,6 +529,28 @@ class BadInputTests(unittest.TestCase):
 
         self.assertEqual(checker.fetch_manifest(fetch), json.loads(content))
         self.assertEqual(seen, [checker.MANIFEST_URL, checker.MANIFEST_RAW_URL])
+
+    def test_unusable_direct_manifest_uses_the_valid_raw_mirror(self):
+        content = manifest("3.14.10")
+        for unusable in (b"[]", b'"not a manifest"', manifest("3.15.0", stable=False)):
+            with self.subTest(body=unusable):
+                self.assert_manifest_download_fallback(unusable, checker.MANIFEST_RAW_URL, content)
+
+    def test_unusable_direct_manifest_and_mirror_fail_closed(self):
+        responses = {checker.MANIFEST_URL: b"[]", checker.MANIFEST_RAW_URL: b"[]"}
+        with self.assertRaisesRegex(SyncError, "no stable releases"):
+            checker.fetch_manifest(responses.__getitem__)
+
+    def test_unavailable_api_and_unusable_mirror_preserve_the_api_failure(self):
+        def fetch(url):
+            if url == checker.MANIFEST_URL:
+                raise SyncError("GitHub API unavailable")
+            self.assertEqual(url, checker.MANIFEST_RAW_URL)
+            return b"[]"
+
+        with self.assertRaisesRegex(SyncError, "GitHub API unavailable") as caught:
+            checker.fetch_manifest(fetch)
+        self.assertIsInstance(caught.exception.__cause__, SyncError)
 
     def test_a_large_manifest_uses_its_allowed_download_url(self):
         """The Contents API stops embedding base64 after its file-size threshold."""

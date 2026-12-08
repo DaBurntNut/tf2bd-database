@@ -307,18 +307,23 @@ def fetch_manifest(fetch: Fetch) -> object:
     candidates must contain at least one usable stable release. An untrusted
     download URL must match the API's HTTPS origin or the allowed GitHub raw
     origin before fetching; subsequent HTTPS redirects may use other hosts.
+    If a direct API response is unavailable or unusable, the raw mirror must
+    also contain at least one usable stable release before it is accepted.
     """
     try:
         document = _decode_json(fetch(MANIFEST_URL), MANIFEST_URL)
+        if not isinstance(document, dict):
+            newest_releases(document)
+            return document
     except SyncError as api_error:
-        # The raw mirror is an independent fallback when the API itself is
-        # unavailable or returns an unreadable response.
+        # Validate the mirror as well: syntactically valid JSON can still be
+        # unusable as a version manifest.
         try:
-            return _decode_json(fetch(MANIFEST_RAW_URL), MANIFEST_RAW_URL)
+            mirror = _decode_json(fetch(MANIFEST_RAW_URL), MANIFEST_RAW_URL)
+            newest_releases(mirror)
+            return mirror
         except SyncError as raw_error:
             raise api_error from raw_error
-    if not isinstance(document, dict):
-        return document
 
     # Small Contents API files arrive as a base64 envelope. If its payload is
     # malformed, continue to the URL fallbacks rather than treating the
