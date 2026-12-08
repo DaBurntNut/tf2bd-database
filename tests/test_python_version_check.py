@@ -83,11 +83,6 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(decision.target, "3.14")
         self.assertTrue(decision.upgrade)
 
-    def test_one_unsupported_tool_blocks_the_upgrade(self):
-        decision = self.gather(["3.12.16", "3.14.10"], ["3.12", "3.14"], ["3.12"])
-        self.assertIsNone(decision.target)
-        self.assertFalse(decision.upgrade)
-
     def test_target_selection_skips_unsupported_series_and_falls_back_to_common_support(self):
         """Choose the newest common target, whether that means skipping or falling back."""
         releases = ["3.12.16", "3.13.9", "3.14.10"]
@@ -100,15 +95,11 @@ class DecisionTests(unittest.TestCase):
                 decision = self.gather(releases, ruff, mypy)
                 self.assertEqual(decision.target, expected)
 
-    def test_each_verdict_says_what_that_tool_claimed_about_the_measured_series(self):
-        """Verify per-tool verdicts separately from the selected target.
-
-        The tests above check ``target``, but do not verify the individual tool
-        results used to render the report. The table could show inverted or
-        duplicated verdicts while the selected target remained correct.
-        """
+    def test_one_unsupported_tool_blocks_the_upgrade_and_has_its_own_verdict(self):
+        """Check both the blocked decision and the per-tool report verdicts."""
         decision = self.gather(["3.12.16", "3.14.10"], ["3.12", "3.14"], ["3.12"])
         self.assertIsNone(decision.target)
+        self.assertFalse(decision.upgrade)
         self.assertEqual(
             {verdict.name: verdict.supported for verdict in decision.verdicts},
             {"ruff": True, "mypy": False},
@@ -1106,7 +1097,7 @@ class CommandLineTests(unittest.TestCase):
         opened = []
         with (
             mock.patch.dict(os.environ, {}, clear=True),
-            mock.patch.object(checker.sync, "_open_github_output", side_effect=lambda p: opened.append(p)),
+            mock.patch.object(checker.sync, "_open_github_output", side_effect=opened.append),
         ):
             checker._write_outputs(checker.Decision("3.12", "3.12", None, None, (), {}))
         self.assertEqual(opened, [], "nothing may be opened when $GITHUB_OUTPUT is unset")
