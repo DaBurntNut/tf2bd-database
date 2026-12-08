@@ -193,18 +193,17 @@ def _open_github_output(path: str) -> TextIO:
 
 
 def _write_failure_summary(message: str, details: Sequence[str] = (), *, protected_paths: Sequence[Path] = ()) -> None:
-    """Put the reason a failed sync stopped on the run's summary page.
+    """Attempt to append the failure reason to the job summary.
 
-    When ``$GITHUB_STEP_SUMMARY`` is set, the workflow appends the report only
-    if the report file exists. A sync can fail before creating that file, so
-    this helper puts the diagnostic on the job summary instead of leaving it
-    only in the step log.
+    The workflow appends the report only if its file exists. When
+    ``$GITHUB_STEP_SUMMARY`` is set, this helper attempts to add a diagnostic
+    even if the sync failed before creating the report. It skips the append if
+    the summary aliases a protected path or alias verification fails. Expected
+    output-path and write errors are suppressed so a second I/O failure does not
+    replace the original diagnostic.
+
     A later failure may occur after an earlier output was written, so the note
     says only that some outputs may already have been written.
-
-    Suppress expected output-path and write errors: this runs while the
-    process is already failing, and a second I/O failure must not replace the
-    original diagnostic with a worse one.
     """
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not path:

@@ -1201,10 +1201,11 @@ def _document_from(raw: bytes, source: str) -> tuple[dict[str, Any], bytes] | No
 def _resolve_indirect_document(document: dict[str, Any], source: str) -> tuple[dict[str, Any], bytes] | None:
     """Resolve a response that only points at the playerlist file.
 
-    Tried in order: the envelope's inline base64 ``content``, its
-    ``download_url``, and the Git Blob API URL built from its ``sha``. Every
-    strategy yields the file's OWN bytes, so the snapshot stays an exact
-    replica regardless of which one answers.
+    Try the envelope's inline base64 ``content``, its ``download_url``, and
+    the Git Blob API URL built from its ``sha``, in that order. Return the
+    resolved file-content bytes rather than reserializing the parsed document;
+    the snapshot can preserve those bytes exactly. Resolution does not verify
+    that a response matches a separately fetched copy of the upstream file.
     """
     inline = _unwrap_github_contents_envelope(document)
     if inline is not None:
