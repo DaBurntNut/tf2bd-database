@@ -18,6 +18,7 @@ import unicodedata
 import urllib.parse
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, TypedDict, cast
 
@@ -1111,6 +1112,18 @@ def _reject_out_of_range_float(text: str) -> float:
     return value
 
 
+def _reject_lossy_database_float(text: str) -> float:
+    """Reject a database number unless its serialized numeric value can be verified."""
+    value = _reject_out_of_range_float(text)
+    try:
+        unchanged = Decimal(text) == Decimal(repr(value))
+    except InvalidOperation:
+        unchanged = False
+    if not unchanged:
+        raise _StrictJSONError(f"{_shown(text)} cannot be preserved as a JSON number")
+    return value
+
+
 def _parse_json_int(text: str) -> int:
     """Parse a JSON integer with a project cap and the interpreter's own limit."""
     digits = text.removeprefix("-")
@@ -1134,15 +1147,17 @@ def _reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     return seen
 
 
-def strict_json_loads(raw: str | bytes) -> Any:
+def strict_json_loads(raw: str | bytes, *, preserve_float_values: bool = False) -> Any:
     """Parse JSON, rejecting nonstandard numbers, duplicate keys, and long integers.
 
     The standard library accepts ``NaN``/``Infinity``, turns overflowing floats
     into infinity, and lets duplicate keys silently discard earlier values.
     This parser rejects those constants, overflowing floats, duplicate keys,
-    and integer tokens over the project's fixed digit ceiling. Finite float
-    tokens still use Python's normal conversion, including rounding and
-    underflow to zero.
+    and integer tokens over the project's fixed digit ceiling. By default,
+    finite float tokens use Python's normal conversion, including rounding and
+    underflow to zero. With ``preserve_float_values``, reject values that would
+    change numerically when serialized as a Python float, or whose value cannot
+    be compared because its decimal exponent is too large.
 
     JSON syntax errors, duplicate-key rejections, and strict-number rejections
     raise ``ValueError`` (including ``JSONDecodeError``, its subclass). Excessive
@@ -1152,7 +1167,7 @@ def strict_json_loads(raw: str | bytes) -> Any:
     return json.loads(
         raw,
         parse_constant=_reject_constant,
-        parse_float=_reject_out_of_range_float,
+        parse_float=_reject_lossy_database_float if preserve_float_values else _reject_out_of_range_float,
         parse_int=_parse_json_int,
         object_pairs_hook=_reject_duplicates,
     )
@@ -1165,6 +1180,8 @@ def load(path: Path) -> tuple[PlayerList, str]:
     are rejected rather than guessed. A leading UTF-8 BOM is accepted for
     parsing but retained in the returned source text so callers can detect
     that the original file is not in canonical format. ``dumps()`` emits no BOM.
+    Float tokens are rejected if their numeric value would change when
+    serialized or cannot be verified.
     """
     try:
         # Bound reads to regular files and enforce the limit on actual bytes read.
@@ -1179,7 +1196,7 @@ def load(path: Path) -> tuple[PlayerList, str]:
     except UnicodeDecodeError as exc:
         raise PlayerListError(read_error_message(display_path(path), error_reason(exc))) from exc
     try:
-        database = strict_json_loads(original.removeprefix("\ufeff"))
+        database = strict_json_loads(original.removeprefix("\ufeff"), preserve_float_values=True)
     except (RecursionError, ValueError) as exc:
         # Syntax, duplicate-key, and strict-number errors are ValueError;
         # excessive nesting can raise RecursionError; JSONDecodeError is

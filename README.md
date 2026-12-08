@@ -205,9 +205,12 @@ than from the raw totals, so the line can never contradict itself.
   before the requested report, database, or snapshot is written.
 - **Strict JSON** — non-standard `NaN`/`Infinity`, floats that overflow to
   infinity, integer tokens over 4,300 digits, and duplicate keys are rejected;
-  duplicate keys are not silently resolved by keeping the last value. Finite
-  floats retain normal Python conversion behavior, including rounding and
-  underflow to zero. A file that is not UTF-8 is reported as an encoding
+  duplicate keys are not silently resolved by keeping the last value. The
+  database also rejects floating-point values that would change numerically
+  when rewritten, including underflow to zero, and values whose decimal exponent
+  is too large to verify. Upstream and snapshot parsing
+  still uses normal Python float conversion; snapshot bytes are not rewritten
+  from parsed values. A file that is not UTF-8 is reported as an encoding
   problem rather than as invalid JSON. A UTF-8 byte-order mark is accepted;
   when present in an upstream file, its bytes are preserved in the snapshot.
 - **Bounded reads** — remote sources must use HTTPS, and URLs over 4,096

@@ -2639,6 +2639,12 @@ class UnpublishableJsonTests(TempDirTestCase):
         self.assertEqual(self.read("db.json"), database)  # The rejected database must not be rewritten.
         if snapshot is None:
             self.assertFalse((self.root / "snap.json").exists())
+        else:
+            self.assertEqual(self.read("snap.json"), snapshot)
+
+    def test_lossy_database_number_does_not_change_an_existing_snapshot(self):
+        database = '{"players": [], "extra": 1e-999}'
+        self.assert_refused(database=database, upstream=self.UPSTREAM, snapshot=self.UPSTREAM)
 
     def test_unpublishable_database_json_is_refused_without_writing(self):
         """Reject parser extensions and duplicate keys before touching outputs."""
@@ -2646,6 +2652,14 @@ class UnpublishableJsonTests(TempDirTestCase):
             (
                 "number overflows to infinity",
                 '{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"],"last_seen":{"time":1e999}}]}',
+            ),
+            (
+                "number underflows to zero",
+                '{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"],"extra":1e-999}]}',
+            ),
+            (
+                "number loses precision",
+                '{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"],"extra":1.0000000000000000001}]}',
             ),
             (
                 "NaN constant",
