@@ -872,8 +872,9 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
     """Render database validation warnings in the report.
 
     These warnings do not block the sync; errors abort before a report is
-    generated. The workflow appends the report to the job summary even when no
-    pull request is opened, and the sync CLI also logs validation warnings.
+    generated. The workflow attempts to append an existing report to the job
+    summary even when no pull request is opened. The sync CLI also logs
+    validation warnings.
     """
     if not info.database_warnings:
         return []

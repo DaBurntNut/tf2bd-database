@@ -404,10 +404,10 @@ jobs:
           done
 
       - name: Qualify the summary after a post-sync failure
-        # The report is added before publishing and describes the changes the
-        # sync computed. If a later step fails, clarify that the report does not
-        # confirm publication. Keep this last so failure() reflects all earlier
-        # steps.
+        # The report-summary step runs before publishing; when it succeeds,
+        # the report describes the changes the sync computed. If a later step
+        # fails, clarify that the report does not confirm publication. Keep this
+        # last so failure() reflects all earlier steps.
         if: failure() && steps.sync.outcome == 'success'
         run: |
           set -euo pipefail
