@@ -428,25 +428,50 @@ class UntouchedPathTests(TempDirTestCase):
         os.link(first, second)
         self.assertTrue(sync_module._same_file(first, second))
 
-    def test_same_file_treats_a_stat_error_as_different_files(self):
+    def test_same_file_refuses_a_stat_error_instead_of_assuming_distinct_files(self):
         first, second = self.root / "a.json", self.root / "b.json"
         first.write_text("{}", encoding="utf-8")
-        second.write_text("{}", encoding="utf-8")
-        with mock.patch("os.path.samefile", side_effect=OSError("no such file")):
-            self.assertFalse(sync_module._same_file(first, second))
+        os.link(first, second)
+        with (
+            mock.patch("os.path.samestat", side_effect=OSError("lookup failed")),
+            self.assertRaisesRegex(SyncError, "cannot verify"),
+        ):
+            sync_module._same_file(first, second)
         self.assertTrue(sync_module._same_file(first, first))
 
-    def test_same_file_treats_a_symlink_loop_as_different_files(self):
-        """Treat a symlink loop as non-aliasing instead of raising.
+    def test_same_file_checks_missing_paths_and_refuses_failed_stat(self):
+        existing = self.root / "a.json"
+        existing.write_text("{}", encoding="utf-8")
+        missing = self.root / "missing.json"
+        self.assertFalse(sync_module._same_file(existing, missing))
+        self.assertFalse(sync_module._same_file(missing, existing))
+        with (
+            mock.patch.object(Path, "stat", side_effect=PermissionError("denied")),
+            self.assertRaisesRegex(SyncError, "cannot verify"),
+        ):
+            sync_module._same_file(existing, missing)
 
-        ``Path.resolve()`` can raise ``RuntimeError`` for a loop, not only
-        ``OSError``. Both resolutions happen inside ``_same_file``; the helper
-        must catch that failure and return ``False`` for each path pair.
-        """
+    def test_failed_alias_verification_stops_before_writing_files(self):
+        database = self.root / "database.json"
+        database.write_text(dumps({"players": []}), encoding="utf-8")
+        before = database.read_bytes()
+        with (
+            mock.patch.object(sync_module, "_same_file", side_effect=SyncError("cannot verify")),
+            mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(database)}),
+            contextlib.redirect_stderr(io.StringIO()) as stderr,
+        ):
+            code = main(["--database", str(database), "--snapshot", str(self.root / "snapshot.json")])
+        self.assertEqual(code, 2)
+        self.assertIn("cannot verify", stderr.getvalue())
+        self.assertEqual(database.read_bytes(), before)
+        self.assertFalse((self.root / "snapshot.json").exists())
+
+    def test_same_file_refuses_a_symlink_loop(self):
         loop = self.root / "loop.json"
         os.symlink(loop, loop)
-        self.assertFalse(sync_module._same_file(loop, self.root / "other.json"))
-        self.assertFalse(sync_module._same_file(self.root / "other.json", loop))
+        for first, second in ((loop, self.root / "other.json"), (self.root / "other.json", loop)):
+            with self.subTest(first=first), self.assertRaisesRegex(SyncError, "cannot verify"):
+                sync_module._same_file(first, second)
 
     def test_a_symlink_loop_on_any_path_is_never_a_traceback(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -708,9 +733,10 @@ class WriteOrderTests(unittest.TestCase):
 class UnusableStdoutTests(TempDirTestCase):
     """A stdout failure must not block the report and database writes tested here.
 
-    The workflow appends the report to the job summary and uses it as the
-    pull-request body when it opens one. The closed-stream case pins that the
-    report file and database are still written despite a failed stdout write.
+    The workflow attempts to append an existing report to the job summary and
+    uses it as the pull-request body when it opens one. The closed-stream case
+    verifies that the report file and database are still written despite a
+    failed stdout write.
     """
 
     def setUp(self):
@@ -936,11 +962,12 @@ class StepOutputTests(unittest.TestCase):
 
 
 class FailureSummaryTests(unittest.TestCase):
-    """A failed sync needs a diagnostic on the summary page.
+    """Test best-effort failure diagnostics in the job summary.
 
     A sync can stop before creating its report. The workflow appends that
-    report only when it exists, so the failure handler must write the reason
-    and details to the job summary itself.
+    report only when it exists, so the failure handler attempts to append the
+    reason and details separately. Unsafe or unwritable summary paths may
+    prevent that append without replacing the original failure.
     """
 
     def summary_for(self, *players):
@@ -1133,11 +1160,23 @@ class FailureSummaryTests(unittest.TestCase):
             self.assertEqual(list(unwritable.iterdir()), [])
             self.assertEqual(list(Path(tmp).iterdir()), [unwritable])
 
+    def test_failure_summary_is_not_written_when_alias_checks_fail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            summary = Path(tmp) / "summary.md"
+            summary.write_text("original", encoding="utf-8")
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": str(summary)}),
+                mock.patch.object(sync_module, "_same_file", side_effect=SyncError("cannot verify")),
+            ):
+                sync_module._write_failure_summary("failed", protected_paths=(Path(tmp) / "input.json",))
+            self.assertEqual(summary.read_text(encoding="utf-8"), "original")
+
     def test_a_failure_with_no_detail_lines_still_says_why(self):
         """Include the primary error when no itemized details are available.
 
         File-read errors and refused sources can provide a reason without a
-        separate detail list; the job summary must still explain the failure.
+        separate detail list. When the summary is writable, include that reason
+        without adding an empty detail list.
         """
         with tempfile.TemporaryDirectory() as tmp:
             summary = Path(tmp) / "summary.md"
@@ -2027,9 +2066,10 @@ class CliTests(TempDirTestCase):
         self.assertIn("snapshot_removed=0", lines)
 
     def test_concurrent_runs_never_corrupt_the_files(self):
-        # Run four processes against the same database and snapshot. Unique temp
-        # files and atomic replacements must leave each output complete. The last
-        # replacement for each path may win, but concurrent writes must not mix bytes.
+        # Run four processes against the same inputs, then check their exit codes,
+        # the final database entry and snapshot bytes, and temporary-file cleanup.
+        # This does not observe intermediate states or test concurrent runs with
+        # different source data.
         script = Path(__file__).resolve().parents[1] / "scripts" / "sync_vorobey_hackerpolice.py"
         argv = [
             sys.executable,
@@ -2196,9 +2236,9 @@ class CliTests(TempDirTestCase):
     def test_a_database_problem_reaches_the_run_report(self):
         """Pass database validation warnings into the report.
 
-        The workflow includes the report in the job summary and uses it as a
-        pull-request body when one is opened. Rendering is tested separately;
-        this test covers the CLI data flow.
+        The workflow attempts to append an existing report to the job summary
+        and uses it as a pull-request body when one is opened. Rendering is
+        tested separately; this test covers the CLI data flow.
         """
         self.database.write_text(
             dumps(
@@ -2431,41 +2471,20 @@ class CliTests(TempDirTestCase):
         self.assertIn("--source must not be the same file as --database", stderr)
 
     def test_source_must_not_be_the_snapshot(self):
-        """Reject the snapshot as an upstream source.
+        """Reject snapshot aliases even when a URL precedes the local source.
 
-        Comparing a baseline with itself produces no additions or removals and
-        can prevent the sync from detecting changes in the live upstream list.
+        Comparing a baseline with itself hides upstream removals. Repeated
+        ``--source`` options declare fallbacks, so the guard must inspect local
+        paths after a URL as well as the first source.
         """
         snapshot = self.write_snapshot_fixture(hackerpolice_entry("[U:1:300]"))
         before = snapshot.read_bytes()
-        code, _, stderr = self.run_cli("--source", str(snapshot), "--snapshot", str(snapshot))
-        self.assertEqual(code, 2)
-        self.assertIn("--source must not be the same file as --snapshot", stderr)
-        # The failed run must leave the snapshot baseline unchanged.
-        self.assertEqual(snapshot.read_bytes(), before)
-
-    def test_a_url_listed_first_does_not_excuse_a_later_source_from_the_check(self):
-        """Check every fallback source, including local paths after a URL.
-
-        Repeated ``--source`` options declare fallbacks. URLs cannot alias
-        local files, but the guard must still inspect later sources. If it
-        stopped after the first URL, a later local source that aliases the
-        snapshot could be used after earlier sources fail, comparing the
-        snapshot with itself.
-        """
-        snapshot = self.write_snapshot_fixture(hackerpolice_entry("[U:1:300]"))
-        before = snapshot.read_bytes()
-        code, _, stderr = self.run_cli(
-            "--source",
-            "https://example.invalid/list.json",
-            "--source",
-            str(snapshot),
-            "--snapshot",
-            str(snapshot),
-        )
-        self.assertEqual(code, 2)
-        self.assertIn("--source must not be the same file as --snapshot", stderr)
-        self.assertEqual(snapshot.read_bytes(), before)
+        for prefix in ((), ("--source", "https://example.invalid/list.json")):
+            with self.subTest(preceding_url=bool(prefix)):
+                code, _, stderr = self.run_cli(*prefix, "--source", str(snapshot), "--snapshot", str(snapshot))
+                self.assertEqual(code, 2)
+                self.assertIn("--source must not be the same file as --snapshot", stderr)
+                self.assertEqual(snapshot.read_bytes(), before)
 
     def test_a_broken_snapshot_is_not_reported_as_a_broken_upstream_list(self):
         """Name the snapshot when its JSON has an invalid playerlist shape.
@@ -2639,6 +2658,12 @@ class UnpublishableJsonTests(TempDirTestCase):
         self.assertEqual(self.read("db.json"), database)  # The rejected database must not be rewritten.
         if snapshot is None:
             self.assertFalse((self.root / "snap.json").exists())
+        else:
+            self.assertEqual(self.read("snap.json"), snapshot)
+
+    def test_lossy_database_number_does_not_change_an_existing_snapshot(self):
+        database = '{"players": [], "extra": 1e-999}'
+        self.assert_refused(database=database, upstream=self.UPSTREAM, snapshot=self.UPSTREAM)
 
     def test_unpublishable_database_json_is_refused_without_writing(self):
         """Reject parser extensions and duplicate keys before touching outputs."""
@@ -2646,6 +2671,14 @@ class UnpublishableJsonTests(TempDirTestCase):
             (
                 "number overflows to infinity",
                 '{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"],"last_seen":{"time":1e999}}]}',
+            ),
+            (
+                "number underflows to zero",
+                '{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"],"extra":1e-999}]}',
+            ),
+            (
+                "number loses precision",
+                '{"players":[{"steamid":"[U:1:100]","attributes":["suspicious"],"extra":1.0000000000000000001}]}',
             ),
             (
                 "NaN constant",
@@ -2894,11 +2927,12 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(sync_module.MAX_SUMMARY_DETAILS, 20)
 
     def test_the_records_passed_between_stages_cannot_be_edited_in_place(self):
-        """Keep policy results and run metadata immutable across stages.
+        """Prevent reassignment of fields on policy and report records.
 
-        The report and pull-request body consume ``Change`` records created by
-        the policy. Each render also reuses the same ``RunInfo``. Frozen records
-        prevent later stages from changing values established earlier in the run.
+        The report consumes ``Change`` records created by the policy and reuses
+        ``RunInfo`` across renders. These assertions verify that frozen
+        dataclasses reject field reassignment; they do not test deep immutability
+        of values supplied by arbitrary callers.
         """
         change = policy_module.Change("[U:1:1]", "n", ("suspicious",), ("cheater",))
         with self.assertRaises(dataclasses.FrozenInstanceError):

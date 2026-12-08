@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import textwrap
 import tomllib
 import unittest
 from pathlib import Path
@@ -183,11 +184,11 @@ class WorkflowContractTests(unittest.TestCase):
         command line. Other checks guard the input type, expression, and option
         name, but do not verify that the shell passes the variable.
 
-        Deleting either ``$VAR`` line would leave the suite green while the
-        control stopped working. Omitting ``allow_mass_demotion`` would remove
-        the override named in the paused-demotion message. Omitting ``dry_run``
-        could allow a run to write files after a maintainer selected the
-        no-write option.
+        Without this check, deleting either ``$VAR`` line could leave the
+        other checks passing while the control stopped working. Omitting
+        ``allow_mass_demotion`` would remove the override named in the paused-
+        demotion message. Omitting ``dry_run`` could allow a run to write data
+        files after a maintainer selected the no-write option.
         """
         invocation = self.sync_invocation()
         declared = re.findall(
@@ -337,7 +338,7 @@ class WorkflowContractTests(unittest.TestCase):
         # This callout runs before any publishing step. It must report the
         # demotion refusal without claiming that other changes were published;
         # a later write or publishing step can still fail. The final caution
-        # notice qualifies the report if a publishing step fails.
+        # step attempts to qualify the report if a later step fails.
         saving = [
             index
             for index, name in enumerate(names)
@@ -383,10 +384,11 @@ class WorkflowContractTests(unittest.TestCase):
     def test_post_sync_failure_marks_the_report_as_unconfirmed(self):
         """A computed report does not prove that its changes were published.
 
-        The workflow adds the report to the summary before publishing. A later
-        step may fail after an earlier publisher has pushed a branch or opened a
-        pull request, so the final notice must qualify the report and direct the
-        maintainer to inspect the failed step and repository state.
+        The workflow attempts to append an existing report before publishing. A
+        later step may fail after an earlier publisher has pushed a branch or
+        opened a pull request, so the final step attempts to add a notice that
+        qualifies the report and directs the maintainer to inspect the failed
+        step and repository state.
         """
         steps = [step for step in self.workflow.split("\n      - ") if step.startswith("name: ")]
         self.assertGreaterEqual(len(steps), 8, "the workflow stopped parsing into steps")
@@ -397,7 +399,7 @@ class WorkflowContractTests(unittest.TestCase):
         )
         condition = next(line for line in notice.splitlines() if line.strip().startswith("if:"))
         self.assertIn("failure()", condition)
-        self.assertIn("steps.sync.outcome == 'success'", condition, "a failed sync writes its own caution")
+        self.assertIn("steps.sync.outcome == 'success'", condition, "a failed sync attempts its own caution")
         self.assertIn('>> "$GITHUB_STEP_SUMMARY"', notice, "the notice must reach the summary page")
         quoted = [
             line.split('echo "', 1)[1].rsplit('"', 1)[0]
@@ -720,7 +722,7 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertTrue((self.root / match.group(1)).is_file(), match.group(1))
 
     def test_read_only_checks_gate_the_write_capable_sync_job(self):
-        """Third-party test tools must never run with credentials that can write."""
+        """Gate the sync job on checks that have no write permissions or persisted checkout credentials."""
         jobs = self.jobs()
         self.assertEqual(set(jobs), {"checks", "sync"})
         checks, sync = jobs["checks"], jobs["sync"]
@@ -951,7 +953,7 @@ class WorkflowContractTests(unittest.TestCase):
     def test_a_noop_or_direct_commit_closes_a_stale_bot_pull_request(self):
         """A no-op or direct commit makes any previously opened bot PR stale.
 
-        Merging it later would undo a manual fix or newer upstream state. The
+        Merging it later could undo a manual fix or newer upstream state. The
         cleanup must not fire on a dry run, and must not turn a clean sync red
         if the token cannot manage pull requests. Check both the exact gate and
         the command that finds and closes the stale request.
@@ -1444,7 +1446,8 @@ class RepositoryDataTests(unittest.TestCase):
         workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
         self.assertNotIn("git add -A", workflow)
         self.assertNotIn("git add .", workflow)
-        self.assertEqual(workflow.count('git add -- "$DATABASE" "$SNAPSHOT"'), 2)
+        self.assertEqual(workflow.count('git add -- "$DATABASE" "$SNAPSHOT"'), 1)
+        self.assertEqual(workflow.count('git -C "$fallback_dir" add -- "$DATABASE" "$SNAPSHOT"'), 1)
         self.assertNotIn("git add --force", workflow)
         self.assertIn("compare/$BASE_BRANCH...$BOT_BRANCH?expand=1", workflow)
 
@@ -1500,7 +1503,7 @@ class RepositoryDataTests(unittest.TestCase):
             result = subprocess.run(
                 ["bash", "-c", lease_script],
                 cwd=directory,
-                env={**os.environ, "BOT_BRANCH": branch_name},
+                env={**os.environ, "BOT_BRANCH": branch_name, "fallback_dir": str(directory)},
                 capture_output=True,
                 text=True,
                 encoding="utf-8",
@@ -1815,6 +1818,146 @@ class RepositoryDataTests(unittest.TestCase):
         # entries. Keep the skipped share below 1% as a coarse guard against
         # broader upstream-format drift.
         self.assertLess(index.skipped * 100, index.total)  # type: ignore[union-attr]
+
+
+class PublishingFallbackTests(unittest.TestCase):
+    """Exercise the actual fallback shell after a PR action leaves a stale checkout."""
+
+    ROOT = Path(__file__).resolve().parent.parent
+
+    def test_fallback_publishes_the_captured_result_not_the_action_checkout(self):
+        cases = (
+            (
+                "sync-vorobey-hackerpolice.yml",
+                "Save the sync result for fallback publishing",
+                "Push branch and link a manual pull request",
+                "bot/sync",
+                {"database.json": "new database\n", "snapshot/list.json": "new snapshot\n"},
+                {"database.json": "sync-fallback/database.json", "snapshot/list.json": "sync-fallback/snapshot.json"},
+            ),
+            (
+                "python-version-check.yml",
+                "Save the upgrade for fallback publishing",
+                "Push the branch and link a manual pull request",
+                "bot/python",
+                {".github/workflows/sync.yml": "new workflow\n"},
+                {".github/workflows/sync.yml": "python-fallback/workflow.yml"},
+            ),
+        )
+
+        def step(workflow: str, name: str) -> str:
+            return next(part for part in workflow.split("\n      - ") if part.startswith(f"name: {name}\n"))
+
+        def shell(block: str) -> str:
+            return textwrap.dedent(block.split("        run: |\n", 1)[1])
+
+        def run(command: list[str], cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(
+                command, cwd=cwd, env=env, text=True, encoding="utf-8", capture_output=True, timeout=30
+            )
+
+        def git(cwd: Path, *args: str) -> str:
+            result = run(["git", *args], cwd)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout.strip()
+
+        for workflow_name, capture_name, fallback_name, branch, outputs, saved in cases:
+            with self.subTest(workflow=workflow_name), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                remote, checkout, runner = root / "remote.git", root / "checkout", root / "runner"
+                runner.mkdir()
+                git(root, "init", "--bare", str(remote))
+                git(root, "init", str(checkout))
+                git(checkout, "config", "user.name", "test")
+                git(checkout, "config", "user.email", "test@example.invalid")
+                git(checkout, "remote", "add", "origin", str(remote))
+                for name in outputs:
+                    path = checkout / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("base\n", encoding="utf-8")
+                (checkout / "unrelated.txt").write_text("base unrelated\n", encoding="utf-8")
+                git(checkout, "add", ".")
+                git(checkout, "commit", "-m", "base")
+                base = git(checkout, "rev-parse", "HEAD")
+                git(checkout, "push", "origin", "HEAD:refs/heads/main")
+                git(checkout, "push", "origin", f"HEAD:refs/heads/{branch}")
+
+                workflow = (self.ROOT / ".github" / "workflows" / workflow_name).read_text(encoding="utf-8")
+                capture, fallback = step(workflow, capture_name), step(workflow, fallback_name)
+                self.assertLess(workflow.index(capture), workflow.index("      - name: Open "))
+                self.assertIn("steps.pr.outcome == 'failure'", fallback)
+                if workflow_name.startswith("sync-"):
+                    self.assertIn("steps.sync.outcome == 'success'", capture)
+                    self.assertIn("steps.sync.outputs.changed == 'true'", capture)
+                    self.assertIn("env.MODE != 'commit'", capture)
+                else:
+                    self.assertIn("steps.check.outputs.upgrade == 'true'", capture)
+                    self.assertIn("!inputs.dry_run", capture)
+                for name, content in outputs.items():
+                    (checkout / name).write_text(content, encoding="utf-8")
+
+                binary = root / "bin"
+                binary.mkdir()
+                fake_gh = binary / "gh"
+                fake_gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+                fake_gh.chmod(0o755)
+                github_output, summary = runner / "output", runner / "summary"
+                env = {
+                    **os.environ,
+                    "PATH": f"{binary}{os.pathsep}{os.environ['PATH']}",
+                    "RUNNER_TEMP": str(runner),
+                    "GITHUB_WORKSPACE": str(checkout),
+                    "GITHUB_OUTPUT": str(github_output),
+                    "GITHUB_STEP_SUMMARY": str(summary),
+                    "DATABASE": "database.json",
+                    "SNAPSHOT": "snapshot/list.json",
+                    "WORKFLOW": ".github/workflows/sync.yml",
+                    "BOT_BRANCH": branch,
+                    "BASE_BRANCH": "main",
+                    "REPOSITORY": "example/project",
+                    "CURRENT": "3.14",
+                    "TARGET": "3.15",
+                    "FALLBACK_BASE": base,
+                }
+                result = run(["bash", "-e", "-o", "pipefail", "-c", shell(capture)], checkout, env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(github_output.read_text(encoding="utf-8"), f"base={base}\n")
+                for name, captured in saved.items():
+                    self.assertEqual((runner / captured).read_text(encoding="utf-8"), outputs[name])
+
+                # Simulate an action that discarded the working files and left
+                # a stale local bot branch checked out before reporting failure.
+                git(checkout, "reset", "--hard", base)
+                git(checkout, "checkout", "-B", branch)
+                for name in outputs:
+                    (checkout / name).write_text("stale\n", encoding="utf-8")
+                (checkout / "unrelated.txt").write_text("stale unrelated\n", encoding="utf-8")
+                git(checkout, "add", ".")
+                git(checkout, "commit", "-m", "stale action output")
+                (runner / "pull-request-body.md").write_text("review evidence\n", encoding="utf-8")
+
+                # A missing captured file must not publish a stale branch.
+                missing = runner / next(iter(saved.values()))
+                saved_bytes = missing.read_bytes()
+                missing.unlink()
+                before = git(root, "--git-dir", str(remote), "rev-parse", f"refs/heads/{branch}")
+                failed = run(["bash", "-e", "-o", "pipefail", "-c", shell(fallback)], checkout, env)
+                self.assertNotEqual(failed.returncode, 0)
+                self.assertEqual(git(root, "--git-dir", str(remote), "rev-parse", f"refs/heads/{branch}"), before)
+                missing.write_bytes(saved_bytes)
+
+                result = run(["bash", "-e", "-o", "pipefail", "-c", shell(fallback)], checkout, env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                head = git(root, "--git-dir", str(remote), "rev-parse", f"refs/heads/{branch}")
+                self.assertEqual(git(root, "--git-dir", str(remote), "rev-parse", f"{head}^"), base)
+                for name, content in outputs.items():
+                    shown = run(["git", "--git-dir", str(remote), "show", f"{head}:{name}"], root)
+                    self.assertEqual(shown.returncode, 0, shown.stderr)
+                    self.assertEqual(shown.stdout, content)
+                self.assertEqual(git(root, "--git-dir", str(remote), "show", f"{head}:unrelated.txt"), "base unrelated")
+                self.assertIn("compare/main...", summary.read_text(encoding="utf-8"))
+                self.assertEqual(git(checkout, "branch", "--show-current"), branch)
+                self.assertEqual(git(checkout, "worktree", "list", "--porcelain").count("worktree "), 1)
 
 
 if __name__ == "__main__":

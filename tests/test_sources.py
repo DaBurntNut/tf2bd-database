@@ -69,11 +69,11 @@ class HackerpoliceIndexTests(unittest.TestCase):
         self.assertEqual(index.skipped, 2)
 
     def test_the_title_date_shaped_substring_is_read_from_the_document(self):
-        """The first YYYY-MM-DD-shaped substring in the title is reported.
+        """The first ASCII YYYY-MM-DD-shaped substring in the title is reported.
 
-        The snapshot keeps the source bytes verbatim, so this substring travels
-        with the saved copy. The extractor does not verify that the title uses
-        a fixed format or that the numbers form a calendar date.
+        A refreshed snapshot keeps the source bytes verbatim, so the substring
+        remains in the saved copy. The extractor does not require a fixed title
+        format or verify that the numbers form a calendar date.
         """
         document = {
             "file_info": {"title": "vorobey-hackerpolice - 2026-11-22 15:10:00"},
@@ -103,21 +103,17 @@ class HackerpoliceIndexTests(unittest.TestCase):
                     document["file_info"] = file_info
                 self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "")
 
-    def test_date_stamp_uses_the_shape_not_title_layout_or_calendar_validity(self):
-        """Find the first ASCII YYYY-MM-DD shape anywhere, without calendar validation."""
+    def test_date_stamp_uses_ascii_shape_not_title_layout_or_calendar_validity(self):
+        """Find an ASCII YYYY-MM-DD shape anywhere, without calendar validation."""
         cases = (
             ("reformatted title", "Updated list on 2026-11-22 (version 7)", "2026-11-22"),
             ("non-calendar date", "Last update: 2026-02-31", "2026-02-31"),
+            ("non-ASCII digits", "Updated list on \u0662\u0660\u0662\u0666-\u0661\u0661-\u0662\u0662", ""),
         )
         for name, title, expected in cases:
             with self.subTest(name=name):
                 document = {"file_info": {"title": title}, "players": []}
                 self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, expected)
-
-    def test_a_date_uses_ascii_digits(self):
-        title = "Updated list on \u0662\u0660\u0662\u0666-\u0661\u0661-\u0662\u0662"
-        document = {"file_info": {"title": title}, "players": []}
-        self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "")
 
     def test_what_could_not_be_read_is_kept_for_the_reader(self):
         """Unusable rows upstream are named, not just counted.
@@ -1437,7 +1433,7 @@ class SourceFetchTests(unittest.TestCase):
             self.assertIn("example.invalid", redacted)
 
     def test_an_oversized_database_is_refused_not_read_into_memory(self):
-        """An oversized file must be refused cleanly, not cause a MemoryError."""
+        """Reject a file larger than the configured database limit."""
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "big.json"
             path.write_bytes(b"{}" + b" " * 32)
@@ -1449,7 +1445,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("larger than the", str(raised.exception))
 
     def test_an_oversized_snapshot_is_refused_not_read_into_memory(self):
-        """And the refusal names the path redacted: it goes into a public log."""
+        """Reject an oversized snapshot without exposing credentials in its path."""
         secret = "OVERSIZE_PATH_SECRET"
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / f"big-snapshot?access_token={secret}.json"
@@ -1468,8 +1464,8 @@ class SourceFetchTests(unittest.TestCase):
 
         An embedded NUL is reported as a read error by both readers. A snapshot
         path containing an unencodable surrogate is treated as a missing
-        baseline, and the path-alias check returns false for the NUL path.
-        None of these cases should propagate a ValueError to the caller.
+        baseline. The path-alias check refuses the NUL path rather than
+        assuming it is distinct. None of these cases propagates ValueError.
         """
         bad = "a\x00b.json"
         with self.assertRaises(PlayerListError):
@@ -1478,7 +1474,8 @@ class SourceFetchTests(unittest.TestCase):
             sources._read_bytes(bad)
         # Treat an unrepresentable path as a missing snapshot.
         self.assertIsNone(sources.load_snapshot(Path("x\ud800.json")))
-        self.assertFalse(sync_module._same_file(Path(bad), Path("x")))
+        with self.assertRaisesRegex(sources.SyncError, "cannot verify"):
+            sync_module._same_file(Path(bad), Path("x"))
 
     def test_redact_url_keeps_a_url_on_one_line(self):
         """Control characters in a source URL must not create additional report lines.
@@ -2315,11 +2312,11 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(sources.http_scheme(unicode_at_limit + "y"), "")
 
     def test_a_source_url_of_exactly_the_parse_limit_is_still_fetched(self):
-        """The redactor stops at this length; the fetch gate must agree.
+        """The redactor and fetch gate must accept the same URL-length boundary.
 
-        ``redact_url`` is already pinned at the boundary, but the download
-        itself is a separate check against the same constant: one character
-        out and the sync refuses a source it is supposed to accept.
+        ``redact_url`` is already pinned at the boundary, but downloading
+        uses a separate check against the same constant. This test accepts
+        a URL at the limit and rejects one character beyond it.
         """
         head = "https://ok.invalid/p?x="
         at_limit = head + "y" * (sources._MAX_URL_PARSE_CHARS - len(head))

@@ -635,7 +635,7 @@ def _render_removed_table(steamids: Sequence[str], limit: int, sorted_prefix: Se
 
 
 def _with_removed_table(
-    lines: list[str], steamids: Sequence[str], limit: int, sorted_prefix: Sequence[str] | None = None
+    lines: list[str], steamids: Sequence[str], limit: int, sorted_prefix: Sequence[str] | None
 ) -> list[str]:
     """Append the removed-ID table using the row limit selected by the caller."""
     table = _render_removed_table(steamids, limit, sorted_prefix)
@@ -747,9 +747,9 @@ class RunInfo:
     # Report the snapshot path actually used.
     snapshot_path: Path | None = None
     # Problems validate() found in the database. Warnings only -- an error
-    # aborts the run before a report is ever rendered. The workflow shows this
-    # report in the job summary and uses it as a PR body when one is opened;
-    # validation warnings are also logged by the sync CLI.
+    # aborts the run before a report is rendered. The workflow attempts to
+    # append an existing report to the job summary and uses it as a PR body
+    # when one is opened; the sync CLI also logs validation warnings.
     database_warnings: tuple[str, ...] = ()
     # Problem count for each retained warning, aligned with database_warnings.
     # A grouped warning may represent several entries in one message.
@@ -872,8 +872,9 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
     """Render database validation warnings in the report.
 
     These warnings do not block the sync; errors abort before a report is
-    generated. The workflow appends the report to the job summary even when no
-    pull request is opened, and the sync CLI also logs validation warnings.
+    generated. The workflow attempts to append an existing report to the job
+    summary even when no pull request is opened. The sync CLI also logs
+    validation warnings.
     """
     if not info.database_warnings:
         return []
@@ -955,7 +956,7 @@ def _change_table_lines(
     return [headline, "", *_table(header, rows, overflow), ""]
 
 
-def _promotion_lines(promotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE_ROWS, *, database: str) -> list[str]:
+def _promotion_lines(promotions: Sequence[Change], limit: int, *, database: str) -> list[str]:
     """Render the "promoted to cheater" table block.
 
     ``database`` is escaped here: it is derived from a file name, which is
@@ -965,7 +966,7 @@ def _promotion_lines(promotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE
     return _change_table_lines(promotions, limit, PROMOTION_HEADER, _promotion_row, "promoted to `cheater`", database)
 
 
-def _demotion_lines(demotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE_ROWS, *, database: str) -> list[str]:
+def _demotion_lines(demotions: Sequence[Change], limit: int, *, database: str) -> list[str]:
     """Render the "demoted" table block."""
     return _change_table_lines(
         demotions,
@@ -977,12 +978,10 @@ def _demotion_lines(demotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE_R
     )
 
 
-def _removed_proof_lines(
-    demotions: Sequence[Change], limit: int = MAX_REMOVED_PROOF_ROWS, *, database: str
-) -> list[str]:
+def _removed_proof_lines(demotions: Sequence[Change], limit: int, *, database: str) -> list[str]:
     """Render one row per shown value in the "proof removed" table.
 
-    The row limit may be lower than the default 100 when shrinking the body;
+    The row limit may be lower than the usual cap of 100 when shrinking the body;
     an overflow note counts values omitted by the table cap. Only visible rows
     are rendered; hidden values contribute to counts without a temporary row
     list. Demoting cheater+racist retains only single-line values matching the

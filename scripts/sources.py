@@ -260,8 +260,8 @@ def _document_stamp(document: dict[str, Any]) -> str:
 
     The upstream title usually looks like
     ``vorobey-hackerpolice - 2026-11-22 15:10:00``. This extractor searches
-    any string-valued title for the first ``YYYY-MM-DD`` substring; it does
-    not require that title format or validate whether the numbers form a real
+    any string-valued title for the first ASCII ``YYYY-MM-DD`` substring; it
+    does not require that title format or validate whether the numbers form a real
     calendar date. Missing/non-string values and titles with no such substring
     yield "". The result is a reported upstream claim, not a verified date.
     """
@@ -299,6 +299,8 @@ class HackerpoliceIndex:
 
         ``what`` identifies the document in validation errors. The same
         builder handles the live upstream list and the previous snapshot.
+        Duplicate usable IDs keep their first entry; only unusable rows count
+        as skipped.
         """
         entries = document.get("players")
         if not isinstance(entries, list):
@@ -332,16 +334,16 @@ def added_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) -> s
 def removed_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) -> set[str]:
     """IDs in the previous snapshot but absent from the current usable index.
 
-    This set -- and only this set -- may be demoted in the Garou database.
-    IDs absent from both indexes are not in it, regardless of how a matching
-    local entry was created; IDs added upstream since the snapshot are not in
-    it either.
+    The sync CLI uses this set as its pool of demotion candidates; eligibility
+    and safety checks can further restrict which entries are changed. IDs absent
+    from both indexes are not in it, regardless of how a matching local entry
+    was created; IDs added upstream since the snapshot are not in it either.
     """
     return previous.by_steamid.keys() - current.by_steamid.keys()
 
 
 def _parse_document(raw: bytes, source: str) -> dict[str, Any]:
-    """Parse raw bytes as a playerlist document, raising SyncError.
+    """Parse raw bytes as a JSON object, raising SyncError on invalid input.
 
     Decode explicitly here to enforce the tool's UTF-8-only input contract and
     report an encoding error before JSON parsing. The caller retains the byte
@@ -1201,10 +1203,11 @@ def _document_from(raw: bytes, source: str) -> tuple[dict[str, Any], bytes] | No
 def _resolve_indirect_document(document: dict[str, Any], source: str) -> tuple[dict[str, Any], bytes] | None:
     """Resolve a response that only points at the playerlist file.
 
-    Tried in order: the envelope's inline base64 ``content``, its
-    ``download_url``, and the Git Blob API URL built from its ``sha``. Every
-    strategy yields the file's OWN bytes, so the snapshot stays an exact
-    replica regardless of which one answers.
+    Try the envelope's inline base64 ``content``, its ``download_url``, and
+    the Git Blob API URL built from its ``sha``, in that order. Return the
+    resolved file-content bytes rather than reserializing the parsed document;
+    the snapshot can preserve those bytes exactly. Resolution does not verify
+    that a response matches a separately fetched copy of the upstream file.
     """
     inline = _unwrap_github_contents_envelope(document)
     if inline is not None:

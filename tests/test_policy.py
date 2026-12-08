@@ -139,7 +139,8 @@ class MassDemotionGuardTests(unittest.TestCase):
     def test_the_demotion_impact_counts_only_snapshot_baseline_entries(self):
         """An ID outside the snapshot baseline is not a demotion candidate.
 
-        Counting those entries would overstate the guard's local impact.
+        Including those entries in the at-risk denominator would understate
+        the fraction of eligible local entries affected by removals.
         """
         database = {
             "players": [
@@ -421,17 +422,17 @@ class PromoteTests(unittest.TestCase):
 
 
 class RemovedSteamIdsTests(unittest.TestCase):
+    def setUp(self):
+        self.previous = index_of(hackerpolice_entry("[U:1:100]"), hackerpolice_entry("[U:1:200]"))
+        self.current = index_of(hackerpolice_entry("[U:1:200]"), hackerpolice_entry("[U:1:300]"))
+
     def test_removed_is_previous_minus_current(self):
-        previous = index_of(hackerpolice_entry("[U:1:100]"), hackerpolice_entry("[U:1:200]"))
-        current = index_of(hackerpolice_entry("[U:1:200]"), hackerpolice_entry("[U:1:300]"))
         # Only previous-minus-current IDs qualify; new and never-listed IDs do not.
-        self.assertEqual(removed_steamids(previous, current), {"[U:1:100]"})
+        self.assertEqual(removed_steamids(self.previous, self.current), {"[U:1:100]"})
 
     def test_added_is_current_minus_previous(self):
-        previous = index_of(hackerpolice_entry("[U:1:100]"), hackerpolice_entry("[U:1:200]"))
-        current = index_of(hackerpolice_entry("[U:1:200]"), hackerpolice_entry("[U:1:300]"))
-        self.assertEqual(added_steamids(previous, current), {"[U:1:300]"})
-        self.assertEqual(added_steamids(current, current), set())
+        self.assertEqual(added_steamids(self.previous, self.current), {"[U:1:300]"})
+        self.assertEqual(added_steamids(self.current, self.current), set())
 
 
 class DemoteTests(unittest.TestCase):
@@ -565,8 +566,8 @@ class DemoteTests(unittest.TestCase):
         _, changes = self.demote([player("[U:1:200]", ["cheater"], proof=["https://youtu.be/clip"])])
         self.assertEqual(changes[0].removed_proofs, ())
 
-    def test_the_reason_itself_is_never_inspected(self):
-        """The rule checks the prefix, not the content after it.
+    def test_reason_text_is_not_validated_beyond_line_breaks(self):
+        """The rule does not validate reason text beyond checking for line separators.
 
         Unquoted, unterminated or empty reason text still passes if the full
         prefix is present and the value contains no line separator.
@@ -583,6 +584,12 @@ class DemoteTests(unittest.TestCase):
         for separator in ("\n", "\r", "\u2028", "\u0085"):
             with self.subTest(separator=repr(separator)):
                 self.assertFalse(is_racist_proof(prefix + 'legitimate reason"' + separator + 'appended proof "'))
+
+    def test_nonmatching_proof_does_not_scan_for_line_breaks(self):
+        """Reject a nonmatching prefix without scanning the rest of a large proof."""
+        with mock.patch.object(policy, "_LINE_BREAKS") as line_breaks:
+            self.assertFalse(is_racist_proof("unrelated proof " + "x" * 100_000))
+        line_breaks.search.assert_not_called()
 
     def test_is_racist_proof(self):
         self.assertTrue(is_racist_proof('[auto] automatically marked: Racist | reason: "x"'))

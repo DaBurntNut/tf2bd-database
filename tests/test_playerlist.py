@@ -7,6 +7,7 @@ import json
 import tempfile
 import unittest
 import urllib.parse
+from decimal import Decimal
 from pathlib import Path
 from unittest import mock
 
@@ -370,6 +371,15 @@ class StrictJsonTests(unittest.TestCase):
             self.assertIn("out of range for a JSON number", str(caught.exception))
         self.assertEqual(strict_json_loads('{"t": 1.5}'), {"t": 1.5})
         self.assertEqual(strict_json_loads('{"t": 1e-999}'), {"t": 0.0})  # Underflow remains finite.
+
+    def test_database_float_values_must_survive_serialization(self):
+        for token in ("1e-999", "-1e-999", "1.0000000000000000001", "0e999999999999999999999999"):
+            with self.subTest(token=token), self.assertRaisesRegex(ValueError, "cannot be preserved"):
+                strict_json_loads('{"value": ' + token + "}", preserve_float_values=True)
+        for token in ("0.1", "1.5000", "1e2", "5e-324", "-0.0"):
+            with self.subTest(token=token):
+                parsed = strict_json_loads('{"value": ' + token + "}", preserve_float_values=True)
+                self.assertEqual(Decimal(json.dumps(parsed["value"])), Decimal(token))
 
     def test_duplicate_keys_are_refused(self):
         with self.assertRaises(ValueError) as caught:

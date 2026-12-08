@@ -14,9 +14,9 @@ current usable-ID index. IDs outside the previous snapshot are not candidates,
 regardless of how a local entry was created. On a non-dry run, when it is
 safe to advance and ``--no-update-snapshot`` is not set, a missing snapshot
 is created and an existing one is replaced only when its bytes differ from
-the upstream file. The loader decodes a separate UTF-8 view for parsing but
-passes the retained bytes through unchanged, so the snapshot is an exact copy
-of the upstream file rather than a re-serialized document. The workflow can
+the selected source bytes. The loader decodes a separate UTF-8 view for parsing
+but passes the resolved file-content bytes through unchanged; it does not
+independently verify them against another upstream copy. The workflow can
 propose the resulting file changes in a pull request or, on manual dispatch,
 commit them directly to the default branch. A held-back snapshot remains
 unchanged even if other safe database changes are published.
@@ -193,24 +193,28 @@ def _open_github_output(path: str) -> TextIO:
 
 
 def _write_failure_summary(message: str, details: Sequence[str] = (), *, protected_paths: Sequence[Path] = ()) -> None:
-    """Put the reason a failed sync stopped on the run's summary page.
+    """Attempt to append the failure reason to the job summary.
 
-    When ``$GITHUB_STEP_SUMMARY`` is set, the workflow appends the report only
-    if the report file exists. A sync can fail before creating that file, so
-    this helper puts the diagnostic on the job summary instead of leaving it
-    only in the step log.
+    The workflow appends the report only if its file exists. When
+    ``$GITHUB_STEP_SUMMARY`` is set, this helper attempts to add a diagnostic
+    even if the sync failed before creating the report. It skips the append if
+    the summary aliases a protected path or alias verification fails. Expected
+    output-path and write errors are suppressed so a second I/O failure does not
+    replace the original diagnostic.
+
     A later failure may occur after an earlier output was written, so the note
     says only that some outputs may already have been written.
-
-    Suppress expected output-path and write errors: this runs while the
-    process is already failing, and a second I/O failure must not replace the
-    original diagnostic with a worse one.
     """
     path = os.environ.get("GITHUB_STEP_SUMMARY")
     if not path:
         return
     summary_path = Path(path)
-    if any(_same_file(summary_path, protected) for protected in protected_paths):
+    try:
+        if any(_same_file(summary_path, protected) for protected in protected_paths):
+            return
+    except SyncError:
+        # A failure summary must not risk appending to an input when alias
+        # verification itself fails.
         return
     # Diagnostics may contain source/database values; render them as bounded,
     # redacted inline code so their content cannot become Markdown syntax.
@@ -422,9 +426,9 @@ def write_snapshot(path: Path, raw: bytes, *, changed: bool, dry_run: bool) -> N
     """Write the source-file bytes to the snapshot when changed and not in dry-run mode.
 
     The loader parses a separate UTF-8 view but passes the retained file bytes
-    here. This function writes that buffer verbatim instead of serializing the
-    parsed document, preserving the upstream file exactly. As above, whether it
-    changed is the caller's answer, not a second opinion formed here.
+    here. This function writes the supplied buffer verbatim instead of
+    serializing the parsed document. As above, whether it changed is the
+    caller's answer, not a second opinion formed here.
     """
     _write_if_changed(path, raw, changed=changed, dry_run=dry_run)
 
@@ -454,14 +458,21 @@ def _log_outcome(changes: list[Change], path: Path, *, modified: bool, dry_run: 
 
 
 def _same_file(first: Path, second: Path) -> bool:
-    """Return whether two paths resolve to the same location or existing file."""
+    """Compare resolved paths and existing inodes, failing closed on lookup errors."""
     try:
         if first.resolve() == second.resolve():
             return True
-        return first.exists() and second.exists() and first.samefile(second)
-    except OSError, ValueError, RuntimeError:
-        # Treat path-resolution failures as non-aliases; later file operations report unusable paths.
-        return False
+        try:
+            first_status = first.stat()
+        except FileNotFoundError:
+            first_status = None
+        try:
+            second_status = second.stat()
+        except FileNotFoundError:
+            second_status = None
+        return first_status is not None and second_status is not None and os.path.samestat(first_status, second_status)
+    except (OSError, ValueError, RuntimeError) as exc:
+        raise SyncError("cannot verify whether output and input paths refer to the same file") from exc
 
 
 def _local_source_paths(args: argparse.Namespace) -> list[Path]:
@@ -839,8 +850,8 @@ def run(args: argparse.Namespace) -> int:
     )
 
     # Print the report before writing the report file, database, or snapshot.
-    # Flush it so piped stdout precedes later stderr outcome logs; stdout failures
-    # are best-effort because CI publishes the same body from --report.
+    # Flush it so piped stdout precedes later stderr outcome logs. Treat stdout
+    # failures as best-effort; the workflow also requests a separate report file.
     with contextlib.suppress(OSError, ValueError):
         print(body, end="", flush=True)
     if args.report:

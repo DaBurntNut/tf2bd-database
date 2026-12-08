@@ -72,8 +72,7 @@ jobs:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Always the default branch: a manual dispatch may start from another
-          # ref, and the version this proposes to change lives on the default one.
+          # Check out the default branch explicitly, matching the job's ref gate.
           ref: ${{ github.event.repository.default_branch }}
           # Do not persist checkout credentials for the pinned tools and tests.
           # The publishing fallback configures gh as Git's credential helper
@@ -276,6 +275,15 @@ jobs:
             echo "This workflow does not merge the pull request. Review any failed evidence before merging."
           } > "$RUNNER_TEMP/pull-request-body.md"
 
+      - name: Save the upgrade for fallback publishing
+        id: fallback_input
+        if: steps.check.outputs.upgrade == 'true' && !inputs.dry_run
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/python-fallback"
+          cp -- "$WORKFLOW" "$RUNNER_TEMP/python-fallback/workflow.yml"
+          echo "base=$(git rev-parse --verify HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Open a pull request
         id: pr
         if: steps.check.outputs.upgrade == 'true' && !inputs.dry_run
@@ -302,15 +310,15 @@ jobs:
 
       - name: Push the branch and link a manual pull request
         if: steps.check.outputs.upgrade == 'true' && !inputs.dry_run && steps.pr.outcome == 'failure'
-        # Use -B so the branch can be reset if the PR action created it before
-        # failing. Fetch the bot ref explicitly before deriving the lease; the
-        # tracking ref from the default-branch checkout may be missing or stale.
+        # Publish the saved workflow from the original base, even if the PR
+        # action left the checkout on an intermediate branch or reset its files.
         env:
           CURRENT: ${{ steps.pinned.outputs.current }}
           TARGET: ${{ steps.check.outputs.target }}
           REPOSITORY: ${{ github.repository }}
           BASE_BRANCH: ${{ github.event.repository.default_branch }}
           GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
+          FALLBACK_BASE: ${{ steps.fallback_input.outputs.base }}
         run: |
           set -euo pipefail
 
@@ -333,24 +341,21 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Commit the workflow file if it is still changed. If the PR action
-          # already committed it, the branch check below reuses that commit.
-          if [ -n "$(git status --porcelain -- "$WORKFLOW")" ]; then
-            git checkout -B "$BOT_BRANCH"
-            git add -- "$WORKFLOW"
-            git commit -m "Upgrade Python $CURRENT -> $TARGET"
-          fi
-          if ! git rev-parse --verify --quiet "refs/heads/$BOT_BRANCH" > /dev/null; then
-            echo "::error::Nothing was committed to $BOT_BRANCH and no such branch exists - nothing to push."
-            exit 1
-          fi
+          fallback_dir=$(mktemp -d "$RUNNER_TEMP/python-publish.XXXXXX")
+          trap 'git -C "$GITHUB_WORKSPACE" worktree remove --force "$fallback_dir" 2>/dev/null || true' EXIT
+          git worktree add --detach "$fallback_dir" "$FALLBACK_BASE"
+          cp -- "$RUNNER_TEMP/python-fallback/workflow.yml" "$fallback_dir/$WORKFLOW"
+          git -C "$fallback_dir" add -- "$WORKFLOW"
+          git -C "$fallback_dir" commit -m "Upgrade Python $CURRENT -> $TARGET"
+
           # Derive the lease from an explicit fetch; checkout fetches only the default branch.
           expected=''
           if git fetch --quiet origin "+refs/heads/$BOT_BRANCH:refs/remotes/origin/$BOT_BRANCH" 2>/dev/null; then
             expected=$(git rev-parse --verify "refs/remotes/origin/$BOT_BRANCH")
           fi
           # An empty lease requires the remote branch to be absent, so a failed fetch cannot authorize an overwrite.
-          git push --force-with-lease="refs/heads/$BOT_BRANCH:$expected" --set-upstream origin "$BOT_BRANCH"
+          cd "$fallback_dir"
+          git push --force-with-lease="refs/heads/$BOT_BRANCH:$expected" origin "HEAD:refs/heads/$BOT_BRANCH"
 
           {
             echo ""

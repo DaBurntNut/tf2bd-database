@@ -84,15 +84,14 @@ def is_racist_proof(proof: str) -> bool:
 
     The value must contain no recognized line separator and must start at
     character zero with the case-sensitive ``RACIST_PROOF_PREFIX``. Padding
-    is not stripped, and the text after the prefix is not validated; the
-    prefix alone qualifies because it includes the required trailing space.
+    is not stripped, and the text after the prefix is not otherwise validated.
+    The prefix alone qualifies because it includes the required trailing space.
 
     This checks format only. It does not verify authorship, evidence quality,
     or the meaning of the text after the prefix.
     """
-    if _LINE_BREAKS.search(proof):
-        return False
-    return proof.startswith(RACIST_PROOF_PREFIX)
+    # Check the fixed prefix before scanning a potentially large proof value.
+    return proof.startswith(RACIST_PROOF_PREFIX) and _LINE_BREAKS.search(proof) is None
 
 
 def _discarded_proofs(before: Any, kept: list[str]) -> tuple[tuple[str, ...], int]:
@@ -286,7 +285,8 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
     without ``racist`` is dropped, even if it has other attributes). Entries
     with an unusable SteamID, missing or empty attributes, or attributes that
     are not a list of strings are left untouched. The CLI validator rejects
-    these shapes and other invalid attributes before writing. On a surviving
+    these shapes and duplicate attributes before applying policy; unknown
+    attribute strings produce warnings. On a surviving
     racist entry, a non-list proof is discarded; a list retains only string
     values that pass the retention rule, even if it also contains non-strings.
     The CLI validator rejects both malformed proof shapes before this function.

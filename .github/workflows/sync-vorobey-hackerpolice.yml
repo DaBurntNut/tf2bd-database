@@ -17,7 +17,8 @@ on:
     # daily run, not a precise time; nothing here depends on the time of day.
     - cron: "23 5 * * *"
   # For pushes to master, run only when the database or snapshot changes.
-  # A snapshot change stops for review before the sync script runs.
+  # A snapshot change stops this push run for review before the sync script runs;
+  # it does not block later scheduled or manually dispatched runs.
   push:
     branches:
       - master
@@ -111,8 +112,8 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
-      # This local action shares the pinned tool install and full check suite
-      # with the Python-upgrade workflow, so the two gates cannot drift apart.
+      # Share the pinned tool install and check suite with the Python-upgrade
+      # workflow so changes to the suite apply to both gates.
       - name: Run the shared CI check suite
         uses: ./.github/actions/ci-checks
 
@@ -148,7 +149,7 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Always check out the default branch; manual dispatch may start from another ref.
+          # Check out the default branch explicitly, matching the job's ref gate.
           ref: ${{ github.event.repository.default_branch }}
           # Do not persist the checkout token in Git config. On push events,
           # the snapshot-review step configures gh as a credential helper before
@@ -185,8 +186,9 @@ jobs:
 
           # The remote default branch may advance while this run is queued.
           # Fetch only the event commits so the comparison covers this push.
-          # Checkout credentials are disabled; configure authentication for
-          # this fetch only after both event SHAs have been validated.
+          # Checkout credentials are disabled. Configure authentication after
+          # validating both event SHAs; the Git helper remains configured for
+          # later steps in this job.
           gh auth setup-git --hostname github.com
           if ! git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" "$PUSH_AFTER"; then
             review_required "Could not fetch both ends of this push; stopping for maintainer review."
@@ -279,9 +281,19 @@ jobs:
             cat "$RUNNER_TEMP/hackerpolice-sync-report.md" >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Save the sync result for fallback publishing
+        id: fallback_input
+        if: steps.sync.outcome == 'success' && steps.sync.outputs.changed == 'true' && env.MODE != 'commit'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sync-fallback"
+          cp -- "$DATABASE" "$RUNNER_TEMP/sync-fallback/database.json"
+          cp -- "$SNAPSHOT" "$RUNNER_TEMP/sync-fallback/snapshot.json"
+          echo "base=$(git rev-parse --verify HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Open or update pull request
         id: pr
-        # A failed automatic PR attempt is handled by the fallback step below.
+        # Allow failure so the fallback step can try to publish the branch.
         continue-on-error: true
         # Publish only after sync succeeds and reports changes.
         if: steps.sync.outcome == 'success' && steps.sync.outputs.changed == 'true' && env.MODE != 'commit'
@@ -308,6 +320,7 @@ jobs:
           # Pass expressions through the environment instead of interpolating them into shell.
           REPOSITORY: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
+          FALLBACK_BASE: ${{ steps.fallback_input.outputs.base }}
         run: |
           set -euo pipefail
 
@@ -317,26 +330,25 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Commit the database and snapshot if either is still changed. If
-          # the PR action already committed them, reuse that branch's commit.
-          if [ -n "$(git status --porcelain -- "$DATABASE" "$SNAPSHOT")" ]; then
-            git checkout -B "$BOT_BRANCH"
-            # Stage only the two bot-owned outputs; broad adds could include
-            # unrelated files left in the runner's worktree.
-            git add -- "$DATABASE" "$SNAPSHOT"
-            git commit -m "Sync the Vorobey hackerpolice matches"
-          fi
-          if ! git rev-parse --verify --quiet "refs/heads/$BOT_BRANCH" > /dev/null; then
-            echo "::error::Nothing was committed to $BOT_BRANCH and no such branch exists - nothing to push."
-            exit 1
-          fi
+          # The PR action may leave the original checkout on an intermediate
+          # branch or reset its files. Rebuild only this run's saved outputs on
+          # the base checked out before the action, in a separate worktree.
+          fallback_dir=$(mktemp -d "$RUNNER_TEMP/sync-publish.XXXXXX")
+          trap 'git -C "$GITHUB_WORKSPACE" worktree remove --force "$fallback_dir" 2>/dev/null || true' EXIT
+          git worktree add --detach "$fallback_dir" "$FALLBACK_BASE"
+          cp -- "$RUNNER_TEMP/sync-fallback/database.json" "$fallback_dir/$DATABASE"
+          cp -- "$RUNNER_TEMP/sync-fallback/snapshot.json" "$fallback_dir/$SNAPSHOT"
+          git -C "$fallback_dir" add -- "$DATABASE" "$SNAPSHOT"
+          git -C "$fallback_dir" commit -m "Sync the Vorobey hackerpolice matches"
+
           # Fetch the bot ref explicitly and derive its lease; checkout fetches only the default branch.
           expected=''
           if git fetch --quiet origin "+refs/heads/$BOT_BRANCH:refs/remotes/origin/$BOT_BRANCH" 2>/dev/null; then
             expected=$(git rev-parse --verify "refs/remotes/origin/$BOT_BRANCH")
           fi
           # An empty lease requires the remote branch to be absent, so failed fetches cannot authorize overwrites.
-          git push --force-with-lease="refs/heads/$BOT_BRANCH:$expected" --set-upstream origin "$BOT_BRANCH"
+          cd "$fallback_dir"
+          git push --force-with-lease="refs/heads/$BOT_BRANCH:$expected" origin "HEAD:refs/heads/$BOT_BRANCH"
 
           compare_url="https://github.com/$REPOSITORY/compare/$BASE_BRANCH...$BOT_BRANCH?expand=1"
           {
@@ -393,10 +405,10 @@ jobs:
           done
 
       - name: Qualify the summary after a post-sync failure
-        # The report is added before publishing and describes the changes the
-        # sync computed. If a later step fails, clarify that the report does not
-        # confirm publication. Keep this last so failure() reflects all earlier
-        # steps.
+        # The report-summary step runs before publishing; when it succeeds,
+        # the report describes the changes the sync computed. If a later step
+        # fails, clarify that the report does not confirm publication. Keep this
+        # last so failure() reflects all earlier steps.
         if: failure() && steps.sync.outcome == 'success'
         run: |
           set -euo pipefail

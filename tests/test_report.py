@@ -485,7 +485,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         )
 
     def test_the_dry_run_note_is_shown_with_or_without_changes(self):
-        """The report must state the no-write guarantee on either output path."""
+        """State that a dry run does not write the database or snapshot, with or without changes."""
         change = Change("[U:1:1]", "a", ("suspicious",), ("cheater",))
         cases = (("no changes", ()), ("changes", (change,)))
         for name, changes in cases:
@@ -966,7 +966,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         self.assertIn(f"Fetched from: `{source}`", line)
 
     def test_report_never_emits_raw_html(self):
-        """Markdown previews that escape HTML would show the tag as literal text."""
+        """The report must not use raw HTML line-break tags between evidence links."""
         change = Change("[U:1:1]", "a", ("suspicious",), ("cheater",), ("https://x/1", "https://x/2"))
         report = render_report(self.info([change], removed_upstream=("[U:1:2]",)))
         self.assertNotIn("<br>", report)
@@ -2703,10 +2703,10 @@ class UnreadableRowTests(_ReportInfoMixin, unittest.TestCase):
 class DatabaseWarningTests(_ReportInfoMixin, unittest.TestCase):
     """The report includes ``validate()`` warnings for readers.
 
-    The workflow includes this report in the job summary and uses it as the
-    pull-request body when one is opened, so warnings remain visible on runs
-    with no changes to publish. CLI tests separately pin the warning wiring;
-    this class covers rendering.
+    The workflow attempts to append an existing report to the job summary and
+    uses it as the pull-request body when one is opened. The summary can show
+    warnings even when there are no changes to publish. CLI tests separately
+    pin the warning wiring; this class covers rendering.
     """
 
     WARNING = "[U:1:2002] is marked both 'cheater' and 'suspicious'"
@@ -2824,7 +2824,7 @@ class DatabaseWarningTests(_ReportInfoMixin, unittest.TestCase):
 
         It must not claim whether unrelated changes were applied or published.
         The report describes computed changes; later workflow steps control
-        publication and qualify the result if one fails.
+        publication and attempt to qualify the result if one fails.
         """
         skipped = "skipped - today's Vorobey hackerpolice list has 1 entry with an unusable SteamID"
         body = render_report(self.info(database_warnings=("one", "two"), demotion_note=skipped))

@@ -62,7 +62,7 @@ def fetcher(manifest_body: bytes, **tools: bytes):
     """A fetch function answering the manifest and each tool URL from memory."""
 
     def fetch(url: str) -> bytes:
-        if url == MANIFEST_URL:
+        if url in (MANIFEST_URL, checker.MANIFEST_RAW_URL):
             return manifest_body
         for name, body in tools.items():
             if f"/{name}/" in url:
@@ -83,11 +83,6 @@ class DecisionTests(unittest.TestCase):
         self.assertEqual(decision.target, "3.14")
         self.assertTrue(decision.upgrade)
 
-    def test_one_unsupported_tool_blocks_the_upgrade(self):
-        decision = self.gather(["3.12.16", "3.14.10"], ["3.12", "3.14"], ["3.12"])
-        self.assertIsNone(decision.target)
-        self.assertFalse(decision.upgrade)
-
     def test_target_selection_skips_unsupported_series_and_falls_back_to_common_support(self):
         """Choose the newest common target, whether that means skipping or falling back."""
         releases = ["3.12.16", "3.13.9", "3.14.10"]
@@ -100,15 +95,11 @@ class DecisionTests(unittest.TestCase):
                 decision = self.gather(releases, ruff, mypy)
                 self.assertEqual(decision.target, expected)
 
-    def test_each_verdict_says_what_that_tool_claimed_about_the_measured_series(self):
-        """Verify per-tool verdicts separately from the selected target.
-
-        The tests above check ``target``, but do not verify the individual tool
-        results used to render the report. The table could show inverted or
-        duplicated verdicts while the selected target remained correct.
-        """
+    def test_one_unsupported_tool_blocks_the_upgrade_and_has_its_own_verdict(self):
+        """Check both the blocked decision and the per-tool report verdicts."""
         decision = self.gather(["3.12.16", "3.14.10"], ["3.12", "3.14"], ["3.12"])
         self.assertIsNone(decision.target)
+        self.assertFalse(decision.upgrade)
         self.assertEqual(
             {verdict.name: verdict.supported for verdict in decision.verdicts},
             {"ruff": True, "mypy": False},
@@ -529,6 +520,28 @@ class BadInputTests(unittest.TestCase):
 
         self.assertEqual(checker.fetch_manifest(fetch), json.loads(content))
         self.assertEqual(seen, [checker.MANIFEST_URL, checker.MANIFEST_RAW_URL])
+
+    def test_unusable_direct_manifest_uses_the_valid_raw_mirror(self):
+        content = manifest("3.14.10")
+        for unusable in (b"[]", b'"not a manifest"', manifest("3.15.0", stable=False)):
+            with self.subTest(body=unusable):
+                self.assert_manifest_download_fallback(unusable, checker.MANIFEST_RAW_URL, content)
+
+    def test_unusable_direct_manifest_and_mirror_fail_closed(self):
+        responses = {checker.MANIFEST_URL: b"[]", checker.MANIFEST_RAW_URL: b"[]"}
+        with self.assertRaisesRegex(SyncError, "no stable releases"):
+            checker.fetch_manifest(responses.__getitem__)
+
+    def test_unavailable_api_and_unusable_mirror_preserve_the_api_failure(self):
+        def fetch(url):
+            if url == checker.MANIFEST_URL:
+                raise SyncError("GitHub API unavailable")
+            self.assertEqual(url, checker.MANIFEST_RAW_URL)
+            return b"[]"
+
+        with self.assertRaisesRegex(SyncError, "GitHub API unavailable") as caught:
+            checker.fetch_manifest(fetch)
+        self.assertIsInstance(caught.exception.__cause__, SyncError)
 
     def test_a_large_manifest_uses_its_allowed_download_url(self):
         """The Contents API stops embedding base64 after its file-size threshold."""
@@ -1084,7 +1097,7 @@ class CommandLineTests(unittest.TestCase):
         opened = []
         with (
             mock.patch.dict(os.environ, {}, clear=True),
-            mock.patch.object(checker.sync, "_open_github_output", side_effect=lambda p: opened.append(p)),
+            mock.patch.object(checker.sync, "_open_github_output", side_effect=opened.append),
         ):
             checker._write_outputs(checker.Decision("3.12", "3.12", None, None, (), {}))
         self.assertEqual(opened, [], "nothing may be opened when $GITHUB_OUTPUT is unset")
@@ -1234,8 +1247,9 @@ class FailureToWriteTests(_support.TempDirTestCase):
     def test_a_dead_stdout_does_not_cost_a_finished_check_its_exit_code(self):
         """A closed stdout pipe must not change a completed check's exit status.
 
-        The workflow reads the summary from ``--report``, so the file remains
-        available even when stdout cannot accept the duplicate display.
+        The workflow writes its summary to ``--report`` before printing it.
+        This test checks the exit status with a closed stream; it does not
+        exercise or verify the report file.
         """
         dead = io.StringIO()
         dead.close()
@@ -1307,6 +1321,7 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("(running ", body)
         self.assertIn("all 2 tools support 3.14", body)
         self.assertIn("Only the Python version changes", body)
+        self.assertTrue(body.endswith("\n"))
 
     def test_a_hold_says_how_many_tools_are_missing_and_when_it_retries(self):
         body = checker.render_report(self.decide(None, supported=False), "2026-12-01 06:00 UTC")
@@ -1369,9 +1384,6 @@ class ReportTests(unittest.TestCase):
         self.assertIn("all 2 tools support 3.13", body)
         self.assertIn("| Tool | Pinned version | Supports 3.13 |", body)
         self.assertIn("**Upgrading `3.12` -> `3.13`:**", body)
-
-    def test_the_body_ends_with_a_newline(self):
-        self.assertTrue(checker.render_report(self.decide("3.14"), "x").endswith("\n"))
 
 
 class RealRepositoryTests(unittest.TestCase):
