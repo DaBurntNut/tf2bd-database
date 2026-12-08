@@ -17,7 +17,8 @@ on:
     # daily run, not a precise time; nothing here depends on the time of day.
     - cron: "23 5 * * *"
   # For pushes to master, run only when the database or snapshot changes.
-  # A snapshot change stops for review before the sync script runs.
+  # A snapshot change stops this push run for review before the sync script runs;
+  # it does not block later scheduled or manually dispatched runs.
   push:
     branches:
       - master

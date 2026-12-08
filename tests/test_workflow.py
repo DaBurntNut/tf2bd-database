@@ -386,8 +386,9 @@ class WorkflowContractTests(unittest.TestCase):
 
         The workflow attempts to append an existing report before publishing. A
         later step may fail after an earlier publisher has pushed a branch or
-        opened a pull request, so the final notice qualifies the report and
-        directs the maintainer to inspect the failed step and repository state.
+        opened a pull request, so the final step attempts to add a notice that
+        qualifies the report and directs the maintainer to inspect the failed
+        step and repository state.
         """
         steps = [step for step in self.workflow.split("\n      - ") if step.startswith("name: ")]
         self.assertGreaterEqual(len(steps), 8, "the workflow stopped parsing into steps")

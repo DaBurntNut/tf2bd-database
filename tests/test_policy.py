@@ -139,7 +139,8 @@ class MassDemotionGuardTests(unittest.TestCase):
     def test_the_demotion_impact_counts_only_snapshot_baseline_entries(self):
         """An ID outside the snapshot baseline is not a demotion candidate.
 
-        Counting those entries would overstate the guard's local impact.
+        Including those entries in the at-risk denominator would understate
+        the fraction of eligible local entries affected by removals.
         """
         database = {
             "players": [

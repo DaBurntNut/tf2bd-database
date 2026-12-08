@@ -1175,7 +1175,8 @@ class FailureSummaryTests(unittest.TestCase):
         """Include the primary error when no itemized details are available.
 
         File-read errors and refused sources can provide a reason without a
-        separate detail list; the job summary must still explain the failure.
+        separate detail list. When the summary is writable, include that reason
+        without adding an empty detail list.
         """
         with tempfile.TemporaryDirectory() as tmp:
             summary = Path(tmp) / "summary.md"

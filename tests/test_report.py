@@ -485,7 +485,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         )
 
     def test_the_dry_run_note_is_shown_with_or_without_changes(self):
-        """The report must state the no-write guarantee on either output path."""
+        """State that a dry run does not write the database or snapshot, with or without changes."""
         change = Change("[U:1:1]", "a", ("suspicious",), ("cheater",))
         cases = (("no changes", ()), ("changes", (change,)))
         for name, changes in cases:
