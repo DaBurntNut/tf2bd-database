@@ -1321,6 +1321,7 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("(running ", body)
         self.assertIn("all 2 tools support 3.14", body)
         self.assertIn("Only the Python version changes", body)
+        self.assertTrue(body.endswith("\n"))
 
     def test_a_hold_says_how_many_tools_are_missing_and_when_it_retries(self):
         body = checker.render_report(self.decide(None, supported=False), "2026-12-01 06:00 UTC")
@@ -1383,9 +1384,6 @@ class ReportTests(unittest.TestCase):
         self.assertIn("all 2 tools support 3.13", body)
         self.assertIn("| Tool | Pinned version | Supports 3.13 |", body)
         self.assertIn("**Upgrading `3.12` -> `3.13`:**", body)
-
-    def test_the_body_ends_with_a_newline(self):
-        self.assertTrue(checker.render_report(self.decide("3.14"), "x").endswith("\n"))
 
 
 class RealRepositoryTests(unittest.TestCase):
