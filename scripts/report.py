@@ -635,7 +635,7 @@ def _render_removed_table(steamids: Sequence[str], limit: int, sorted_prefix: Se
 
 
 def _with_removed_table(
-    lines: list[str], steamids: Sequence[str], limit: int, sorted_prefix: Sequence[str] | None = None
+    lines: list[str], steamids: Sequence[str], limit: int, sorted_prefix: Sequence[str] | None
 ) -> list[str]:
     """Append the removed-ID table using the row limit selected by the caller."""
     table = _render_removed_table(steamids, limit, sorted_prefix)
@@ -956,7 +956,7 @@ def _change_table_lines(
     return [headline, "", *_table(header, rows, overflow), ""]
 
 
-def _promotion_lines(promotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE_ROWS, *, database: str) -> list[str]:
+def _promotion_lines(promotions: Sequence[Change], limit: int, *, database: str) -> list[str]:
     """Render the "promoted to cheater" table block.
 
     ``database`` is escaped here: it is derived from a file name, which is
@@ -966,7 +966,7 @@ def _promotion_lines(promotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE
     return _change_table_lines(promotions, limit, PROMOTION_HEADER, _promotion_row, "promoted to `cheater`", database)
 
 
-def _demotion_lines(demotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE_ROWS, *, database: str) -> list[str]:
+def _demotion_lines(demotions: Sequence[Change], limit: int, *, database: str) -> list[str]:
     """Render the "demoted" table block."""
     return _change_table_lines(
         demotions,
@@ -978,12 +978,10 @@ def _demotion_lines(demotions: Sequence[Change], limit: int = MAX_CHANGE_TABLE_R
     )
 
 
-def _removed_proof_lines(
-    demotions: Sequence[Change], limit: int = MAX_REMOVED_PROOF_ROWS, *, database: str
-) -> list[str]:
+def _removed_proof_lines(demotions: Sequence[Change], limit: int, *, database: str) -> list[str]:
     """Render one row per shown value in the "proof removed" table.
 
-    The row limit may be lower than the default 100 when shrinking the body;
+    The row limit may be lower than the usual cap of 100 when shrinking the body;
     an overflow note counts values omitted by the table cap. Only visible rows
     are rendered; hidden values contribute to counts without a temporary row
     list. Demoting cheater+racist retains only single-line values matching the
