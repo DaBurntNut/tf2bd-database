@@ -6,9 +6,9 @@
 # note below.
 
 # Pin CI tools here so their versions and tool settings stay together.
-# Dependabot proposes weekly updates (see .github/dependabot.yml), and changes
-# run the same CI checks before merging. These are not runtime dependencies;
-# the sync scripts use only the Python standard library.
+# Dependabot proposes weekly updates (see .github/dependabot.yml). Pull requests
+# changing this file trigger the sync workflow's CI checks. These are not
+# runtime dependencies; the sync scripts use only the Python standard library.
 [dependency-groups]
 ci = [
     "ruff==0.17.6",
