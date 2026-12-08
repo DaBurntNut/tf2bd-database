@@ -103,21 +103,17 @@ class HackerpoliceIndexTests(unittest.TestCase):
                     document["file_info"] = file_info
                 self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "")
 
-    def test_date_stamp_uses_the_shape_not_title_layout_or_calendar_validity(self):
-        """Find the first ASCII YYYY-MM-DD shape anywhere, without calendar validation."""
+    def test_date_stamp_uses_ascii_shape_not_title_layout_or_calendar_validity(self):
+        """Find an ASCII YYYY-MM-DD shape anywhere, without calendar validation."""
         cases = (
             ("reformatted title", "Updated list on 2026-11-22 (version 7)", "2026-11-22"),
             ("non-calendar date", "Last update: 2026-02-31", "2026-02-31"),
+            ("non-ASCII digits", "Updated list on \u0662\u0660\u0662\u0666-\u0661\u0661-\u0662\u0662", ""),
         )
         for name, title, expected in cases:
             with self.subTest(name=name):
                 document = {"file_info": {"title": title}, "players": []}
                 self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, expected)
-
-    def test_a_date_uses_ascii_digits(self):
-        title = "Updated list on \u0662\u0660\u0662\u0666-\u0661\u0661-\u0662\u0662"
-        document = {"file_info": {"title": title}, "players": []}
-        self.assertEqual(sources.HackerpoliceIndex.build(document).stamp, "")
 
     def test_what_could_not_be_read_is_kept_for_the_reader(self):
         """Unusable rows upstream are named, not just counted.
