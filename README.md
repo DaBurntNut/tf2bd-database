@@ -27,8 +27,9 @@ cannot verify the push's snapshot diff, the write-capable sync job stops before
 the sync script runs and writes a maintainer-review notice to the run summary.
 This also prevents a queued run from silently switching to a different baseline.
 When an automatic sync has changes to publish, it tries to open or update a pull
-request. If the automatic pull-request step fails, the fallback tries to
-push the bot branch; on success, it adds a compare link to the job summary for
+request. If the automatic pull-request step fails, the fallback rebuilds the
+bot branch from the original checkout and saved sync outputs in a separate
+worktree. On a successful push, it adds a compare link to the job summary for
 opening the PR manually. The schedule requests a daily run at **05:23 UTC**,
 but GitHub may delay it. The bot's behavior does not depend on the precise run
 time.
@@ -355,9 +356,10 @@ target, the workflow tries to open a pull request (unless manually dispatched
 in dry-run mode) with the full CI checks and real-sync comparison results. The
 write-capable check job runs only when the workflow ref is the default branch;
 a manual dispatch targeting another ref is skipped. If the automatic
-pull-request step fails, the fallback tries to push the upgrade branch and
-provides a compare link if that push succeeds; the run summary retains the
-recorded evidence for a manual pull request. The PR step is not gated on the
+pull-request step fails, the fallback rebuilds the upgrade branch from the
+original checkout and saved workflow file in a separate worktree. It provides a
+compare link if the push succeeds; the run summary retains the recorded
+evidence for a manual pull request. The PR step is not gated on the
 evidence checks: a pull request can still be opened when the full CI check
 suite, proposed-version sync, or comparison fails; its body flags the failure,
 and the workflow run ends red. Review and resolve that evidence before treating

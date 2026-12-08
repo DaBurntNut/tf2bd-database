@@ -279,6 +279,16 @@ jobs:
             cat "$RUNNER_TEMP/hackerpolice-sync-report.md" >> "$GITHUB_STEP_SUMMARY"
           fi
 
+      - name: Save the sync result for fallback publishing
+        id: fallback_input
+        if: steps.sync.outcome == 'success' && steps.sync.outputs.changed == 'true' && env.MODE != 'commit'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sync-fallback"
+          cp -- "$DATABASE" "$RUNNER_TEMP/sync-fallback/database.json"
+          cp -- "$SNAPSHOT" "$RUNNER_TEMP/sync-fallback/snapshot.json"
+          echo "base=$(git rev-parse --verify HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Open or update pull request
         id: pr
         # A failed automatic PR attempt is handled by the fallback step below.
@@ -308,6 +318,7 @@ jobs:
           # Pass expressions through the environment instead of interpolating them into shell.
           REPOSITORY: ${{ github.repository }}
           GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
+          FALLBACK_BASE: ${{ steps.fallback_input.outputs.base }}
         run: |
           set -euo pipefail
 
@@ -317,26 +328,25 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 
-          # Commit the database and snapshot if either is still changed. If
-          # the PR action already committed them, reuse that branch's commit.
-          if [ -n "$(git status --porcelain -- "$DATABASE" "$SNAPSHOT")" ]; then
-            git checkout -B "$BOT_BRANCH"
-            # Stage only the two bot-owned outputs; broad adds could include
-            # unrelated files left in the runner's worktree.
-            git add -- "$DATABASE" "$SNAPSHOT"
-            git commit -m "Sync the Vorobey hackerpolice matches"
-          fi
-          if ! git rev-parse --verify --quiet "refs/heads/$BOT_BRANCH" > /dev/null; then
-            echo "::error::Nothing was committed to $BOT_BRANCH and no such branch exists - nothing to push."
-            exit 1
-          fi
+          # The PR action may leave the original checkout on an intermediate
+          # branch or reset its files. Rebuild only this run's saved outputs on
+          # the base checked out before the action, in a separate worktree.
+          fallback_dir=$(mktemp -d "$RUNNER_TEMP/sync-publish.XXXXXX")
+          trap 'git -C "$GITHUB_WORKSPACE" worktree remove --force "$fallback_dir" 2>/dev/null || true' EXIT
+          git worktree add --detach "$fallback_dir" "$FALLBACK_BASE"
+          cp -- "$RUNNER_TEMP/sync-fallback/database.json" "$fallback_dir/$DATABASE"
+          cp -- "$RUNNER_TEMP/sync-fallback/snapshot.json" "$fallback_dir/$SNAPSHOT"
+          git -C "$fallback_dir" add -- "$DATABASE" "$SNAPSHOT"
+          git -C "$fallback_dir" commit -m "Sync the Vorobey hackerpolice matches"
+
           # Fetch the bot ref explicitly and derive its lease; checkout fetches only the default branch.
           expected=''
           if git fetch --quiet origin "+refs/heads/$BOT_BRANCH:refs/remotes/origin/$BOT_BRANCH" 2>/dev/null; then
             expected=$(git rev-parse --verify "refs/remotes/origin/$BOT_BRANCH")
           fi
           # An empty lease requires the remote branch to be absent, so failed fetches cannot authorize overwrites.
-          git push --force-with-lease="refs/heads/$BOT_BRANCH:$expected" --set-upstream origin "$BOT_BRANCH"
+          cd "$fallback_dir"
+          git push --force-with-lease="refs/heads/$BOT_BRANCH:$expected" origin "HEAD:refs/heads/$BOT_BRANCH"
 
           compare_url="https://github.com/$REPOSITORY/compare/$BASE_BRANCH...$BOT_BRANCH?expand=1"
           {
