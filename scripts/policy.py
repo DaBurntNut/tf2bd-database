@@ -90,9 +90,8 @@ def is_racist_proof(proof: str) -> bool:
     This checks format only. It does not verify authorship, evidence quality,
     or the meaning of the text after the prefix.
     """
-    if _LINE_BREAKS.search(proof):
-        return False
-    return proof.startswith(RACIST_PROOF_PREFIX)
+    # Check the fixed prefix before scanning a potentially large proof value.
+    return proof.startswith(RACIST_PROOF_PREFIX) and _LINE_BREAKS.search(proof) is None
 
 
 def _discarded_proofs(before: Any, kept: list[str]) -> tuple[tuple[str, ...], int]:

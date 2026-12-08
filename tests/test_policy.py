@@ -584,6 +584,12 @@ class DemoteTests(unittest.TestCase):
             with self.subTest(separator=repr(separator)):
                 self.assertFalse(is_racist_proof(prefix + 'legitimate reason"' + separator + 'appended proof "'))
 
+    def test_nonmatching_proof_does_not_scan_for_line_breaks(self):
+        """Reject a nonmatching prefix without scanning the rest of a large proof."""
+        with mock.patch.object(policy, "_LINE_BREAKS") as line_breaks:
+            self.assertFalse(is_racist_proof("unrelated proof " + "x" * 100_000))
+        line_breaks.search.assert_not_called()
+
     def test_is_racist_proof(self):
         self.assertTrue(is_racist_proof('[auto] automatically marked: Racist | reason: "x"'))
         self.assertTrue(is_racist_proof("[auto] automatically marked: Racist | reason: no quotes here"))
