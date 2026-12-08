@@ -426,9 +426,9 @@ def write_snapshot(path: Path, raw: bytes, *, changed: bool, dry_run: bool) -> N
     """Write the source-file bytes to the snapshot when changed and not in dry-run mode.
 
     The loader parses a separate UTF-8 view but passes the retained file bytes
-    here. This function writes that buffer verbatim instead of serializing the
-    parsed document, preserving the upstream file exactly. As above, whether it
-    changed is the caller's answer, not a second opinion formed here.
+    here. This function writes the supplied buffer verbatim instead of
+    serializing the parsed document. As above, whether it changed is the
+    caller's answer, not a second opinion formed here.
     """
     _write_if_changed(path, raw, changed=changed, dry_run=dry_run)
 

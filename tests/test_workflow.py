@@ -384,10 +384,10 @@ class WorkflowContractTests(unittest.TestCase):
     def test_post_sync_failure_marks_the_report_as_unconfirmed(self):
         """A computed report does not prove that its changes were published.
 
-        The workflow adds the report to the summary before publishing. A later
-        step may fail after an earlier publisher has pushed a branch or opened a
-        pull request, so the final notice must qualify the report and direct the
-        maintainer to inspect the failed step and repository state.
+        The workflow attempts to append an existing report before publishing. A
+        later step may fail after an earlier publisher has pushed a branch or
+        opened a pull request, so the final notice qualifies the report and
+        directs the maintainer to inspect the failed step and repository state.
         """
         steps = [step for step in self.workflow.split("\n      - ") if step.startswith("name: ")]
         self.assertGreaterEqual(len(steps), 8, "the workflow stopped parsing into steps")
@@ -398,7 +398,7 @@ class WorkflowContractTests(unittest.TestCase):
         )
         condition = next(line for line in notice.splitlines() if line.strip().startswith("if:"))
         self.assertIn("failure()", condition)
-        self.assertIn("steps.sync.outcome == 'success'", condition, "a failed sync writes its own caution")
+        self.assertIn("steps.sync.outcome == 'success'", condition, "a failed sync attempts its own caution")
         self.assertIn('>> "$GITHUB_STEP_SUMMARY"', notice, "the notice must reach the summary page")
         quoted = [
             line.split('echo "', 1)[1].rsplit('"', 1)[0]

@@ -2703,10 +2703,10 @@ class UnreadableRowTests(_ReportInfoMixin, unittest.TestCase):
 class DatabaseWarningTests(_ReportInfoMixin, unittest.TestCase):
     """The report includes ``validate()`` warnings for readers.
 
-    The workflow includes this report in the job summary and uses it as the
-    pull-request body when one is opened, so warnings remain visible on runs
-    with no changes to publish. CLI tests separately pin the warning wiring;
-    this class covers rendering.
+    The workflow attempts to append an existing report to the job summary and
+    uses it as the pull-request body when one is opened. The summary can show
+    warnings even when there are no changes to publish. CLI tests separately
+    pin the warning wiring; this class covers rendering.
     """
 
     WARNING = "[U:1:2002] is marked both 'cheater' and 'suspicious'"

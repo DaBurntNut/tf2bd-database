@@ -565,8 +565,8 @@ class DemoteTests(unittest.TestCase):
         _, changes = self.demote([player("[U:1:200]", ["cheater"], proof=["https://youtu.be/clip"])])
         self.assertEqual(changes[0].removed_proofs, ())
 
-    def test_the_reason_itself_is_never_inspected(self):
-        """The rule checks the prefix, not the content after it.
+    def test_reason_text_is_not_validated_beyond_line_breaks(self):
+        """The rule does not validate reason text beyond checking for line separators.
 
         Unquoted, unterminated or empty reason text still passes if the full
         prefix is present and the value contains no line separator.

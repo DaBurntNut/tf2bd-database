@@ -341,7 +341,7 @@ def removed_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) ->
 
 
 def _parse_document(raw: bytes, source: str) -> dict[str, Any]:
-    """Parse raw bytes as a playerlist document, raising SyncError.
+    """Parse raw bytes as a JSON object, raising SyncError on invalid input.
 
     Decode explicitly here to enforce the tool's UTF-8-only input contract and
     report an encoding error before JSON parsing. The caller retains the byte

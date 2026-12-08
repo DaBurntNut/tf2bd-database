@@ -961,11 +961,12 @@ class StepOutputTests(unittest.TestCase):
 
 
 class FailureSummaryTests(unittest.TestCase):
-    """A failed sync needs a diagnostic on the summary page.
+    """Test best-effort failure diagnostics in the job summary.
 
     A sync can stop before creating its report. The workflow appends that
-    report only when it exists, so the failure handler must write the reason
-    and details to the job summary itself.
+    report only when it exists, so the failure handler attempts to append the
+    reason and details separately. Unsafe or unwritable summary paths may
+    prevent that append without replacing the original failure.
     """
 
     def summary_for(self, *players):
