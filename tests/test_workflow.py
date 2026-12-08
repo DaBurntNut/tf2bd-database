@@ -184,11 +184,11 @@ class WorkflowContractTests(unittest.TestCase):
         command line. Other checks guard the input type, expression, and option
         name, but do not verify that the shell passes the variable.
 
-        Deleting either ``$VAR`` line would leave the suite green while the
-        control stopped working. Omitting ``allow_mass_demotion`` would remove
-        the override named in the paused-demotion message. Omitting ``dry_run``
-        could allow a run to write files after a maintainer selected the
-        no-write option.
+        Without this check, deleting either ``$VAR`` line could leave the
+        other checks passing while the control stopped working. Omitting
+        ``allow_mass_demotion`` would remove the override named in the paused-
+        demotion message. Omitting ``dry_run`` could allow a run to write data
+        files after a maintainer selected the no-write option.
         """
         invocation = self.sync_invocation()
         declared = re.findall(
