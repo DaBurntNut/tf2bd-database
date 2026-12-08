@@ -111,8 +111,8 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
-      # This local action shares the pinned tool install and full check suite
-      # with the Python-upgrade workflow, so the two gates cannot drift apart.
+      # Share the pinned tool install and check suite with the Python-upgrade
+      # workflow so changes to the suite apply to both gates.
       - name: Run the shared CI check suite
         uses: ./.github/actions/ci-checks
 

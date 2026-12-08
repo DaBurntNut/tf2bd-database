@@ -84,8 +84,8 @@ def is_racist_proof(proof: str) -> bool:
 
     The value must contain no recognized line separator and must start at
     character zero with the case-sensitive ``RACIST_PROOF_PREFIX``. Padding
-    is not stripped, and the text after the prefix is not validated; the
-    prefix alone qualifies because it includes the required trailing space.
+    is not stripped, and the text after the prefix is not otherwise validated.
+    The prefix alone qualifies because it includes the required trailing space.
 
     This checks format only. It does not verify authorship, evidence quality,
     or the meaning of the text after the prefix.
