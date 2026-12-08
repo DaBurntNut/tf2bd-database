@@ -421,17 +421,17 @@ class PromoteTests(unittest.TestCase):
 
 
 class RemovedSteamIdsTests(unittest.TestCase):
+    def setUp(self):
+        self.previous = index_of(hackerpolice_entry("[U:1:100]"), hackerpolice_entry("[U:1:200]"))
+        self.current = index_of(hackerpolice_entry("[U:1:200]"), hackerpolice_entry("[U:1:300]"))
+
     def test_removed_is_previous_minus_current(self):
-        previous = index_of(hackerpolice_entry("[U:1:100]"), hackerpolice_entry("[U:1:200]"))
-        current = index_of(hackerpolice_entry("[U:1:200]"), hackerpolice_entry("[U:1:300]"))
         # Only previous-minus-current IDs qualify; new and never-listed IDs do not.
-        self.assertEqual(removed_steamids(previous, current), {"[U:1:100]"})
+        self.assertEqual(removed_steamids(self.previous, self.current), {"[U:1:100]"})
 
     def test_added_is_current_minus_previous(self):
-        previous = index_of(hackerpolice_entry("[U:1:100]"), hackerpolice_entry("[U:1:200]"))
-        current = index_of(hackerpolice_entry("[U:1:200]"), hackerpolice_entry("[U:1:300]"))
-        self.assertEqual(added_steamids(previous, current), {"[U:1:300]"})
-        self.assertEqual(added_steamids(current, current), set())
+        self.assertEqual(added_steamids(self.previous, self.current), {"[U:1:300]"})
+        self.assertEqual(added_steamids(self.current, self.current), set())
 
 
 class DemoteTests(unittest.TestCase):
