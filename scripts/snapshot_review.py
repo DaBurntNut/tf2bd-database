@@ -7,8 +7,12 @@ merged contents, and must serialize state changes with the corresponding I/O.
 
 from __future__ import annotations
 
+import hashlib
 import re
 from dataclasses import dataclass
+
+from playerlist import MAX_FILE_BYTES
+from sources import HackerpoliceIndex, SyncError, _parse_document
 
 _HASH = re.compile(r"[0-9a-f]{64}\Z", re.ASCII)
 _COMMAND = re.compile(r"/(restore|approve)", re.ASCII | re.IGNORECASE)
@@ -22,6 +26,24 @@ def parse_command(comment: str) -> str | None:
     """
     match = _COMMAND.fullmatch(comment.strip())
     return match.group(1).lower() if match is not None else None
+
+
+def inspect_snapshot(raw: bytes) -> tuple[str, bool]:
+    """Return a byte-exact digest and whether the snapshot can be read.
+
+    The sync requires a JSON object with a players array, but permits unusable
+    upstream rows. Do not reject those rows here: the saved snapshot preserves
+    upstream bytes, and the index skips IDs it cannot normalize.
+    """
+    digest = hashlib.sha256(raw).hexdigest()
+    if len(raw) > MAX_FILE_BYTES:
+        return digest, False
+    try:
+        document = _parse_document(raw, "snapshot")
+        HackerpoliceIndex.build(document, what="snapshot")
+    except SyncError:
+        return digest, False
+    return digest, True
 
 
 def _check_hash(value: str) -> None:

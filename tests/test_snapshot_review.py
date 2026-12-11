@@ -2,10 +2,33 @@
 
 from __future__ import annotations
 
+import hashlib
 import unittest
+from unittest import mock
 
 import _support  # noqa: F401  # Isolate the test environment and add scripts to sys.path.
-from snapshot_review import ReviewState, approve, mark_shown, observe, parse_command, restore_target
+import snapshot_review
+from snapshot_review import ReviewState, approve, inspect_snapshot, mark_shown, observe, parse_command, restore_target
+
+
+class SnapshotInspectionTests(unittest.TestCase):
+    def test_exact_bytes_are_hashed_and_unusable_upstream_ids_are_allowed(self):
+        raw = b'{"players":[{"steamid":"[U:1:-1146198766]"},{"steamid":"[U:1:1]"}]}\n'
+        digest, readable = inspect_snapshot(raw)
+        self.assertTrue(readable)
+        self.assertEqual(digest, hashlib.sha256(raw).hexdigest())
+        self.assertNotEqual(digest, inspect_snapshot(raw.rstrip(b"\n"))[0])
+
+    def test_unreadable_or_wrong_shape_cannot_be_approved_as_a_snapshot(self):
+        for raw in (b"junk", b"\xff", b"[]", b"{}", b'{"players":{}}'):
+            with self.subTest(raw=raw):
+                digest, readable = inspect_snapshot(raw)
+                self.assertEqual(digest, hashlib.sha256(raw).hexdigest())
+                self.assertFalse(readable)
+
+    def test_oversized_snapshot_is_not_parsed(self):
+        with mock.patch.object(snapshot_review, "MAX_FILE_BYTES", 3):
+            self.assertFalse(inspect_snapshot(b"1234")[1])
 
 
 class SnapshotReviewCommandTests(unittest.TestCase):
