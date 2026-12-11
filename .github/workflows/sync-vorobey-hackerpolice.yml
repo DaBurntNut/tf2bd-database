@@ -354,6 +354,37 @@ jobs:
           issue_found=$(field "$selected" found)
           issue_number=$(field "$selected" issue_number)
 
+          # Closing the review issue by hand decides nothing. If the snapshot still
+          # matches the version that issue described, the review is reopened so this
+          # run pauses instead of quietly accepting the edit. An issue the bot closed
+          # after /approve, /restore, or a manual restore carries a resolved marker
+          # and stays closed, so a later edit opens a fresh review as usual.
+          if [[ "$issue_found" != "true" ]]; then
+            if gh issue list --repo "$REPOSITORY" --state closed --limit 50 --json number,title,body \
+              > "$RUNNER_TEMP/closed-issues.json" &&
+              closed=$(python3 scripts/snapshot_review.py select-issue --newest \
+                --list-file "$RUNNER_TEMP/closed-issues.json" --output "$RUNNER_TEMP/review-issue-body.md") &&
+              closed_marked=$(python3 scripts/snapshot_review.py parse-marker --body-file "$RUNNER_TEMP/review-issue-body.md"); then
+              closed_number=$(field "$closed" issue_number)
+              closed_resolved=$(field "$closed_marked" resolved)
+              if [[ -n "$closed_number" && -z "$closed_resolved" ]] &&
+                snapshot_at "$(field "$closed_marked" latest_sha)" "$RUNNER_TEMP/issue-snapshot.json" &&
+                cmp -s "$RUNNER_TEMP/issue-snapshot.json" "$SNAPSHOT"; then
+                if ! python3 scripts/snapshot_review.py render-comment --kind reopened \
+                  --output "$RUNNER_TEMP/review-comment.md"; then
+                  pause_run "Could not render the reopen note; this sync is paused."
+                fi
+                if ! gh issue reopen "$closed_number" --repo "$REPOSITORY" \
+                  --comment "$(cat "$RUNNER_TEMP/review-comment.md")"; then
+                  pause_run "Could not reopen snapshot review issue #$closed_number, so the unreviewed snapshot cannot be cleared; this sync is paused."
+                fi
+                echo "Reopened snapshot review issue #$closed_number; closing an issue is not a decision." >> "$GITHUB_STEP_SUMMARY"
+                issue_found=true
+                issue_number=$closed_number
+              fi
+            fi
+          fi
+
           restore_sha=""
           origin=""
           if [[ "$issue_found" == "true" ]]; then
@@ -402,6 +433,15 @@ jobs:
               fi
               if ! gh issue comment "$issue_number" --repo "$REPOSITORY" --body-file "$RUNNER_TEMP/review-comment.md"; then
                 pause_run "Could not comment on the snapshot review issue; this sync is paused."
+              fi
+              if ! python3 scripts/snapshot_review.py mark-resolved \
+                --body-file "$RUNNER_TEMP/review-issue-body.md" --decision undone \
+                --output "$RUNNER_TEMP/review-issue-resolved.md"; then
+                pause_run "Could not record the resolution on the snapshot review issue; this sync is paused."
+              fi
+              if ! gh issue edit "$issue_number" --repo "$REPOSITORY" \
+                --body-file "$RUNNER_TEMP/review-issue-resolved.md"; then
+                pause_run "Could not record the resolution on snapshot review issue #$issue_number; this sync is paused."
               fi
               if ! gh issue close "$issue_number" --repo "$REPOSITORY"; then
                 pause_run "Could not close the snapshot review issue; this sync is paused."
@@ -541,6 +581,23 @@ jobs:
             fi
           }
 
+          # Record how the review ended in the issue body before closing it. The
+          # marker is what tells a later run that this issue was decided, so a
+          # hand-closed review can be reopened while a resolved one stays shut.
+          resolve_and_close() {
+            local decision="$1"
+            if ! python3 scripts/snapshot_review.py mark-resolved \
+              --body-file "$RUNNER_TEMP/review-issue-body.md" --decision "$decision" \
+              --output "$RUNNER_TEMP/review-issue-resolved.md"; then
+              return 1
+            fi
+            if ! gh issue edit "$ISSUE_NUMBER" --repo "$REPOSITORY" \
+              --body-file "$RUNNER_TEMP/review-issue-resolved.md"; then
+              return 1
+            fi
+            gh issue close "$ISSUE_NUMBER" --repo "$REPOSITORY"
+          }
+
           if [[ "$ISSUE_TITLE_TEXT" != "$(python3 scripts/snapshot_review.py issue-title)" ]]; then
             stop_without_sync "This comment is not on a snapshot review issue, so nothing changed."
           fi
@@ -606,8 +663,8 @@ jobs:
               if ! reply approved "" ""; then
                 pause_review "Could not record the approval on the review issue; the sync stays paused."
               fi
-              if ! gh issue close "$ISSUE_NUMBER" --repo "$REPOSITORY"; then
-                pause_review "Could not close snapshot review issue #$ISSUE_NUMBER; the sync stays paused."
+              if ! resolve_and_close approved; then
+                pause_review "Could not record and close snapshot review issue #$ISSUE_NUMBER; the sync stays paused."
               fi
               echo "proceed=true" >> "$GITHUB_OUTPUT"
               {
@@ -648,8 +705,8 @@ jobs:
               if ! reply restored "" ""; then
                 pause_review "Could not record the restore on the review issue; the sync stays paused."
               fi
-              if ! gh issue close "$ISSUE_NUMBER" --repo "$REPOSITORY"; then
-                pause_review "Could not close snapshot review issue #$ISSUE_NUMBER; the sync stays paused."
+              if ! resolve_and_close restored; then
+                pause_review "Could not record and close snapshot review issue #$ISSUE_NUMBER; the sync stays paused."
               fi
               echo "proceed=true" >> "$GITHUB_OUTPUT"
               {
@@ -690,8 +747,8 @@ jobs:
           if ! reply restored "" ""; then
             pause_review "Could not record the restore on the review issue; the sync stays paused."
           fi
-          if ! gh issue close "$ISSUE_NUMBER" --repo "$REPOSITORY"; then
-            pause_review "Could not close snapshot review issue #$ISSUE_NUMBER; the sync stays paused."
+          if ! resolve_and_close restored; then
+            pause_review "Could not record and close snapshot review issue #$ISSUE_NUMBER; the sync stays paused."
           fi
           echo "proceed=true" >> "$GITHUB_OUTPUT"
           {
@@ -699,6 +756,7 @@ jobs:
             echo ""
             echo "Snapshot review issue #$ISSUE_NUMBER is closed. This run continues with a fresh sync."
           } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Sync database with Vorobey hackerpolice list
         id: sync
         # A comment run only syncs when /restore or /approve resolved the review.

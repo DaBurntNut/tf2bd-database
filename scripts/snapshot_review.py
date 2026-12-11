@@ -75,6 +75,7 @@ __all__ = [
     "ORIGIN_BOT",
     "ORIGIN_HUMAN",
     "ORIGIN_UNVERIFIABLE",
+    "RESOLUTIONS",
     "SnapshotDiff",
     "SnapshotParse",
     "build_parser",
@@ -85,9 +86,11 @@ __all__ = [
     "is_authorized",
     "is_readable",
     "main",
+    "mark_resolved",
     "parse_commands",
     "parse_instructions",
     "parse_marker",
+    "parse_resolved",
     "parse_snapshot_bytes",
     "render_comment",
     "render_issue_body",
@@ -124,9 +127,14 @@ MAX_SNAPSHOT_BYTES = MAX_FILE_BYTES
 
 _SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$", re.ASCII)
 _MARKER_RE = re.compile(
-    r"<!--\s*snapshot-review:\s*restore-sha=([0-9a-f]*)\s+latest-sha=([0-9a-f]*)\s*-->",
+    r"<!--\s*snapshot-review:\s*restore-sha=([0-9a-f]*)\s+latest-sha=([0-9a-f]*)"
+    r"(?:\s+resolved=([a-z-]*))?\s*-->",
     re.ASCII,
 )
+# Decisions that resolve a review. A closed issue whose marker names one of these
+# was ended by the bot acting on a command, so a later run must not reopen it; a
+# closed issue without one was ended by hand and does not count as a decision.
+RESOLUTIONS = frozenset({"approved", "restored", "undone"})
 # Commands are read two ways. A *mention* may appear anywhere on an unquoted
 # line and is only used to notice ambiguity, so `/restore and /approve` in one
 # sentence still asks for a single choice. An *instruction* must open its line,
@@ -338,13 +346,17 @@ def classify_push(payload: object, *, snapshot_path: str, before: str, after: st
     return ORIGIN_BOT if all(touching) else ORIGIN_HUMAN
 
 
-def select_issue(payload: object) -> tuple[int, str] | None:
-    """Return the lowest-numbered review issue and its body.
+def select_issue(payload: object, *, newest: bool = False) -> tuple[int, str] | None:
+    """Return the matching review issue and its body.
 
     ``payload`` is the decoded ``gh issue list --json number,title,body``
     result. A malformed list raises ``SyncError`` so the caller stays paused
-    instead of acting on an unreadable state. When no review issue is open,
+    instead of acting on an unreadable state. When no review issue matches,
     this returns ``None``.
+
+    Open reviews take the lowest number so a duplicate cannot steal the state.
+    Closed ones take the newest (``newest=True``), since an older closed review
+    belongs to a snapshot that has long since moved on.
     """
     if not isinstance(payload, list):
         raise SyncError("the open-issue list is not a JSON array")
@@ -364,6 +376,8 @@ def select_issue(payload: object) -> tuple[int, str] | None:
         matches.append((number, body if isinstance(body, str) else ""))
     if not matches:
         return None
+    if newest:
+        return max(matches, key=lambda entry: entry[0])
     return min(matches, key=lambda entry: entry[0])
 
 
@@ -445,11 +459,48 @@ def parse_marker(body: str) -> tuple[str | None, str | None]:
     return (restore, latest)
 
 
-def render_marker(restore_sha: str | None, latest_sha: str | None) -> str:
+def parse_resolved(body: str) -> str:
+    """Return the recorded resolution (``approved``, ``restored``, ``undone``) or ``""``.
+
+    An empty result means the issue was never resolved by a command, including
+    when no marker exists or it carries an unknown word, so a mangled marker can
+    never be mistaken for a decision.
+    """
+    match = _MARKER_RE.search(body)
+    if match is None or not match.group(3):
+        return ""
+    resolved = match.group(3)
+    return resolved if resolved in RESOLUTIONS else ""
+
+
+def mark_resolved(body: str, decision: str) -> str:
+    """Rewrite the issue body's marker to record how the review was resolved.
+
+    Raises ``SyncError`` for an unknown decision or a body with no valid marker,
+    because silently appending a second marker would leave the issue describing
+    two different states.
+    """
+    if decision not in RESOLUTIONS:
+        raise SyncError(f"unknown review resolution: {decision}")
+    restore, latest = parse_marker(body)
+    if latest is None:
+        raise SyncError("the review issue has no valid state marker to resolve")
+    marker = render_marker(restore, latest, resolved=decision)
+    stripped = _MARKER_RE.sub("", body).rstrip()
+    return f"{stripped}\n{marker}\n"
+
+
+def render_marker(
+    restore_sha: str | None,
+    latest_sha: str | None,
+    *,
+    resolved: str = "",
+) -> str:
     """Render the hidden state marker stored at the end of the issue body."""
     restore = restore_sha if restore_sha is not None and validate_sha(restore_sha) else ""
     latest = latest_sha if latest_sha is not None and validate_sha(latest_sha) else ""
-    return f"<!-- snapshot-review: restore-sha={restore} latest-sha={latest} -->"
+    suffix = f" resolved={resolved}" if resolved in RESOLUTIONS else ""
+    return f"<!-- snapshot-review: restore-sha={restore} latest-sha={latest}{suffix} -->"
 
 
 def _compare_url(repository: str, restore_sha: str | None, latest_sha: str | None) -> str | None:
@@ -671,6 +722,11 @@ def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = 
             "Merge this pull request to resume syncing. The snapshot review issue closes once the restored "
             "snapshot reaches the default branch.\n"
         )
+    if kind == "reopened":
+        return (
+            "Closing this issue is not a decision, and the snapshot still matches the version under review, "
+            "so the review is reopened. The bot stays paused. Reply `/restore` or `/approve` to resolve it.\n"
+        )
     if kind == "investigate":
         return (
             "The previous snapshot cannot be safely identified. "
@@ -829,6 +885,11 @@ def build_parser() -> argparse.ArgumentParser:
     marker = subparsers.add_parser("parse-marker", help="extract restore and latest SHAs from an issue body")
     marker.add_argument("--body-file", required=True, metavar="PATH", help="issue body file")
 
+    resolve = subparsers.add_parser("mark-resolved", help="record how a review was resolved in the issue body")
+    resolve.add_argument("--body-file", required=True, metavar="PATH", help="issue body file")
+    resolve.add_argument("--decision", required=True, metavar="DECISION", help="approved, restored, or undone")
+    resolve.add_argument("--output", required=True, metavar="PATH", help="resolved body output file")
+
     command = subparsers.add_parser("parse-command", help="classify one issue comment")
     command.add_argument("--comment-body-file", required=True, metavar="PATH", help="comment body file")
     command.add_argument("--association", required=True, metavar="ASSOCIATION", help="comment author association")
@@ -855,6 +916,7 @@ def build_parser() -> argparse.ArgumentParser:
     issue = subparsers.add_parser("select-issue", help="find the open snapshot-review issue")
     issue.add_argument("--list-file", required=True, metavar="PATH", help="gh issue list JSON file")
     issue.add_argument("--output", required=True, metavar="PATH", help="issue body output file")
+    issue.add_argument("--newest", action="store_true", help="pick the highest-numbered match instead of the lowest")
 
     subparsers.add_parser("issue-title", help="print the review issue title")
     return parser
@@ -878,9 +940,17 @@ def _run_compare(args: argparse.Namespace) -> int:
 def _run_parse_marker(args: argparse.Namespace) -> int:
     body = _read_text_file(Path(args.body_file))
     restore, latest = parse_marker(body)
-    _write_github_outputs(restore_sha=restore or "", latest_sha=latest or "")
+    resolved = parse_resolved(body)
+    _write_github_outputs(restore_sha=restore or "", latest_sha=latest or "", resolved=resolved)
     print(f"restore_sha={restore or ''}")
     print(f"latest_sha={latest or ''}")
+    print(f"resolved={resolved}")
+    return 0
+
+
+def _run_mark_resolved(args: argparse.Namespace) -> int:
+    body = _read_text_file(Path(args.body_file))
+    _write_text_file(Path(args.output), mark_resolved(body, args.decision))
     return 0
 
 
@@ -926,7 +996,7 @@ def _run_classify_push(args: argparse.Namespace) -> int:
 
 def _run_select_issue(args: argparse.Namespace) -> int:
     payload = _read_json_file(Path(args.list_file))
-    found = select_issue(payload)
+    found = select_issue(payload, newest=args.newest)
     if found is None:
         _write_github_outputs(found=False, issue_number="")
         print("found=false")
@@ -954,6 +1024,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_compare(args)
         if args.command == "parse-marker":
             return _run_parse_marker(args)
+        if args.command == "mark-resolved":
+            return _run_mark_resolved(args)
         if args.command == "parse-command":
             return _run_parse_command(args)
         if args.command == "render-comment":

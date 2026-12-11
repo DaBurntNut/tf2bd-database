@@ -107,6 +107,14 @@ reported in the Actions run rather than being papered over. Closing a pull reque
 is not instantaneous, so preventing a merge during that window needs a suitable
 required check or branch protection rule.
 
+Closing the review issue is **not** a decision. If the snapshot still matches the
+version the issue described, the bot reopens the issue on the next run and stays
+paused, because a hand-closed issue would otherwise accept the edit silently and
+retire the restore point. Each real resolution records how it ended in the issue's
+hidden marker: `/approve`, `/restore`, or an exact manual restore. A later edit
+after a resolution opens a fresh review with that accepted snapshot as its new
+restore point.
+
 A manual edit to `playerlist.garou3299.json` does not open this review. The bot
 uses the edited database when it calculates its next proposal.
 
@@ -373,8 +381,9 @@ runs, inspect the workflow's history for runs triggered by the `schedule` event.
 A red sync run whose summary says *Maintainer review required* is not a broken
 sync: someone changed the snapshot outside a bot update and the bot is waiting for
 a decision. Open the linked **Snapshot changed — review required** issue and reply
-`/restore` or `/approve`, or restore the exact previous snapshot yourself. Runs
-stay paused while that issue is open.
+`/restore` or `/approve` on a line of their own, or restore the exact previous
+snapshot yourself. Runs stay paused while that issue is open, and closing the issue
+without one of those three outcomes only makes the bot reopen it.
 
 ## Run it yourself
 

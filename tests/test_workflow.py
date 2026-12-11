@@ -1316,6 +1316,44 @@ class WorkflowContractTests(unittest.TestCase):
             self.assertIn(decision, step, f"the workflow ignores the {decision} decision")
         self.assertIn("exit 0", step, "a resolved command must not fall through into another branch")
 
+    def test_closing_the_review_issue_by_hand_does_not_unpause_the_bot(self):
+        """An issue can be closed without anyone deciding anything.
+
+        Closing is not a command, so the guard must notice a hand-closed review
+        whose snapshot is still the reviewed version, reopen it, and stay paused.
+        Without this, simply closing the issue would approve the edit silently and
+        retire the original restore point.
+        """
+        guard = self.guard_step()
+        self.assertIn("--state closed --limit 50", guard)
+        self.assertIn("python3 scripts/snapshot_review.py select-issue --newest", guard)
+        self.assertIn('cmp -s "$RUNNER_TEMP/issue-snapshot.json" "$SNAPSHOT"', guard)
+        self.assertIn('-z "$closed_resolved"', guard)
+        self.assertIn("render-comment --kind reopened", guard)
+        self.assertIn('gh issue reopen "$closed_number" --repo "$REPOSITORY"', guard)
+        # Failing to reopen must not let the run proceed on an unreviewed baseline.
+        self.assertIn("this sync is paused", guard.split("if ! gh issue reopen", 1)[1][:400])
+        # A reopened review is treated as still open for the rest of the step.
+        self.assertIn("issue_found=true", guard.split("gh issue reopen", 1)[1][:600])
+
+    def test_the_bot_stamps_its_own_resolution_before_closing_the_review(self):
+        """A bot-resolved review must be distinguishable from a hand-closed one.
+
+        The resolution marker is the only record of how the review ended, so every
+        close the bot performs stamps it first; otherwise the next run would reopen
+        an issue that was genuinely decided.
+        """
+        review = self.review_step()
+        self.assertIn("resolve_and_close()", review)
+        self.assertIn("python3 scripts/snapshot_review.py mark-resolved", review)
+        self.assertIn("resolve_and_close approved", review)
+        self.assertEqual(review.count("resolve_and_close restored"), 2, "both restore paths must record it")
+        self.assertEqual(
+            review.count("gh issue close"), 1, "only the helper may close, so no close can skip the marker"
+        )
+        guard = self.guard_step()
+        self.assertIn("--decision undone", guard)
+
     def test_the_review_commands_arrive_only_through_the_comment_trigger(self):
         """The workflow must listen for the replies it claims to honor."""
         self.assertIn("\n  issue_comment:\n", self.workflow)

@@ -23,9 +23,11 @@ from snapshot_review import (
     is_authorized,
     is_readable,
     main,
+    mark_resolved,
     parse_commands,
     parse_instructions,
     parse_marker,
+    parse_resolved,
     parse_snapshot_bytes,
     render_comment,
     render_issue_body,
@@ -460,6 +462,49 @@ class MarkerTests(unittest.TestCase):
         self.assertEqual(render_marker(None, None), "<!-- snapshot-review: restore-sha= latest-sha= -->")
 
 
+class ResolutionTests(unittest.TestCase):
+    def test_marker_round_trips_without_a_resolution(self):
+        body = render_marker(SHA_A, SHA_B)
+        self.assertEqual(parse_resolved(body), "")
+        self.assertEqual(parse_marker(body), (SHA_A, SHA_B))
+
+    def test_marker_round_trips_with_a_resolution(self):
+        body = render_marker(SHA_A, SHA_B, resolved="approved")
+        self.assertEqual(parse_resolved(body), "approved")
+        self.assertEqual(parse_marker(body), (SHA_A, SHA_B))
+
+    def test_unknown_resolution_is_not_a_resolution(self):
+        body = "<!-- snapshot-review: restore-sha=" + SHA_A + " latest-sha=" + SHA_B + " resolved=frobnicate -->"
+        self.assertEqual(parse_resolved(body), "")
+
+    def test_mark_resolved_replaces_the_existing_marker(self):
+        body = "## Snapshot changed\n\nSome text.\n\n" + render_marker(SHA_A, SHA_B) + "\n"
+        updated = mark_resolved(body, "restored")
+        self.assertEqual(updated.count("snapshot-review:"), 1, "a second marker would describe two states")
+        self.assertEqual(parse_marker(updated), (SHA_A, SHA_B))
+        self.assertEqual(parse_resolved(updated), "restored")
+        self.assertIn("Some text.", updated)
+
+    def test_mark_resolved_rejects_unknown_decisions_and_bad_markers(self):
+        with self.assertRaises(SyncError):
+            mark_resolved(render_marker(SHA_A, SHA_B), "whatever")
+        with self.assertRaises(SyncError):
+            mark_resolved("no marker here", "approved")
+        # An unverifiable review has no restore point but is still a real review,
+        # so it can be resolved; a marker with no latest version cannot be.
+        self.assertEqual(parse_resolved(mark_resolved(render_marker("", SHA_B), "approved")), "approved")
+        with self.assertRaises(SyncError):
+            mark_resolved(render_marker(SHA_A, None), "approved")
+
+    def test_select_issue_can_take_the_newest_match(self):
+        payload = [
+            {"number": 5, "title": ISSUE_TITLE, "body": "old"},
+            {"number": 90, "title": ISSUE_TITLE, "body": "new"},
+        ]
+        self.assertEqual(select_issue(payload), (5, "old"))
+        self.assertEqual(select_issue(payload, newest=True), (90, "new"))
+
+
 class RenderIssueBodyTests(unittest.TestCase):
     def test_human_readable_change_offers_both_commands(self):
         body = render_issue_body(
@@ -641,6 +686,7 @@ class RenderCommentTests(unittest.TestCase):
             "approved",
             "restored",
             "restore_pr",
+            "reopened",
             "stale_pr",
             "restore_body",
             "investigate",
@@ -1100,6 +1146,52 @@ class CliTests(TempDirTestCase):
         self.assertEqual(code, 0)
         self.assertIn("found=false", out)
         self.assertFalse((self.root / "b.md").exists())
+
+    def test_parse_marker_reports_the_resolution(self):
+        body_file = self.root / "body.md"
+        body_file.write_text(render_marker(SHA_A, SHA_B, resolved="undone"), encoding="utf-8")
+        code, out, _ = self.run_cli(["parse-marker", "--body-file", str(body_file)])
+        self.assertEqual(code, 0)
+        self.assertIn("resolved=undone", out)
+
+    def test_mark_resolved_writes_a_single_updated_marker(self):
+        body_file = self.root / "body.md"
+        body_file.write_text("Review body.\n\n" + render_marker(SHA_A, SHA_B) + "\n", encoding="utf-8")
+        out_file = self.root / "resolved.md"
+        code, _, _ = self.run_cli(
+            ["mark-resolved", "--body-file", str(body_file), "--decision", "approved", "--output", str(out_file)]
+        )
+        self.assertEqual(code, 0)
+        written = out_file.read_text(encoding="utf-8")
+        self.assertEqual(written.count("snapshot-review:"), 1)
+        self.assertEqual(parse_resolved(written), "approved")
+
+    def test_mark_resolved_rejects_an_unknown_decision(self):
+        body_file = self.root / "body.md"
+        body_file.write_text(render_marker(SHA_A, SHA_B), encoding="utf-8")
+        code, _, err = self.run_cli(
+            ["mark-resolved", "--body-file", str(body_file), "--decision", "nope", "--output", str(self.root / "o.md")]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("unknown review resolution", err)
+
+    def test_select_issue_newest_flag(self):
+        list_file = self.root / "issues.json"
+        list_file.write_text(
+            json.dumps(
+                [
+                    {"number": 4, "title": ISSUE_TITLE, "body": render_marker(SHA_A, SHA_B)},
+                    {"number": 88, "title": ISSUE_TITLE, "body": render_marker(SHA_C, SHA_B)},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        out_file = self.root / "body.md"
+        code, out, _ = self.run_cli(
+            ["select-issue", "--newest", "--list-file", str(list_file), "--output", str(out_file)]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("issue_number=88", out)
 
     def test_select_issue_malformed_list_fails(self):
         list_file = self.root / "issues.json"
