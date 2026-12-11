@@ -1,0 +1,1048 @@
+"""Tests for the snapshot-review helper."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import unittest
+from unittest import mock
+
+from _support import TempDirTestCase
+
+import snapshot_review
+from snapshot_review import (
+    BOT_AUTHOR_EMAIL,
+    BOT_AUTHOR_NAME,
+    ISSUE_TITLE,
+    bytes_equal,
+    classify_command,
+    classify_push,
+    compare_snapshots,
+    is_authorized,
+    is_readable,
+    main,
+    parse_commands,
+    parse_marker,
+    parse_snapshot_bytes,
+    render_comment,
+    render_issue_body,
+    render_marker,
+    select_issue,
+    validate_sha,
+)
+from sources import SyncError
+
+SHA_A = "a" * 40
+SHA_B = "b" * 40
+SHA_C = "c" * 64
+
+
+def snapshot_bytes(*steamids: str) -> bytes:
+    players = ",".join(f'{{"steamid": "{steamid}"}}' for steamid in steamids)
+    return f'{{"players": [{players}]}}'.encode()
+
+
+class ValidateShaTests(unittest.TestCase):
+    def test_accepts_full_lowercase_hex(self):
+        self.assertTrue(validate_sha(SHA_A))
+        self.assertTrue(validate_sha(SHA_C))
+
+    def test_rejects_short_uppercase_and_non_hex(self):
+        self.assertFalse(validate_sha("abc"))
+        self.assertFalse(validate_sha("A" * 40))
+        self.assertFalse(validate_sha("g" * 40))
+        self.assertFalse(validate_sha(""))
+        self.assertFalse(validate_sha(SHA_A + " "))
+
+
+class ParseSnapshotBytesTests(unittest.TestCase):
+    def test_missing_file_is_an_error(self):
+        parsed = parse_snapshot_bytes(None, "the previous snapshot")
+        self.assertIsNone(parsed.index)
+        self.assertEqual(parsed.error, "the previous snapshot is missing")
+
+    def test_invalid_utf8_is_an_error(self):
+        parsed = parse_snapshot_bytes(b"\xff\xfe", "the latest snapshot")
+        self.assertIsNone(parsed.index)
+        self.assertIn("not valid UTF-8", parsed.error or "")
+
+    def test_invalid_json_is_an_error(self):
+        parsed = parse_snapshot_bytes(b"{not json", "the latest snapshot")
+        self.assertIsNone(parsed.index)
+        self.assertIn("not valid JSON", parsed.error or "")
+
+    def test_non_object_json_is_an_error(self):
+        parsed = parse_snapshot_bytes(b"[1, 2]", "the latest snapshot")
+        self.assertIsNone(parsed.index)
+        self.assertIn("does not contain a JSON object", parsed.error or "")
+
+    def test_missing_players_array_is_an_error(self):
+        parsed = parse_snapshot_bytes(b'{"file_info": {}}', "the latest snapshot")
+        self.assertIsNone(parsed.index)
+        self.assertIn("players", parsed.error or "")
+
+    def test_valid_snapshot_parses(self):
+        parsed = parse_snapshot_bytes(snapshot_bytes("[U:1:1]", "[U:1:2]"), "the latest snapshot")
+        self.assertIsNone(parsed.error)
+        self.assertIsNotNone(parsed.index)
+        assert parsed.index is not None
+        self.assertEqual(set(parsed.index.by_steamid), {"[U:1:1]", "[U:1:2]"})
+
+    def test_unusable_rows_are_counted_not_fatal(self):
+        parsed = parse_snapshot_bytes(
+            b'{"players": [{"steamid": "bogus"}, {"steamid": "[U:1:1]"}]}', "the latest snapshot"
+        )
+        self.assertIsNone(parsed.error)
+        assert parsed.index is not None
+        self.assertEqual(parsed.index.skipped, 1)
+        self.assertEqual(len(parsed.index.skipped_examples), 1)
+
+
+class CompareSnapshotsTests(unittest.TestCase):
+    def test_added_and_removed_by_steamid(self):
+        diff = compare_snapshots(snapshot_bytes("[U:1:1]", "[U:1:2]"), snapshot_bytes("[U:1:2]", "[U:1:3]"))
+        self.assertEqual(diff.added, ("[U:1:3]",))
+        self.assertEqual(diff.removed, ("[U:1:1]",))
+
+    def test_no_diff_when_identical(self):
+        data = snapshot_bytes("[U:1:1]")
+        diff = compare_snapshots(data, data)
+        self.assertEqual(diff.added, ())
+        self.assertEqual(diff.removed, ())
+
+    def test_diff_is_empty_when_either_side_is_unreadable(self):
+        diff = compare_snapshots(b"broken", snapshot_bytes("[U:1:1]"))
+        self.assertEqual(diff.added, ())
+        self.assertEqual(diff.removed, ())
+        self.assertIsNotNone(diff.previous.error)
+        self.assertIsNone(diff.current.error)
+
+    def test_both_unreadable(self):
+        diff = compare_snapshots(None, b"broken")
+        self.assertIsNotNone(diff.previous.error)
+        self.assertIsNotNone(diff.current.error)
+
+
+class BytesEqualTests(unittest.TestCase):
+    def test_equal_bytes_match(self):
+        self.assertTrue(bytes_equal(b"a", b"a"))
+
+    def test_different_bytes_do_not_match(self):
+        self.assertFalse(bytes_equal(b"a", b"b"))
+
+    def test_missing_never_matches(self):
+        self.assertFalse(bytes_equal(None, b"a"))
+        self.assertFalse(bytes_equal(b"a", None))
+        self.assertFalse(bytes_equal(None, None))
+
+
+class IsReadableTests(unittest.TestCase):
+    def test_readable_snapshot(self):
+        readable, error = is_readable(snapshot_bytes("[U:1:1]"))
+        self.assertTrue(readable)
+        self.assertIsNone(error)
+
+    def test_unreadable_snapshot(self):
+        readable, error = is_readable(b"broken")
+        self.assertFalse(readable)
+        self.assertIn("not valid JSON", error or "")
+
+    def test_missing_snapshot(self):
+        readable, error = is_readable(None)
+        self.assertFalse(readable)
+        self.assertIn("missing", error or "")
+
+
+class ParseCommandsTests(unittest.TestCase):
+    def test_restore_and_approve_are_case_insensitive(self):
+        self.assertEqual(parse_commands("/Restore"), (True, False))
+        self.assertEqual(parse_commands("/aPProve"), (False, True))
+        self.assertEqual(parse_commands("please /RESTORE now"), (True, False))
+
+    def test_both_in_one_comment(self):
+        self.assertEqual(parse_commands("/restore and /approve"), (True, True))
+
+    def test_neither_command(self):
+        self.assertEqual(parse_commands("hello"), (False, False))
+
+    def test_longer_words_do_not_count(self):
+        self.assertEqual(parse_commands("/restores /approved"), (False, False))
+
+
+class IsAuthorizedTests(unittest.TestCase):
+    def test_owner_member_and_collaborator_count(self):
+        self.assertTrue(is_authorized("OWNER"))
+        self.assertTrue(is_authorized("MEMBER"))
+        self.assertTrue(is_authorized("COLLABORATOR"))
+        self.assertTrue(is_authorized("owner"))
+        self.assertTrue(is_authorized("  MEMBER  "))
+
+    def test_other_associations_do_not_count(self):
+        self.assertFalse(is_authorized("CONTRIBUTOR"))
+        self.assertFalse(is_authorized("NONE"))
+        self.assertFalse(is_authorized(""))
+        self.assertFalse(is_authorized(None))
+
+    def test_bot_author_never_counts(self):
+        self.assertFalse(is_authorized("OWNER", "github-actions[bot]"))
+        self.assertFalse(is_authorized("MEMBER", "dependabot[bot]"))
+        self.assertTrue(is_authorized("OWNER", "maintainer"))
+
+
+def bot_commit(**kwargs: object) -> dict[str, object]:
+    commit: dict[str, object] = {
+        "id": SHA_B,
+        "author": {"name": BOT_AUTHOR_NAME, "email": BOT_AUTHOR_EMAIL},
+        "added": [],
+        "modified": ["snapshot/playerlist.vorobey-hackerpolice.json"],
+        "removed": [],
+    }
+    commit.update(kwargs)
+    return commit
+
+
+def human_commit(**kwargs: object) -> dict[str, object]:
+    commit = bot_commit()
+    commit["author"] = {"name": "Maintainer", "email": "maintainer@example.invalid"}
+    commit.update(kwargs)
+    return commit
+
+
+def push_payload(**kwargs: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "before": SHA_A,
+        "after": SHA_B,
+        "head_commit": {"id": SHA_B},
+        "commits": [bot_commit()],
+    }
+    payload.update(kwargs)
+    return payload
+
+
+SNAPSHOT_PATH = "snapshot/playerlist.vorobey-hackerpolice.json"
+
+
+class ClassifyPushTests(unittest.TestCase):
+    def classify(self, payload: object, **kwargs: object) -> str:
+        options: dict[str, object] = {"snapshot_path": SNAPSHOT_PATH, "before": SHA_A, "after": SHA_B}
+        options.update(kwargs)
+        return classify_push(payload, **options)  # type: ignore[arg-type]
+
+    def test_bot_commits_are_verified(self):
+        self.assertEqual(self.classify(push_payload()), "bot")
+
+    def test_mixed_authors_are_human(self):
+        payload = push_payload(commits=[bot_commit(), human_commit()])
+        self.assertEqual(self.classify(payload), "human")
+
+    def test_human_only_is_human(self):
+        self.assertEqual(self.classify(push_payload(commits=[human_commit()])), "human")
+
+    def test_commits_that_miss_the_snapshot_are_ignored(self):
+        payload = push_payload(commits=[human_commit(modified=["playerlist.garou3299.json"]), bot_commit()])
+        self.assertEqual(self.classify(payload), "bot")
+
+    def test_no_commit_claims_the_snapshot_is_unverifiable(self):
+        payload = push_payload(commits=[human_commit(modified=["playerlist.garou3299.json"])])
+        self.assertEqual(self.classify(payload), "unverifiable")
+
+    def test_added_or_removed_paths_count(self):
+        payload = push_payload(commits=[human_commit(modified=[], added=[SNAPSHOT_PATH])])
+        self.assertEqual(self.classify(payload), "human")
+        payload = push_payload(commits=[human_commit(modified=[], removed=[SNAPSHOT_PATH])])
+        self.assertEqual(self.classify(payload), "human")
+
+    def test_branch_creation_sha_is_unverifiable(self):
+        self.assertEqual(self.classify(push_payload(), before="0" * 40), "unverifiable")
+
+    def test_branch_deletion_sha_is_unverifiable(self):
+        self.assertEqual(self.classify(push_payload(), after="0" * 40), "unverifiable")
+
+    def test_mismatched_payload_bounds_are_unverifiable(self):
+        self.assertEqual(self.classify(push_payload(before=SHA_C)), "unverifiable")
+        self.assertEqual(self.classify(push_payload(after=SHA_C), after=SHA_C), "unverifiable")
+
+    def test_missing_or_empty_commit_list_is_unverifiable(self):
+        payload = push_payload()
+        del payload["commits"]
+        self.assertEqual(self.classify(payload), "unverifiable")
+        self.assertEqual(self.classify(push_payload(commits=[])), "unverifiable")
+
+    def test_head_commit_mismatch_is_unverifiable(self):
+        self.assertEqual(self.classify(push_payload(head_commit={"id": SHA_C})), "unverifiable")
+        payload = push_payload()
+        del payload["head_commit"]
+        self.assertEqual(self.classify(payload), "unverifiable")
+
+    def test_missing_file_lists_are_unverifiable(self):
+        commit = bot_commit()
+        del commit["modified"]
+        self.assertEqual(self.classify(push_payload(commits=[commit])), "unverifiable")
+
+    def test_non_list_file_entries_are_unverifiable(self):
+        self.assertEqual(self.classify(push_payload(commits=[bot_commit(modified="oops")])), "unverifiable")
+
+    def test_missing_author_block_is_unverifiable(self):
+        commit = bot_commit()
+        del commit["author"]
+        self.assertEqual(self.classify(push_payload(commits=[commit])), "unverifiable")
+
+    def test_non_string_author_fields_are_unverifiable(self):
+        commit = bot_commit(author={"name": None, "email": BOT_AUTHOR_EMAIL})
+        self.assertEqual(self.classify(push_payload(commits=[commit])), "unverifiable")
+
+    def test_non_string_paths_do_not_count(self):
+        payload = push_payload(commits=[bot_commit(modified=[None, 5]), bot_commit()])
+        self.assertEqual(self.classify(payload), "bot")
+
+    def test_non_mapping_commit_is_unverifiable(self):
+        self.assertEqual(self.classify(push_payload(commits=["nope"])), "unverifiable")
+
+    def test_non_mapping_payload_is_unverifiable(self):
+        for payload in (None, [], "text", 5):
+            with self.subTest(payload=payload):
+                self.assertEqual(self.classify(payload), "unverifiable")
+
+    def test_invalid_shapes_are_unverifiable(self):
+        self.assertEqual(self.classify(push_payload(commits=[bot_commit(author="nope")])), "unverifiable")
+
+    def test_matching_bot_identity_only(self):
+        commit = bot_commit(author={"name": BOT_AUTHOR_NAME, "email": "other@example.invalid"})
+        self.assertEqual(self.classify(push_payload(commits=[commit])), "human")
+
+
+class SelectIssueTests(unittest.TestCase):
+    def test_finds_the_review_issue(self):
+        payload = [{"number": 12, "title": ISSUE_TITLE, "body": "body text"}]
+        self.assertEqual(select_issue(payload), (12, "body text"))
+
+    def test_other_titles_are_skipped(self):
+        payload = [{"number": 12, "title": "Something else", "body": "x"}]
+        self.assertIsNone(select_issue(payload))
+
+    def test_lowest_number_wins(self):
+        payload = [
+            {"number": 30, "title": ISSUE_TITLE, "body": "newest"},
+            {"number": 7, "title": ISSUE_TITLE, "body": "oldest"},
+        ]
+        self.assertEqual(select_issue(payload), (7, "oldest"))
+
+    def test_missing_body_becomes_empty(self):
+        self.assertEqual(select_issue([{"number": 3, "title": ISSUE_TITLE}]), (3, ""))
+        self.assertEqual(select_issue([{"number": 3, "title": ISSUE_TITLE, "body": None}]), (3, ""))
+
+    def test_non_list_raises(self):
+        with self.assertRaises(SyncError):
+            select_issue({"number": 1})
+
+    def test_non_mapping_entry_raises(self):
+        with self.assertRaises(SyncError):
+            select_issue(["nope"])
+
+    def test_missing_number_raises(self):
+        with self.assertRaises(SyncError):
+            select_issue([{"title": ISSUE_TITLE}])
+
+    def test_boolean_number_raises(self):
+        with self.assertRaises(SyncError):
+            select_issue([{"number": True, "title": ISSUE_TITLE}])
+
+    def test_missing_title_raises(self):
+        with self.assertRaises(SyncError):
+            select_issue([{"number": 1}])
+
+
+class MarkerTests(unittest.TestCase):
+    def test_render_and_parse_round_trip(self):
+        marker = render_marker(SHA_A, SHA_B)
+        self.assertEqual(parse_marker(f"body\n{marker}\n"), (SHA_A, SHA_B))
+
+    def test_missing_marker_fails_closed(self):
+        self.assertEqual(parse_marker("no marker here"), (None, None))
+
+    def test_invalid_restore_sha_fails_closed(self):
+        body = "<!-- snapshot-review: restore-sha=xyz latest-sha=" + SHA_B + " -->"
+        self.assertEqual(parse_marker(body), (None, None))
+
+    def test_invalid_latest_sha_fails_closed(self):
+        body = "<!-- snapshot-review: restore-sha=" + SHA_A + " latest-sha=xyz -->"
+        self.assertEqual(parse_marker(body), (None, None))
+
+    def test_empty_latest_fails_closed(self):
+        body = "<!-- snapshot-review: restore-sha=" + SHA_A + " latest-sha= -->"
+        self.assertEqual(parse_marker(body), (None, None))
+
+    def test_empty_restore_is_allowed_for_unverifiable(self):
+        body = "<!-- snapshot-review: restore-sha= latest-sha=" + SHA_B + " -->"
+        self.assertEqual(parse_marker(body), (None, SHA_B))
+
+    def test_render_marker_with_invalid_shas_renders_empty(self):
+        self.assertEqual(render_marker("bad", SHA_B), f"<!-- snapshot-review: restore-sha= latest-sha={SHA_B} -->")
+        self.assertEqual(render_marker(None, None), "<!-- snapshot-review: restore-sha= latest-sha= -->")
+
+
+class RenderIssueBodyTests(unittest.TestCase):
+    def test_human_readable_change_offers_both_commands(self):
+        body = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]", "[U:1:2]"),
+            current_bytes=snapshot_bytes("[U:1:2]", "[U:1:3]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertIn("## Snapshot changed — review required", body)
+        self.assertIn("The snapshot changed outside a verified bot update. The bot is paused.", body)
+        self.assertIn("https://github.com/owner/repo/compare/" + SHA_A + "..." + SHA_B, body)
+        self.assertIn("Reply `/restore` to restore the previous snapshot", body)
+        self.assertIn("Reply `/approve` to accept this snapshot", body)
+        self.assertIn("Before approving: If players were removed", body)
+        self.assertIn("If the snapshot changes again, this issue will be updated", body)
+        self.assertIn("If you manually restore the exact previous snapshot", body)
+        self.assertIn("Added since the previous snapshot: 1 SteamID", body)
+        self.assertIn("Removed since the previous snapshot: 1 SteamID", body)
+        self.assertIn("`[U:1:3]`", body)
+        self.assertIn("`[U:1:1]`", body)
+        self.assertIn(render_marker(SHA_A, SHA_B), body)
+        self.assertIn("Closing a pull request is not instantaneous", body)
+
+    def test_human_broken_current_offers_restore_only(self):
+        body = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=b"{broken",
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertIn("Reply `/restore`", body)
+        self.assertNotIn("Reply `/approve` to accept", body)
+        self.assertIn("`/approve` is not available while the latest snapshot cannot be read as-is.", body)
+        self.assertIn("Latest snapshot error:", body)
+        self.assertIn("not valid JSON", body)
+        # One offer per command: an unreadable snapshot must not repeat the restore line.
+        self.assertEqual(body.count("- Reply `/restore` to restore the previous snapshot"), 1)
+        self.assertIn("1 usable SteamID\n", body)
+        self.assertNotIn("1 usable SteamIDs", body)
+
+    def test_unverifiable_never_claims_human_and_never_offers_restore(self):
+        body = render_issue_body(
+            previous_bytes=None,
+            current_bytes=snapshot_bytes("[U:1:1]"),
+            restore_sha=None,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+        )
+        self.assertIn("I can't verify this change. The bot is paused.", body)
+        self.assertNotIn("changed outside a verified bot update", body)
+        self.assertIn("cannot be safely identified. Please investigate rather than guessing.", body)
+        self.assertNotIn("Reply `/restore`", body)
+        self.assertIn("Reply `/approve`", body)
+        self.assertNotIn("If you manually restore the exact previous snapshot", body)
+
+    def test_unverifiable_unreadable_current_offers_neither(self):
+        body = render_issue_body(
+            previous_bytes=None,
+            current_bytes=b"broken",
+            restore_sha=None,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+        )
+        self.assertNotIn("Reply `/restore`", body)
+        self.assertNotIn("Reply `/approve`", body)
+        self.assertIn("Latest snapshot: cannot be read as-is", body)
+
+    def test_previous_unreadable_human_shows_previous_error(self):
+        body = render_issue_body(
+            previous_bytes=b"broken",
+            current_bytes=snapshot_bytes("[U:1:1]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertIn("Previous snapshot: cannot be safely identified", body)
+        self.assertIn("Previous snapshot error:", body)
+        self.assertNotIn("Reply `/restore`", body)
+
+    def test_both_unreadable_shows_both_errors(self):
+        body = render_issue_body(
+            previous_bytes=b"broken",
+            current_bytes=b"also broken",
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertIn("Previous snapshot error:", body)
+        self.assertIn("Latest snapshot error:", body)
+
+    def test_unusable_rows_are_reported_without_claiming_manual_mistake(self):
+        body = render_issue_body(
+            previous_bytes=b'{"players": [{"steamid": "bogus"}, {"steamid": "[U:1:1]"}]}',
+            current_bytes=snapshot_bytes("[U:1:1]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertIn("Unusable ID in the previous snapshot: 1", body)
+        self.assertIn("does not assume an unusable ID was a manual mistake", body)
+        self.assertIn("upstream itself may have supplied it", body)
+
+    def test_long_id_lists_are_bounded_with_overflow_note(self):
+        previous = snapshot_bytes(*[f"[U:1:{number}]" for number in range(1, 30)])
+        current = snapshot_bytes("[U:1:1]")
+        body = render_issue_body(
+            previous_bytes=previous,
+            current_bytes=current,
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertIn("more (see the comparison link for the full list)", body)
+
+    def test_invalid_repository_omits_comparison_link(self):
+        body = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=snapshot_bytes("[U:1:2]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="not a repo",
+            origin="human",
+        )
+        self.assertNotIn("comparison link", body)
+
+    def test_invalid_shas_omit_comparison_link(self):
+        body = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=snapshot_bytes("[U:1:2]"),
+            restore_sha="bad",
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertNotIn("comparison link", body)
+        self.assertIn("`unknown`", body)
+
+
+class RenderCommentTests(unittest.TestCase):
+    def test_all_kinds_render(self):
+        for kind in (
+            "unauthorized",
+            "both",
+            "stale",
+            "unreadable_approve",
+            "manual_restore",
+            "approved",
+            "restored",
+            "restore_pr",
+            "stale_pr",
+            "restore_body",
+            "investigate",
+        ):
+            with self.subTest(kind=kind):
+                text = render_comment(kind, error="broken", pr_url="https://example.invalid/pr/1")
+                self.assertTrue(text.endswith("\n"))
+                self.assertGreater(len(text), 10)
+
+    def test_unauthorized_and_both_wording(self):
+        self.assertIn("Only an authorized maintainer", render_comment("unauthorized"))
+        self.assertIn("Please choose one", render_comment("both"))
+
+    def test_unreadable_approve_includes_error(self):
+        text = render_comment("unreadable_approve", error="the latest snapshot is not valid JSON: oops")
+        self.assertIn("cannot be approved as-is", text)
+        self.assertIn("not valid JSON", text)
+
+    def test_restore_pr_includes_url_when_given(self):
+        text = render_comment("restore_pr", pr_url="https://example.invalid/pr/2")
+        self.assertIn("https://example.invalid/pr/2", text)
+        self.assertIn("stays paused until", text)
+
+    def test_restore_pr_without_url_still_renders(self):
+        text = render_comment("restore_pr")
+        self.assertIn("stays paused until", text)
+
+    def test_unknown_kind_raises(self):
+        with self.assertRaises(SyncError):
+            render_comment("nope")
+
+
+class ClassifyCommandTests(unittest.TestCase):
+    def setUp(self):
+        self.current = snapshot_bytes("[U:1:1]")
+        self.latest = snapshot_bytes("[U:1:1]")
+
+    def test_unauthorized_wins_over_both(self):
+        decision = classify_command(
+            body="/restore /approve",
+            association="NONE",
+            author="visitor",
+            current_bytes=self.current,
+            latest_bytes=self.latest,
+        )
+        self.assertEqual(decision.decision, "unauthorized")
+
+    def test_bot_author_is_unauthorized(self):
+        decision = classify_command(
+            body="/restore",
+            association="OWNER",
+            author="github-actions[bot]",
+            current_bytes=self.current,
+            latest_bytes=self.latest,
+        )
+        self.assertEqual(decision.decision, "unauthorized")
+
+    def test_both_commands_do_nothing(self):
+        decision = classify_command(
+            body="/restore /approve",
+            association="OWNER",
+            author="maintainer",
+            current_bytes=self.current,
+            latest_bytes=self.latest,
+        )
+        self.assertEqual(decision.decision, "both")
+        self.assertTrue(decision.has_restore)
+        self.assertTrue(decision.has_approve)
+
+    def test_no_command_is_ignored(self):
+        decision = classify_command(
+            body="thanks",
+            association="OWNER",
+            author="maintainer",
+            current_bytes=self.current,
+            latest_bytes=self.latest,
+        )
+        self.assertEqual(decision.decision, "no_command")
+
+    def test_stale_snapshot_never_acts(self):
+        decision = classify_command(
+            body="/restore",
+            association="OWNER",
+            author="maintainer",
+            current_bytes=snapshot_bytes("[U:1:9]"),
+            latest_bytes=self.latest,
+        )
+        self.assertEqual(decision.decision, "stale")
+
+    def test_missing_latest_is_stale(self):
+        decision = classify_command(
+            body="/approve", association="OWNER", author="maintainer", current_bytes=self.current, latest_bytes=None
+        )
+        self.assertEqual(decision.decision, "stale")
+
+    def test_unreadable_approve_cannot_be_approved(self):
+        decision = classify_command(
+            body="/approve", association="OWNER", author="maintainer", current_bytes=b"broken", latest_bytes=b"broken"
+        )
+        self.assertEqual(decision.decision, "unreadable_approve")
+
+    def test_restore_is_allowed_when_current_is_unreadable(self):
+        decision = classify_command(
+            body="/restore", association="OWNER", author="maintainer", current_bytes=b"broken", latest_bytes=b"broken"
+        )
+        self.assertEqual(decision.decision, "restore")
+
+    def test_approve_when_readable_and_fresh(self):
+        decision = classify_command(
+            body="/APPROVE",
+            association="MEMBER",
+            author="maintainer",
+            current_bytes=self.current,
+            latest_bytes=self.latest,
+        )
+        self.assertEqual(decision.decision, "approve")
+
+    def test_restore_when_fresh(self):
+        decision = classify_command(
+            body="/restore",
+            association="COLLABORATOR",
+            author="maintainer",
+            current_bytes=self.current,
+            latest_bytes=self.latest,
+        )
+        self.assertEqual(decision.decision, "restore")
+
+
+class CliTests(TempDirTestCase):
+    def run_cli(self, argv: list[str], env: dict[str, str] | None = None) -> tuple[int, str, str]:
+        stdout = io.StringIO()
+        stderr = io.StringIO()
+        merged_env = dict(os.environ)
+        if env:
+            merged_env.update(env)
+        with (
+            mock.patch.dict(os.environ, merged_env, clear=False),
+            contextlib.redirect_stdout(stdout),
+            contextlib.redirect_stderr(stderr),
+        ):
+            code = main(argv)
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_issue_title(self):
+        code, out, _ = self.run_cli(["issue-title"])
+        self.assertEqual(code, 0)
+        self.assertEqual(out.strip(), ISSUE_TITLE)
+
+    def test_compare_writes_issue_body(self):
+        previous = self.root / "prev.json"
+        current = self.root / "cur.json"
+        output = self.root / "body.md"
+        previous.write_bytes(snapshot_bytes("[U:1:1]"))
+        current.write_bytes(snapshot_bytes("[U:1:2]"))
+        code, _, _ = self.run_cli(
+            [
+                "compare",
+                "--previous",
+                str(previous),
+                "--current",
+                str(current),
+                "--restore-sha",
+                SHA_A,
+                "--latest-sha",
+                SHA_B,
+                "--repo",
+                "owner/repo",
+                "--origin",
+                "human",
+                "--output",
+                str(output),
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("Snapshot changed", output.read_text(encoding="utf-8"))
+
+    def test_compare_with_missing_previous_renders_error_not_failure(self):
+        current = self.root / "cur.json"
+        output = self.root / "body.md"
+        current.write_bytes(snapshot_bytes("[U:1:1]"))
+        code, _, _ = self.run_cli(
+            [
+                "compare",
+                "--previous",
+                str(self.root / "missing.json"),
+                "--current",
+                str(current),
+                "--restore-sha",
+                SHA_A,
+                "--latest-sha",
+                SHA_B,
+                "--repo",
+                "owner/repo",
+                "--origin",
+                "unverifiable",
+                "--output",
+                str(output),
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("can't verify", output.read_text(encoding="utf-8"))
+
+    def test_parse_marker_writes_outputs(self):
+        body_file = self.root / "body.md"
+        output_file = self.root / "out.txt"
+        body_file.write_text(render_marker(SHA_A, SHA_B), encoding="utf-8")
+        code, out, _ = self.run_cli(
+            ["parse-marker", "--body-file", str(body_file)], env={"GITHUB_OUTPUT": str(output_file)}
+        )
+        self.assertEqual(code, 0)
+        self.assertIn(f"restore_sha={SHA_A}", out)
+        self.assertIn(f"latest_sha={SHA_B}", out)
+        self.assertIn(f"restore_sha={SHA_A}", output_file.read_text(encoding="utf-8"))
+
+    def test_parse_marker_without_github_output_still_prints(self):
+        body_file = self.root / "body.md"
+        body_file.write_text("no marker", encoding="utf-8")
+        code, out, _ = self.run_cli(["parse-marker", "--body-file", str(body_file)])
+        self.assertEqual(code, 0)
+        self.assertIn("restore_sha=", out)
+
+    def test_parse_command_approve(self):
+        comment = self.root / "comment.md"
+        current = self.root / "cur.json"
+        latest = self.root / "latest.json"
+        output_file = self.root / "out.txt"
+        comment.write_text("/approve", encoding="utf-8")
+        current.write_bytes(snapshot_bytes("[U:1:1]"))
+        latest.write_bytes(snapshot_bytes("[U:1:1]"))
+        code, out, _ = self.run_cli(
+            [
+                "parse-command",
+                "--comment-body-file",
+                str(comment),
+                "--association",
+                "OWNER",
+                "--author",
+                "maintainer",
+                "--current",
+                str(current),
+                "--latest",
+                str(latest),
+            ],
+            env={"GITHUB_OUTPUT": str(output_file)},
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("decision=approve", out)
+        self.assertIn("decision=approve", output_file.read_text(encoding="utf-8"))
+
+    def test_parse_command_unauthorized(self):
+        comment = self.root / "comment.md"
+        current = self.root / "cur.json"
+        latest = self.root / "latest.json"
+        comment.write_text("/restore", encoding="utf-8")
+        current.write_bytes(snapshot_bytes("[U:1:1]"))
+        latest.write_bytes(snapshot_bytes("[U:1:1]"))
+        code, out, _ = self.run_cli(
+            [
+                "parse-command",
+                "--comment-body-file",
+                str(comment),
+                "--association",
+                "NONE",
+                "--current",
+                str(current),
+                "--latest",
+                str(latest),
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("decision=unauthorized", out)
+
+    def test_render_comment_writes_file(self):
+        output = self.root / "comment.md"
+        code, _, _ = self.run_cli(["render-comment", "--kind", "approved", "--output", str(output)])
+        self.assertEqual(code, 0)
+        self.assertIn("Approved", output.read_text(encoding="utf-8"))
+
+    def test_render_comment_unknown_kind_fails(self):
+        output = self.root / "comment.md"
+        code, _, err = self.run_cli(["render-comment", "--kind", "nope", "--output", str(output)])
+        self.assertEqual(code, 2)
+        self.assertIn("unknown comment kind", err)
+
+    def test_check_manual_restore_true_and_false(self):
+        current = self.root / "cur.json"
+        restore = self.root / "prev.json"
+        output_file = self.root / "out.txt"
+        current.write_bytes(snapshot_bytes("[U:1:1]"))
+        restore.write_bytes(snapshot_bytes("[U:1:1]"))
+        code, out, _ = self.run_cli(
+            ["check-manual-restore", "--current", str(current), "--restore", str(restore)],
+            env={"GITHUB_OUTPUT": str(output_file)},
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("manual_restore=true", out)
+        current.write_bytes(snapshot_bytes("[U:1:2]"))
+        code, out, _ = self.run_cli(["check-manual-restore", "--current", str(current), "--restore", str(restore)])
+        self.assertEqual(code, 0)
+        self.assertIn("manual_restore=false", out)
+
+    def test_check_manual_restore_missing_file_is_false(self):
+        restore = self.root / "prev.json"
+        restore.write_bytes(snapshot_bytes("[U:1:1]"))
+        code, out, _ = self.run_cli(
+            ["check-manual-restore", "--current", str(self.root / "missing.json"), "--restore", str(restore)]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("manual_restore=false", out)
+
+    def test_missing_comment_file_fails(self):
+        code, _, err = self.run_cli(
+            [
+                "parse-command",
+                "--comment-body-file",
+                str(self.root / "missing.md"),
+                "--association",
+                "OWNER",
+                "--current",
+                str(self.root / "a.json"),
+                "--latest",
+                str(self.root / "b.json"),
+            ]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("cannot read", err)
+
+    def test_github_output_directory_fails(self):
+        body_file = self.root / "body.md"
+        body_file.write_text(render_marker(SHA_A, SHA_B), encoding="utf-8")
+        code, _, err = self.run_cli(
+            ["parse-marker", "--body-file", str(body_file)], env={"GITHUB_OUTPUT": str(self.root)}
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("cannot write", err)
+
+    def test_output_to_missing_directory_fails(self):
+        output = self.root / "missing" / "body.md"
+        code, _, err = self.run_cli(
+            [
+                "compare",
+                "--previous",
+                str(self.root / "a.json"),
+                "--current",
+                str(self.root / "b.json"),
+                "--restore-sha",
+                SHA_A,
+                "--latest-sha",
+                SHA_B,
+                "--repo",
+                "owner/repo",
+                "--origin",
+                "human",
+                "--output",
+                str(output),
+            ]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("cannot write", err)
+
+    def test_classify_push_writes_origin(self):
+        event_file = self.root / "event.json"
+        event_file.write_text(
+            json.dumps(
+                {
+                    "before": SHA_A,
+                    "after": SHA_B,
+                    "head_commit": {"id": SHA_B},
+                    "commits": [
+                        {
+                            "author": {"name": BOT_AUTHOR_NAME, "email": BOT_AUTHOR_EMAIL},
+                            "added": [],
+                            "modified": [SNAPSHOT_PATH],
+                            "removed": [],
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        code, out, _ = self.run_cli(
+            [
+                "classify-push",
+                "--event-file",
+                str(event_file),
+                "--snapshot",
+                SNAPSHOT_PATH,
+                "--before",
+                SHA_A,
+                "--after",
+                SHA_B,
+            ],
+            env={"GITHUB_OUTPUT": str(self.root / "push-output.txt")},
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("origin=bot", out)
+        self.assertIn("origin=bot", (self.root / "push-output.txt").read_text(encoding="utf-8"))
+
+    def test_classify_push_unreadable_payload_fails(self):
+        code, _, err = self.run_cli(
+            [
+                "classify-push",
+                "--event-file",
+                str(self.root / "missing.json"),
+                "--snapshot",
+                SNAPSHOT_PATH,
+                "--before",
+                SHA_A,
+                "--after",
+                SHA_B,
+            ]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("cannot read", err)
+
+    def test_classify_push_invalid_json_fails(self):
+        event_file = self.root / "event.json"
+        event_file.write_text("{not json", encoding="utf-8")
+        code, _, err = self.run_cli(
+            [
+                "classify-push",
+                "--event-file",
+                str(event_file),
+                "--snapshot",
+                SNAPSHOT_PATH,
+                "--before",
+                SHA_A,
+                "--after",
+                SHA_B,
+            ]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("not valid JSON", err)
+
+    def test_select_issue_writes_body_and_outputs(self):
+        list_file = self.root / "issues.json"
+        list_file.write_text(json.dumps([{"number": 9, "title": ISSUE_TITLE, "body": "the body"}]), encoding="utf-8")
+        body_file = self.root / "issue-body.md"
+        code, out, _ = self.run_cli(
+            ["select-issue", "--list-file", str(list_file), "--output", str(body_file)],
+            env={"GITHUB_OUTPUT": str(self.root / "select-output.txt")},
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("found=true", out)
+        self.assertIn("issue_number=9", out)
+        self.assertEqual(body_file.read_text(encoding="utf-8"), "the body")
+        written = (self.root / "select-output.txt").read_text(encoding="utf-8")
+        self.assertIn("found=true", written)
+        self.assertIn("issue_number=9", written)
+
+    def test_select_issue_without_a_match(self):
+        list_file = self.root / "issues.json"
+        list_file.write_text(json.dumps([{"number": 9, "title": "Other", "body": "x"}]), encoding="utf-8")
+        code, out, _ = self.run_cli(
+            ["select-issue", "--list-file", str(list_file), "--output", str(self.root / "b.md")]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("found=false", out)
+        self.assertFalse((self.root / "b.md").exists())
+
+    def test_select_issue_malformed_list_fails(self):
+        list_file = self.root / "issues.json"
+        list_file.write_text(json.dumps({"number": 9}), encoding="utf-8")
+        code, _, err = self.run_cli(
+            ["select-issue", "--list-file", str(list_file), "--output", str(self.root / "b.md")]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("not a JSON array", err)
+
+    def test_parse_marker_rejects_a_non_utf8_body(self):
+        body_file = self.root / "body.md"
+        body_file.write_bytes(b"\xff\xfe not utf-8")
+        code, _, err = self.run_cli(["parse-marker", "--body-file", str(body_file)])
+        self.assertEqual(code, 2)
+        self.assertIn("cannot read", err)
+        self.assertIn("not valid UTF-8", err)
+
+    def test_interrupt_is_reported_not_raised(self):
+        body_file = self.root / "body.md"
+        body_file.write_text(render_marker(SHA_A, SHA_B), encoding="utf-8")
+        argv = ["parse-marker", "--body-file", str(body_file)]
+        with mock.patch.object(snapshot_review, "parse_marker", side_effect=KeyboardInterrupt):
+            code, _, err = self.run_cli(argv)
+        self.assertEqual(code, 130)
+        self.assertIn("interrupted", err)
+
+    def test_unexpected_os_error_is_reported(self):
+        list_file = self.root / "issues.json"
+        list_file.write_text("[]", encoding="utf-8")
+        with mock.patch.object(snapshot_review, "select_issue", side_effect=OSError("disk gone")):
+            code, _, err = self.run_cli(
+                ["select-issue", "--list-file", str(list_file), "--output", str(self.root / "b.md")]
+            )
+        self.assertEqual(code, 2)
+        self.assertIn("disk gone", err)
+
+    def test_unknown_subcommand_exits_with_usage_error(self):
+        with self.assertRaises(SystemExit) as caught, contextlib.redirect_stderr(io.StringIO()):
+            main(["nope"])
+        self.assertEqual(caught.exception.code, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

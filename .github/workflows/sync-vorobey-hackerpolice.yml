@@ -4,6 +4,12 @@ name: Sync Vorobey hackerpolice
 # Show bounded upstream evidence in promotion reports; do not copy it into the database.
 # Advance the byte-exact snapshot only when safe.
 # Read-only checks gate the write-capable sync job.
+# A snapshot edit that reaches the default branch pauses syncing until a
+# maintainer replies `/restore` or `/approve` on the review issue it opens.
+# Comment runs use the default branch's workflow file and head; only an
+# OWNER, MEMBER, or COLLABORATOR may act, comment text stays in env vars, and
+# comments on pull requests are ignored, so a fork's review comment never
+# reaches the snapshot writer.
 # To create PRs with GITHUB_TOKEN, enable the repository setting; otherwise,
 # provide BOT_TOKEN with contents and pull-requests write access.
 # If automatic PR creation or update fails, the fallback tries to push a branch
@@ -17,8 +23,9 @@ on:
     # daily run, not a precise time; nothing here depends on the time of day.
     - cron: "23 5 * * *"
   # For pushes to master, run only when the database or snapshot changes.
-  # A snapshot change stops this push run for review before the sync script runs;
-  # it does not block later scheduled or manually dispatched runs.
+  # A snapshot change that the bot cannot attribute to its own update opens a
+  # review issue and stops this run before the sync script uses the baseline.
+  # Scheduled and manually dispatched runs pause while that issue stays open.
   push:
     branches:
       - master
@@ -67,6 +74,13 @@ on:
       # both directories in the filter so changes to either are checked.
       - ".github/workflows/**"
       - ".github/actions/**"
+
+  # A reply on the snapshot review issue is how a maintainer resumes syncing
+  # after editing the snapshot by hand. Only `/restore` and `/approve` from an
+  # authorized maintainer act; every other comment leaves the bot paused.
+  issue_comment:
+    types:
+      - created
 
 # Grant no workflow-level token permissions; each job declares what it needs.
 permissions: {}
@@ -128,9 +142,12 @@ jobs:
       # contents:write is needed to push the bot branch or commit directly; it
       # also permits reading the default branch.
       contents: write
-      # pull-requests:write is required to open/close the bot pull request.
+      # pull-requests:write is required to open/close the bot pull request and
+      # to offer a restoration pull request when a direct restore is blocked.
       pull-requests: write
-      issues: none
+      # issues:write is required to open, update, comment on, and close the one
+      # snapshot-review issue that `/restore` and `/approve` act on.
+      issues: write
     # Serialize sync writers without blocking pull-request checks.
     concurrency:
       group: sync-vorobey-hackerpolice
@@ -139,6 +156,8 @@ jobs:
       DATABASE: playerlist.garou3299.json
       SNAPSHOT: snapshot/playerlist.vorobey-hackerpolice.json
       BOT_BRANCH: bot/vorobey-hackerpolice-sync
+      # Only branch protection can force the restore into a pull request.
+      RESTORE_BRANCH: bot/vorobey-hackerpolice-snapshot-restore
       BASE_BRANCH: ${{ github.event.repository.default_branch }}
       # Push and scheduled runs use pull-request mode; only manual runs select the mode.
       MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.mode || 'pull-request' }}
@@ -156,16 +175,33 @@ jobs:
           # the sync; that helper configuration remains in the job afterward.
           persist-credentials: false
 
-      - name: Stop for review if this push changes the snapshot
-        if: github.event_name == 'push'
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: Stop for review when the snapshot needs a maintainer decision
+        id: snapshot_guard
+        # The saved snapshot is the demotion baseline. A snapshot edit the bot
+        # cannot attribute to its own update must not drive demotions, so this
+        # step runs before the sync: it opens (or updates) one review issue,
+        # closes any bot pull request built on the old baseline, and stops the
+        # run. An exact manual restore resolves the review without a command.
+        # Scheduled and dispatched runs pause while the review issue stays open.
+        if: github.event_name != 'issue_comment'
         env:
+          # Passed through the environment so event text never reaches the shell.
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
+          REPOSITORY: ${{ github.repository }}
+          EVENT_PATH: ${{ github.event_path }}
           GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
         run: |
           set -euo pipefail
 
-          review_required() {
+          sha_pattern='^([0-9a-f]{40}|[0-9a-f]{64})$'
+
+          pause_run() {
             local reason="$1"
             echo "::error::$reason"
             {
@@ -174,63 +210,499 @@ jobs:
               echo "$reason"
               echo ""
               echo "The sync stopped before using the snapshot baseline."
-              echo "Review the change and its pending removal evidence before manually dispatching another sync."
+              echo "Reply \`/restore\` or \`/approve\` on the snapshot review issue to resume syncing."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 1
           }
 
+          field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n 1; }
+
+          # Read the snapshot at one commit, fetching only that commit when the
+          # shallow checkout does not have it. The caller removes the partial
+          # file when this fails, so a truncated read cannot be mistaken for a
+          # real previous snapshot.
+          snapshot_at() {
+            local sha="$1" dest="$2"
+            if [[ ! "$sha" =~ $sha_pattern ]]; then
+              return 1
+            fi
+            if ! git cat-file -e "$sha^{commit}" 2>/dev/null; then
+              if ! git fetch --no-tags --depth=1 origin "$sha" >/dev/null 2>&1; then
+                return 1
+              fi
+            fi
+            git show "$sha:$SNAPSHOT" > "$dest" 2>/dev/null
+          }
+
+          # A merged bot pull request carries the bot's own snapshot content even
+          # when the merge or squash commit names a human author, so matching the
+          # default branch against the pull request head verifies the update
+          # without trusting the commit author alone.
+          merged_bot_pull_matches_head() {
+            local row state merged base head_ref head_sha
+            if ! row=$(gh api "repos/$REPOSITORY/commits/$PUSH_AFTER/pulls" --jq 'if length == 1 then .[0] | [(.merged_at != null | tostring), .state, .base.ref, .head.ref, .head.sha] | @tsv else empty end' 2>/dev/null); then
+              return 1
+            fi
+            if [[ -z "$row" ]]; then
+              return 1
+            fi
+            IFS=$'\t' read -r merged state base head_ref head_sha <<< "$row"
+            if [[ "$merged" != "true" || "$state" != "closed" ]]; then
+              return 1
+            fi
+            if [[ "$base" != "$BASE_BRANCH" || "$head_ref" != "$BOT_BRANCH" ]]; then
+              return 1
+            fi
+            if ! git fetch --no-tags --depth=1 origin "$head_sha" >/dev/null 2>&1; then
+              return 1
+            fi
+            [[ "$(git rev-parse "$head_sha:$SNAPSHOT" 2>/dev/null)" == "$(git rev-parse "$PUSH_AFTER:$SNAPSHOT" 2>/dev/null)" ]]
+          }
+
+          # bot only when the payload or a merged bot pull request proves it;
+          # unverifiable whenever neither can, so the issue never claims a human
+          # made a change the bot cannot account for.
+          push_origin() {
+            local classified
+            if [[ "$push_verified" != "true" || ! -f "$EVENT_PATH" ]]; then
+              printf 'unverifiable\n'
+              return
+            fi
+            # Content first: a merge or squash names a human author even though
+            # the snapshot is exactly what the bot published.
+            if merged_bot_pull_matches_head; then
+              printf 'bot\n'
+              return
+            fi
+            if ! classified=$(python3 scripts/snapshot_review.py classify-push \
+              --event-file "$EVENT_PATH" --snapshot "$SNAPSHOT" --before "$PUSH_BEFORE" --after "$PUSH_AFTER"); then
+              printf 'unverifiable\n'
+              return
+            fi
+            printf '%s\n' "$(field "$classified" origin)"
+          }
+
+          changed=false
+          latest_sha=""
+          push_verified=true
+          if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
+            if [[ ! "$PUSH_BEFORE" =~ $sha_pattern ]] || [[ ! "$PUSH_AFTER" =~ $sha_pattern ]]; then
+              pause_run "Could not verify this push's snapshot diff; stopping for maintainer review."
+            fi
+
+            # The remote default branch may advance while this run is queued.
+            # Fetch only the event commits so the comparison covers this push.
+            # Checkout credentials are disabled. Configure authentication after
+            # validating both event SHAs; the Git helper remains configured for
+            # later steps in this job.
+            gh auth setup-git --hostname github.com
+            if ! git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" "$PUSH_AFTER"; then
+              pause_run "Could not fetch both ends of this push; stopping for maintainer review."
+            fi
+
+            set +e
+            git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"
+            diff_status=$?
+            set -e
+            if [[ "$diff_status" -gt 1 ]]; then
+              pause_run "Could not verify the snapshot change; stopping for maintainer review."
+            fi
+            if [[ "$diff_status" -eq 1 ]]; then
+              changed=true
+            fi
+
+            # A queued push can start after a later commit changes the default
+            # branch. The checkout above uses that newer tree, so review the
+            # newer tree as the latest state: it is what the sync would use as
+            # its demotion baseline, and only this push's commits can be
+            # attributed, so the origin is no longer verifiable.
+            set +e
+            git diff --quiet "$PUSH_AFTER" HEAD -- "$SNAPSHOT"
+            head_status=$?
+            set -e
+            if [[ "$head_status" -gt 1 ]]; then
+              pause_run "Could not verify the checked-out snapshot; stopping for maintainer review."
+            fi
+            if [[ "$head_status" -eq 1 ]]; then
+              changed=true
+              push_verified=false
+              latest_sha=$(git rev-parse HEAD)
+            fi
+            if [[ -z "$latest_sha" ]]; then
+              latest_sha="$PUSH_AFTER"
+            fi
+          fi
+          if [[ -z "$latest_sha" ]]; then
+            latest_sha=$(git rev-parse HEAD)
+          fi
+
+          if [[ "$GITHUB_EVENT_NAME" != "push" ]]; then
+            # Reading the restore point below fetches a commit, and the checkout
+            # keeps no credentials. The push path configures the helper only
+            # after it validates both event SHAs.
+            gh auth setup-git --hostname github.com
+          fi
+
+          issue_title=$(python3 scripts/snapshot_review.py issue-title)
+          if ! gh issue list --repo "$REPOSITORY" --state open --json number,title,body > "$RUNNER_TEMP/review-issues.json"; then
+            pause_run "Could not list the open issues; the snapshot review state is unknown, so this sync is paused."
+          fi
+          if ! selected=$(python3 scripts/snapshot_review.py select-issue \
+            --list-file "$RUNNER_TEMP/review-issues.json" --output "$RUNNER_TEMP/review-issue-body.md"); then
+            pause_run "Could not read the open-issue list; the snapshot review state is unknown, so this sync is paused."
+          fi
+          issue_found=$(field "$selected" found)
+          issue_number=$(field "$selected" issue_number)
+
+          restore_sha=""
+          origin=""
+          if [[ "$issue_found" == "true" ]]; then
+            if ! marked=$(python3 scripts/snapshot_review.py parse-marker --body-file "$RUNNER_TEMP/review-issue-body.md"); then
+              pause_run "Could not read the snapshot review issue; this sync is paused."
+            fi
+            restore_sha=$(field "$marked" restore_sha)
+          elif [[ "$changed" == "true" && "$GITHUB_EVENT_NAME" == "push" ]]; then
+            origin=$(push_origin)
+            if [[ "$origin" == "bot" ]]; then
+              echo "The snapshot changed in a verified bot update; no review needed."
+              exit 0
+            fi
+            # Without an open review issue, this is the first edit and the state
+            # before this push is the restore point. That holds only when this
+            # push is the whole change; otherwise the earlier state cannot be
+            # identified, so the issue reports it as unverifiable.
+            if [[ "$push_verified" == "true" ]]; then
+              restore_sha="$PUSH_BEFORE"
+            fi
+          else
+            echo "The snapshot needs no review."
+            exit 0
+          fi
+
+          restored_snapshot="$RUNNER_TEMP/restore-snapshot.json"
+          rm -f "$restored_snapshot"
+          if [[ -n "$restore_sha" ]] && snapshot_at "$restore_sha" "$restored_snapshot"; then
+            restore_known=true
+          else
+            restore_known=false
+            rm -f "$restored_snapshot"
+          fi
+
+          # An exact manual restore undoes the edit: resolve the review instead
+          # of asking for a command the maintainer already carried out.
+          if [[ "$issue_found" == "true" && "$restore_known" == "true" ]]; then
+            if ! checked=$(python3 scripts/snapshot_review.py check-manual-restore \
+              --current "$SNAPSHOT" --restore "$restored_snapshot"); then
+              pause_run "Could not compare the snapshot with its restore point; this sync is paused."
+            fi
+            if [[ "$(field "$checked" manual_restore)" == "true" ]]; then
+              if ! python3 scripts/snapshot_review.py render-comment --kind manual_restore \
+                --output "$RUNNER_TEMP/review-comment.md"; then
+                pause_run "Could not render the review comment; this sync is paused."
+              fi
+              if ! gh issue comment "$issue_number" --repo "$REPOSITORY" --body-file "$RUNNER_TEMP/review-comment.md"; then
+                pause_run "Could not comment on the snapshot review issue; this sync is paused."
+              fi
+              if ! gh issue close "$issue_number" --repo "$REPOSITORY"; then
+                pause_run "Could not close the snapshot review issue; this sync is paused."
+              fi
+              {
+                echo "## Snapshot restored"
+                echo ""
+                echo "The snapshot matches the restore point again, so review issue #$issue_number was closed."
+                echo "This run continues with a fresh sync."
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+
+          if [[ "$issue_found" == "true" ]]; then
+            if [[ "$restore_known" == "true" ]]; then
+              origin="human"
+            else
+              origin="unverifiable"
+            fi
+          fi
+
+          if ! python3 scripts/snapshot_review.py compare \
+            --previous "$restored_snapshot" \
+            --current "$SNAPSHOT" \
+            --restore-sha "$restore_sha" \
+            --latest-sha "$latest_sha" \
+            --repo "$REPOSITORY" \
+            --origin "$origin" \
+            --output "$RUNNER_TEMP/review-issue.md"; then
+            pause_run "Could not build the snapshot review message; this sync is paused."
+          fi
+
+          # The open bot pull request may be built on the snapshot this edit
+          # replaced, so it is closed as part of pausing. A failure here must not
+          # hide the review: report it, keep going, and carry the warning into
+          # the pause message so nobody merges a stale pull request.
+          pr_note=""
+          if ! python3 scripts/snapshot_review.py render-comment --kind stale_pr \
+            --output "$RUNNER_TEMP/stale-pr-comment.md"; then
+            pr_note="Could not note the open bot pull request; it may be based on a snapshot the bot no longer accepts, so do not merge it."
+            echo "::warning::$pr_note"
+          else
+            if ! pr_numbers=$(gh pr list --repo "$REPOSITORY" --head "$BOT_BRANCH" --state open \
+              --json number --jq '.[].number'); then
+              pr_note="Could not check the open bot pull request; it may be based on a snapshot the bot no longer accepts, so do not merge it."
+              echo "::warning::$pr_note"
+            fi
+            for number in $pr_numbers; do
+              if ! gh pr close "$number" --repo "$REPOSITORY" --delete-branch \
+                --comment "$(cat "$RUNNER_TEMP/stale-pr-comment.md")"; then
+                pr_note="Bot pull request #$number could not be closed; it may be based on a snapshot the bot no longer accepts, so do not merge it."
+                echo "::warning::$pr_note"
+                break
+              fi
+              echo "Closed bot pull request #$number." >> "$GITHUB_STEP_SUMMARY"
+            done
+          fi
+
+          if [[ "$issue_found" == "true" ]]; then
+            if ! gh issue edit "$issue_number" --repo "$REPOSITORY" --body-file "$RUNNER_TEMP/review-issue.md"; then
+              pause_run "Could not update snapshot review issue #$issue_number; this sync is paused.$pr_note"
+            fi
+            review_ref="issue #$issue_number"
+          else
+            if ! issue_url=$(gh issue create --repo "$REPOSITORY" --title "$issue_title" \
+              --body-file "$RUNNER_TEMP/review-issue.md"); then
+              pause_run "Could not open the snapshot review issue; this sync is paused.$pr_note"
+            fi
+            review_ref="issue #${issue_url##*/}"
+          fi
+
+          if [[ "$origin" == "unverifiable" ]]; then
+            pause_run "The snapshot changed and $review_ref now reports it, but the bot can't verify this change; the sync stays paused.$pr_note"
+          fi
+          pause_run "The saved snapshot changed outside a verified bot update; $review_ref holds the review and the sync stays paused.$pr_note"
+
+      - name: Apply the snapshot review command
+        id: review
+        # `/restore` and `/approve` resume the paused sync. Comments on pull
+        # requests share this event, so the step re-checks that the comment sits
+        # on the open review issue before it acts, and one comment can only
+        # choose one command.
+        if: github.event_name == 'issue_comment' && github.event.action == 'created' && github.event.issue.pull_request == null
+        env:
+          # Passed through the environment so comment text never reaches the shell.
+          REPOSITORY: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
+          ISSUE_TITLE_TEXT: ${{ github.event.issue.title }}
+          COMMENT_BODY: ${{ github.event.comment.body }}
+          COMMENT_AUTHOR: ${{ github.event.comment.user.login }}
+          COMMENT_ASSOCIATION: ${{ github.event.comment.author_association }}
+          GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+
           sha_pattern='^([0-9a-f]{40}|[0-9a-f]{64})$'
-          if [[ ! "$PUSH_BEFORE" =~ $sha_pattern ]] || [[ ! "$PUSH_AFTER" =~ $sha_pattern ]]; then
-            review_required "Could not verify this push's snapshot diff; stopping for maintainer review."
+          field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n 1; }
+
+          stop_without_sync() {
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            echo "$1"
+            {
+              echo "## Snapshot review"
+              echo ""
+              echo "$1"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          }
+
+          pause_review() {
+            local reason="$1"
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            echo "::error::$reason"
+            {
+              echo "## Snapshot review could not be completed"
+              echo ""
+              echo "$reason"
+              echo ""
+              echo "The bot stays paused and the review issue remains open."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+          # Reply on the review issue with a rendered comment, best-effort: the
+          # command outcome still stands when the comment cannot be posted.
+          reply() {
+            local kind="$1" error="$2" pr_url="$3"
+            if ! python3 scripts/snapshot_review.py render-comment --kind "$kind" \
+              --error "$error" --pr-url "$pr_url" --output "$RUNNER_TEMP/review-reply.md"; then
+              echo "::warning::Could not render the $kind review comment."
+              return 1
+            fi
+            if ! gh issue comment "$ISSUE_NUMBER" --repo "$REPOSITORY" --body-file "$RUNNER_TEMP/review-reply.md"; then
+              echo "::warning::Could not comment on snapshot review issue #$ISSUE_NUMBER."
+              return 1
+            fi
+          }
+
+          if [[ "$ISSUE_TITLE_TEXT" != "$(python3 scripts/snapshot_review.py issue-title)" ]]; then
+            stop_without_sync "This comment is not on a snapshot review issue, so nothing changed."
           fi
 
-          # The remote default branch may advance while this run is queued.
-          # Fetch only the event commits so the comparison covers this push.
-          # Checkout credentials are disabled. Configure authentication after
-          # validating both event SHAs; the Git helper remains configured for
-          # later steps in this job.
+          # Checkout credentials are disabled; this step needs Git credentials to
+          # fetch the reviewed snapshot and to write the restore.
           gh auth setup-git --hostname github.com
-          if ! git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" "$PUSH_AFTER"; then
-            review_required "Could not fetch both ends of this push; stopping for maintainer review."
+
+          if ! issue_state=$(gh issue view "$ISSUE_NUMBER" --repo "$REPOSITORY" --json state --jq .state); then
+            pause_review "Could not read snapshot review issue #$ISSUE_NUMBER; the sync stays paused."
+          fi
+          if [[ "$issue_state" != "OPEN" ]]; then
+            stop_without_sync "Snapshot review issue #$ISSUE_NUMBER is $issue_state, so this command does nothing."
+          fi
+          if ! gh issue view "$ISSUE_NUMBER" --repo "$REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/review-issue-body.md"; then
+            pause_review "Could not read the snapshot review issue body; the sync stays paused."
+          fi
+          if ! marked=$(python3 scripts/snapshot_review.py parse-marker --body-file "$RUNNER_TEMP/review-issue-body.md"); then
+            pause_review "Could not read the snapshot review issue state; the sync stays paused."
+          fi
+          restore_sha=$(field "$marked" restore_sha)
+          latest_sha=$(field "$marked" latest_sha)
+          if [[ ! "$restore_sha" =~ $sha_pattern ]]; then
+            reply investigate "" "" || true
+            pause_review "The review issue does not record a restore point, so the bot will not guess one."
+          fi
+          if [[ ! "$latest_sha" =~ $sha_pattern ]]; then
+            reply investigate "" "" || true
+            pause_review "The review issue does not record the snapshot version it describes."
           fi
 
-          set +e
-          git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"
-          diff_status=$?
-          set -e
+          # Fetch the version the issue describes. Commands act only when the
+          # default branch still holds it, so an outdated choice is never applied.
+          if ! git fetch --no-tags --depth=1 origin "$latest_sha" >/dev/null 2>&1; then
+            pause_review "Could not fetch the snapshot version shown in the review issue."
+          fi
+          if ! git show "$latest_sha:$SNAPSHOT" > "$RUNNER_TEMP/issue-snapshot.json"; then
+            rm -f "$RUNNER_TEMP/issue-snapshot.json"
+            pause_review "Could not read the snapshot version shown in the review issue."
+          fi
 
-          if [[ "$diff_status" -eq 0 ]]; then
-            echo "Snapshot unchanged in this push."
-          elif [[ "$diff_status" -eq 1 ]]; then
-            review_required "The saved snapshot changed in this push; the sync stopped for maintainer review."
+          printf '%s\n' "$COMMENT_BODY" > "$RUNNER_TEMP/review-command.md"
+          if ! classified=$(python3 scripts/snapshot_review.py parse-command \
+            --comment-body-file "$RUNNER_TEMP/review-command.md" \
+            --association "$COMMENT_ASSOCIATION" \
+            --author "$COMMENT_AUTHOR" \
+            --current "$SNAPSHOT" \
+            --latest "$RUNNER_TEMP/issue-snapshot.json"); then
+            pause_review "Could not classify the review command; the sync stays paused."
+          fi
+          decision=$(field "$classified" decision)
+          command_error=$(field "$classified" error)
+          echo "Review command decision: $decision"
+
+          case "$decision" in
+            unauthorized | both | stale | unreadable_approve | no_command)
+              if [[ "$decision" != "no_command" ]]; then
+                reply "$decision" "$command_error" "" || pause_review "Could not report the review command result."
+              fi
+              stop_without_sync "The review command was not applied ($decision); the bot stays paused."
+              ;;
+            approve)
+              if ! reply approved "" ""; then
+                pause_review "Could not record the approval on the review issue; the sync stays paused."
+              fi
+              if ! gh issue close "$ISSUE_NUMBER" --repo "$REPOSITORY"; then
+                pause_review "Could not close snapshot review issue #$ISSUE_NUMBER; the sync stays paused."
+              fi
+              echo "proceed=true" >> "$GITHUB_OUTPUT"
+              {
+                echo "## Snapshot approved"
+                echo ""
+                echo "Snapshot review issue #$ISSUE_NUMBER is closed. This run continues with a fresh sync."
+              } >> "$GITHUB_STEP_SUMMARY"
+              # Approve must not fall through into the restore branch below.
+              exit 0
+              ;;
+            restore) ;;
+            *)
+              pause_review "Unknown snapshot review decision: $decision."
+              ;;
+          esac
+
+          # Restore only the snapshot; the database stays as the maintainer left
+          # it, and the fresh sync below recomputes it from the restored baseline.
+          if ! git fetch --no-tags --depth=1 origin "$restore_sha" >/dev/null 2>&1; then
+            pause_review "Could not fetch the restore-point commit; the sync stays paused."
+          fi
+          if ! git show "$restore_sha:$SNAPSHOT" > "$RUNNER_TEMP/restore-snapshot.json"; then
+            rm -f "$RUNNER_TEMP/restore-snapshot.json"
+            pause_review "Could not read the restore-point snapshot; the sync stays paused."
+          fi
+          cp -- "$RUNNER_TEMP/restore-snapshot.json" "$SNAPSHOT"
+          git add -- "$SNAPSHOT"
+
+          if git diff --cached --quiet; then
+            echo "The snapshot already matches the restore point; nothing to commit."
           else
-            review_required "Could not verify the snapshot change; stopping for maintainer review."
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            if ! git commit -m "Restore the accepted Vorobey hackerpolice snapshot"; then
+              pause_review "Could not commit the restored snapshot; the sync stays paused."
+            fi
+            if git push origin "HEAD:$BASE_BRANCH"; then
+              if ! reply restored "" ""; then
+                pause_review "Could not record the restore on the review issue; the sync stays paused."
+              fi
+              if ! gh issue close "$ISSUE_NUMBER" --repo "$REPOSITORY"; then
+                pause_review "Could not close snapshot review issue #$ISSUE_NUMBER; the sync stays paused."
+              fi
+              echo "proceed=true" >> "$GITHUB_OUTPUT"
+              {
+                echo "## Snapshot restored"
+                echo ""
+                echo "Snapshot review issue #$ISSUE_NUMBER is closed. This run continues with a fresh sync."
+              } >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            echo "::warning::A direct restore of the snapshot was refused; offering it in a pull request."
+            # A restore branch left by an earlier cycle must not block this one,
+            # and an unknown branch must not be clobbered blindly: fetch the ref
+            # first and derive the lease from it, so an empty lease requires the
+            # branch to be absent.
+            expected=''
+            if git fetch --quiet origin "+refs/heads/$RESTORE_BRANCH:refs/remotes/origin/$RESTORE_BRANCH" 2>/dev/null; then
+              expected=$(git rev-parse --verify "refs/remotes/origin/$RESTORE_BRANCH")
+            fi
+            if ! git push --force-with-lease="refs/heads/$RESTORE_BRANCH:$expected" origin \
+              "HEAD:refs/heads/$RESTORE_BRANCH"; then
+              pause_review "Could not restore the snapshot: neither a direct write nor the restoration branch was accepted."
+            fi
+            if ! python3 scripts/snapshot_review.py render-comment --kind restore_body \
+              --output "$RUNNER_TEMP/restore-pr-body.md"; then
+              pause_review "Could not write the restoration pull request body; the sync stays paused."
+            fi
+            if ! pr_url=$(gh pr create --repo "$REPOSITORY" --base "$BASE_BRANCH" --head "$RESTORE_BRANCH" \
+              --title "Restore the accepted Vorobey hackerpolice snapshot" \
+              --body-file "$RUNNER_TEMP/restore-pr-body.md"); then
+              pause_review "Could not open the restoration pull request; the snapshot stays paused."
+            fi
+            if ! reply restore_pr "" "$pr_url"; then
+              pause_review "Could not record the restoration pull request on the review issue."
+            fi
+            stop_without_sync "A direct restore was blocked, so $pr_url offers it; the bot stays paused until that pull request is merged."
           fi
 
-          # A queued push can start after a later commit changes the default
-          # branch. The checkout above uses that newer tree, so confirm its
-          # snapshot has no Git diff against this event's after-commit before
-          # using it as a demotion baseline.
-          set +e
-          git diff --quiet "$PUSH_AFTER" HEAD -- "$SNAPSHOT"
-          checkout_diff_status=$?
-          set -e
-
-          if [[ "$checkout_diff_status" -eq 0 ]]; then
-            echo "Checked-out snapshot matches this push."
-          elif [[ "$checkout_diff_status" -eq 1 ]]; then
-            review_required "The snapshot changed after this push; the sync stopped for maintainer review."
-          else
-            review_required "Could not verify the checked-out snapshot; stopping for maintainer review."
+          if ! reply restored "" ""; then
+            pause_review "Could not record the restore on the review issue; the sync stays paused."
           fi
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: ${{ env.PYTHON_VERSION }}
-
+          if ! gh issue close "$ISSUE_NUMBER" --repo "$REPOSITORY"; then
+            pause_review "Could not close snapshot review issue #$ISSUE_NUMBER; the sync stays paused."
+          fi
+          echo "proceed=true" >> "$GITHUB_OUTPUT"
+          {
+            echo "## Snapshot restored"
+            echo ""
+            echo "Snapshot review issue #$ISSUE_NUMBER is closed. This run continues with a fresh sync."
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Sync database with Vorobey hackerpolice list
         id: sync
+        # A comment run only syncs when /restore or /approve resolved the review.
+        if: github.event_name != 'issue_comment' || steps.review.outputs.proceed == 'true'
         # Runtime sync uses only the Python standard library.
         env:
           DRY_RUN: ${{ inputs.dry_run && '--dry-run' || '' }}

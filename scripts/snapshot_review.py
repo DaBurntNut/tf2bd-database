@@ -1,0 +1,899 @@
+#!/usr/bin/env python3
+"""Review a snapshot change that arrived outside a verified bot update.
+
+When the saved snapshot changes on the default branch without a verified
+bot update, the workflow pauses the sync, opens (or updates) one review
+issue, and closes any open bot sync pull request. The issue compares the
+previously accepted snapshot (the restore point, kept from before the first
+manual edit) with the latest edited snapshot. A maintainer replies with
+``/restore`` to restore the previous snapshot or ``/approve`` to accept the
+edited snapshot; both run a fresh sync afterward. If the snapshot changes
+again, the same issue is updated and the restore point is kept. If the
+snapshot exactly matches the restore point again, the edit was undone and
+the bot resumes.
+
+A human edit to the Garou database alone does not open this issue; the bot
+uses the edited database on its next proposal. When the origin of a change
+cannot be verified, the issue says so instead of claiming a human made it.
+
+Usage:
+    python3 scripts/snapshot_review.py compare --previous prev.json --current cur.json \
+        --restore-sha <sha> --latest-sha <sha> --repo owner/repo \
+        --origin human --output issue-body.md
+    python3 scripts/snapshot_review.py parse-marker --body-file issue-body.md
+    python3 scripts/snapshot_review.py parse-command --comment-body-file comment.md \
+        --association OWNER --current cur.json --latest latest.json
+    python3 scripts/snapshot_review.py render-comment --kind approved --output comment.md
+    python3 scripts/snapshot_review.py check-manual-restore --current cur.json --restore prev.json
+    python3 scripts/snapshot_review.py issue-title
+
+Exit codes: 0 = success; 2 = handled failure (bad input or I/O error).
+"""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import logging
+import os
+import re
+import sys
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TextIO
+
+from playerlist import (
+    MAX_FILE_BYTES,
+    _open_regular_file_descriptor,
+    display_path,
+    error_reason,
+    no_surrogates,
+    not_a_json_object_message,
+    read_bounded_regular_file,
+    read_error_message,
+    size_limit_message,
+    strict_json_loads,
+    write_error_message,
+)
+from report import diagnostic_code, plural
+from sources import (
+    HackerpoliceIndex,
+    SyncError,
+    added_steamids,
+    redact_urls_in_text,
+    removed_steamids,
+)
+
+__all__ = [
+    "AUTHORIZED_ASSOCIATIONS",
+    "BOT_AUTHOR_EMAIL",
+    "BOT_AUTHOR_NAME",
+    "ISSUE_TITLE",
+    "MAX_DIFF_IDS_SHOWN",
+    "ORIGIN_BOT",
+    "ORIGIN_HUMAN",
+    "ORIGIN_UNVERIFIABLE",
+    "SnapshotDiff",
+    "SnapshotParse",
+    "build_parser",
+    "bytes_equal",
+    "classify_command",
+    "classify_push",
+    "compare_snapshots",
+    "is_authorized",
+    "is_readable",
+    "main",
+    "parse_commands",
+    "parse_marker",
+    "parse_snapshot_bytes",
+    "render_comment",
+    "render_issue_body",
+    "render_marker",
+    "select_issue",
+    "validate_sha",
+]
+
+LOGGER = logging.getLogger("snapshot_review")
+
+ISSUE_TITLE = "Snapshot changed — review required"
+
+# The identity the workflow's publishing steps configure for bot commits. A push
+# whose snapshot-touching commits all carry this identity is a verified bot
+# update; anything else needs maintainer review.
+BOT_AUTHOR_NAME = "github-actions[bot]"
+BOT_AUTHOR_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
+
+# Origins returned by classify_push for one push's snapshot change.
+ORIGIN_BOT = "bot"
+ORIGIN_HUMAN = "human"
+ORIGIN_UNVERIFIABLE = "unverifiable"
+
+# GitHub author associations that count as an authorized maintainer.
+AUTHORIZED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+
+# Bound the SteamID lists shown in the issue body; the comparison link
+# carries the full diff.
+MAX_DIFF_IDS_SHOWN = 20
+
+_SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$", re.ASCII)
+_MARKER_RE = re.compile(
+    r"<!--\s*snapshot-review:\s*restore-sha=([0-9a-f]*)\s+latest-sha=([0-9a-f]*)\s*-->",
+    re.ASCII,
+)
+_RESTORE_RE = re.compile(r"/restore\b", re.IGNORECASE | re.ASCII)
+_APPROVE_RE = re.compile(r"/approve\b", re.IGNORECASE | re.ASCII)
+_REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", re.ASCII)
+
+# Command decisions written to GITHUB_OUTPUT by the parse-command subcommand.
+DECISION_APPROVE = "approve"
+DECISION_RESTORE = "restore"
+DECISION_NO_COMMAND = "no_command"
+DECISION_UNAUTHORIZED = "unauthorized"
+DECISION_BOTH = "both"
+DECISION_STALE = "stale"
+DECISION_UNREADABLE_APPROVE = "unreadable_approve"
+
+
+@dataclass(frozen=True)
+class SnapshotParse:
+    """Parse result for one snapshot byte string."""
+
+    index: HackerpoliceIndex | None
+    error: str | None
+
+
+@dataclass(frozen=True)
+class SnapshotDiff:
+    """Difference between a previous and a current snapshot."""
+
+    previous: SnapshotParse
+    current: SnapshotParse
+    added: tuple[str, ...]
+    removed: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class CommandDecision:
+    """Outcome of classifying one issue comment."""
+
+    decision: str
+    has_restore: bool
+    has_approve: bool
+    error: str | None = None
+
+
+def _one_line(value: str) -> str:
+    """Return a bounded one-line display string for a parse error."""
+    return " ".join(no_surrogates(redact_urls_in_text(value)).splitlines())[:500]
+
+
+def validate_sha(value: str) -> bool:
+    """Return whether ``value`` is a full lowercase hex commit SHA."""
+    return _SHA_RE.match(value) is not None
+
+
+def parse_snapshot_bytes(data: bytes | None, label: str) -> SnapshotParse:
+    """Parse snapshot bytes into an index, or return a readable error.
+
+    ``label`` names the snapshot in error messages (for example, "the
+    previous snapshot"). A ``None`` input means the file was missing. The
+    returned error is plain text; rendering sanitizes it for Markdown.
+    """
+    if data is None:
+        return SnapshotParse(index=None, error=f"{label} is missing")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        return SnapshotParse(index=None, error=f"{label} is not valid UTF-8: {exc.reason} at byte {exc.start:,}")
+    try:
+        document = strict_json_loads(text)
+    except (RecursionError, ValueError) as exc:
+        detail = _one_line(str(exc))
+        return SnapshotParse(index=None, error=f"{label} is not valid JSON: {detail}")
+    if not isinstance(document, dict):
+        return SnapshotParse(index=None, error=not_a_json_object_message(label))
+    try:
+        index = HackerpoliceIndex.build(document, what=label)
+    except SyncError as exc:
+        return SnapshotParse(index=None, error=_one_line(str(exc)))
+    return SnapshotParse(index=index, error=None)
+
+
+def compare_snapshots(previous_bytes: bytes | None, current_bytes: bytes | None) -> SnapshotDiff:
+    """Compare two snapshot byte strings by usable SteamID.
+
+    Added and removed sets are empty unless both snapshots parse. Unusable
+    rows are counted inside each index; they do not veto the diff.
+    """
+    previous = parse_snapshot_bytes(previous_bytes, "the previous snapshot")
+    current = parse_snapshot_bytes(current_bytes, "the latest snapshot")
+    added: tuple[str, ...] = ()
+    removed: tuple[str, ...] = ()
+    if previous.index is not None and current.index is not None:
+        added = tuple(sorted(added_steamids(previous.index, current.index)))
+        removed = tuple(sorted(removed_steamids(previous.index, current.index)))
+    return SnapshotDiff(previous=previous, current=current, added=added, removed=removed)
+
+
+def is_readable(data: bytes | None) -> tuple[bool, str | None]:
+    """Return whether snapshot bytes parse, with the error when they do not."""
+    parsed = parse_snapshot_bytes(data, "the latest snapshot")
+    return (parsed.index is not None, parsed.error)
+
+
+def bytes_equal(first: bytes | None, second: bytes | None) -> bool:
+    """Return whether two snapshot byte strings match exactly.
+
+    A missing file never matches, so a deleted snapshot is not mistaken
+    for a manual restore.
+    """
+    return first is not None and second is not None and first == second
+
+
+def _is_bot_author(commit: object) -> bool | None:
+    """Return whether one event commit carries the bot identity.
+
+    ``None`` means the commit record is too incomplete to judge, so the
+    caller must treat the push origin as unverifiable instead of guessing.
+    """
+    if not isinstance(commit, Mapping):
+        return None
+    author = commit.get("author")
+    if not isinstance(author, Mapping):
+        return None
+    name = author.get("name")
+    email = author.get("email")
+    if not isinstance(name, str) or not isinstance(email, str):
+        return None
+    return name == BOT_AUTHOR_NAME and email == BOT_AUTHOR_EMAIL
+
+
+def _commit_touches(commit: object, snapshot_path: str) -> bool | None:
+    """Return whether one event commit lists the snapshot among its files.
+
+    ``None`` means the record lacks the file lists needed to judge.
+    """
+    if not isinstance(commit, Mapping):
+        return None
+    touched = False
+    for key in ("added", "modified", "removed"):
+        files = commit.get(key)
+        if files is None:
+            return None
+        if not isinstance(files, list):
+            return None
+        if any(isinstance(entry, str) and entry == snapshot_path for entry in files):
+            touched = True
+    return touched
+
+
+def classify_push(payload: object, *, snapshot_path: str, before: str, after: str) -> str:
+    """Return the origin of one push's snapshot change.
+
+    The result is ``bot`` only when the event payload is complete and every
+    commit that names the snapshot carries the bot identity, so a verified bot
+    update can continue syncing without review. It is ``human`` when at least
+    one snapshot commit carries a different author. Anything the payload
+    cannot establish — a branch creation or deletion, a force push that omits
+    commits, a truncated commit list, or a snapshot change no commit claims —
+    returns ``unverifiable`` so the workflow pauses and says it cannot verify
+    the change instead of claiming a human made it.
+    """
+    if not isinstance(payload, Mapping):
+        return ORIGIN_UNVERIFIABLE
+    if not validate_sha(before) or not validate_sha(after):
+        return ORIGIN_UNVERIFIABLE
+    if payload.get("before") != before or payload.get("after") != after:
+        return ORIGIN_UNVERIFIABLE
+    commits = payload.get("commits")
+    if not isinstance(commits, list) or not commits:
+        return ORIGIN_UNVERIFIABLE
+    head_commit = payload.get("head_commit")
+    if not isinstance(head_commit, Mapping) or head_commit.get("id") != after:
+        return ORIGIN_UNVERIFIABLE
+    touching: list[bool] = []
+    for commit in commits:
+        touched = _commit_touches(commit, snapshot_path)
+        if touched is None:
+            return ORIGIN_UNVERIFIABLE
+        if touched:
+            author = _is_bot_author(commit)
+            if author is None:
+                return ORIGIN_UNVERIFIABLE
+            touching.append(author)
+    if not touching:
+        return ORIGIN_UNVERIFIABLE
+    return ORIGIN_BOT if all(touching) else ORIGIN_HUMAN
+
+
+def select_issue(payload: object) -> tuple[int, str] | None:
+    """Return the lowest-numbered review issue and its body.
+
+    ``payload`` is the decoded ``gh issue list --json number,title,body``
+    result. A malformed list raises ``SyncError`` so the caller stays paused
+    instead of acting on an unreadable state. When no review issue is open,
+    this returns ``None``.
+    """
+    if not isinstance(payload, list):
+        raise SyncError("the open-issue list is not a JSON array")
+    matches: list[tuple[int, str]] = []
+    for item in payload:
+        if not isinstance(item, Mapping):
+            raise SyncError("an open-issue entry is not a JSON object")
+        number = item.get("number")
+        title = item.get("title")
+        if not isinstance(number, int) or isinstance(number, bool):
+            raise SyncError("an open-issue entry has no issue number")
+        if not isinstance(title, str):
+            raise SyncError("an open-issue entry has no issue title")
+        if title != ISSUE_TITLE:
+            continue
+        body = item.get("body")
+        matches.append((number, body if isinstance(body, str) else ""))
+    if not matches:
+        return None
+    return min(matches, key=lambda entry: entry[0])
+
+
+def parse_commands(body: str) -> tuple[bool, bool]:
+    """Return ``(has_restore, has_approve)`` for a comment body.
+
+    Matching is case-insensitive and requires a word boundary after the
+    command, so ``/restores`` does not count as ``/restore``.
+    """
+    return (_RESTORE_RE.search(body) is not None, _APPROVE_RE.search(body) is not None)
+
+
+def is_authorized(association: str | None, author: str | None = None) -> bool:
+    """Return whether a comment author counts as an authorized maintainer.
+
+    Bot accounts never count, even when their association would otherwise
+    qualify. A missing association never counts.
+    """
+    if author is not None and author.strip().lower().endswith("[bot]"):
+        return False
+    if association is None:
+        return False
+    return association.strip().upper() in AUTHORIZED_ASSOCIATIONS
+
+
+def parse_marker(body: str) -> tuple[str | None, str | None]:
+    """Extract ``(restore_sha, latest_sha)`` from an issue body marker.
+
+    Returns ``(None, None)`` when the marker is missing or either SHA is
+    invalid, so the caller fails closed and asks a maintainer to
+    investigate rather than guessing a restore point.
+    """
+    match = _MARKER_RE.search(body)
+    if match is None:
+        return (None, None)
+    restore_raw, latest_raw = match.group(1), match.group(2)
+    restore = restore_raw if validate_sha(restore_raw) else None
+    latest = latest_raw if validate_sha(latest_raw) else None
+    if restore_raw and restore is None:
+        return (None, None)
+    if latest_raw and latest is None:
+        return (None, None)
+    if not latest_raw:
+        return (None, None)
+    return (restore, latest)
+
+
+def render_marker(restore_sha: str | None, latest_sha: str | None) -> str:
+    """Render the hidden state marker stored at the end of the issue body."""
+    restore = restore_sha if restore_sha is not None and validate_sha(restore_sha) else ""
+    latest = latest_sha if latest_sha is not None and validate_sha(latest_sha) else ""
+    return f"<!-- snapshot-review: restore-sha={restore} latest-sha={latest} -->"
+
+
+def _compare_url(repository: str, restore_sha: str | None, latest_sha: str | None) -> str | None:
+    """Build the GitHub comparison URL, or ``None`` when it cannot be built safely."""
+    if _REPO_RE.match(repository) is None:
+        return None
+    if restore_sha is None or latest_sha is None:
+        return None
+    if not validate_sha(restore_sha) or not validate_sha(latest_sha):
+        return None
+    return f"https://github.com/{repository}/compare/{restore_sha}...{latest_sha}"
+
+
+def _steamid_list(steamids: tuple[str, ...]) -> str:
+    """Render a bounded list of SteamIDs as inline code, with an overflow note."""
+    shown = steamids[:MAX_DIFF_IDS_SHOWN]
+    text = ", ".join(f"`{steamid}`" for steamid in shown)
+    hidden = len(steamids) - len(shown)
+    if hidden > 0:
+        text += f", and {hidden:,} more (see the comparison link for the full list)"
+    return text
+
+
+def _unusable_lines(parsed: SnapshotParse, label: str) -> list[str]:
+    """Render the unusable-row summary for one parsed snapshot, if any."""
+    if parsed.index is None or parsed.index.skipped == 0:
+        return []
+    count = parsed.index.skipped
+    lines = [f"- Unusable {plural(count, 'ID', 'IDs')} in {label}: {count:,}"]
+    if parsed.index.skipped_examples:
+        examples = ", ".join(diagnostic_code(example) for example in parsed.index.skipped_examples)
+        lines.append(f"  - Examples: {examples}")
+    lines.append(
+        "  - The bot does not assume an unusable ID was a manual mistake; upstream itself may have supplied it."
+    )
+    return lines
+
+
+def _usable_line(label: str, index: HackerpoliceIndex) -> str:
+    """Render ``- {label}: N usable SteamID(s)`` with correct pluralization."""
+    count = len(index.by_steamid)
+    return f"- {label}: {count:,} {plural(count, 'usable SteamID', 'usable SteamIDs')}"
+
+
+def render_issue_body(
+    *,
+    previous_bytes: bytes | None,
+    current_bytes: bytes | None,
+    restore_sha: str | None,
+    latest_sha: str | None,
+    repository: str,
+    origin: str,
+) -> str:
+    """Render the snapshot-review issue body for one snapshot change.
+
+    ``origin`` is ``"human"`` when the change is verified as outside a bot
+    update, or ``"unverifiable"`` when its origin cannot be verified. The
+    unverifiable variant never claims a human made the change and never
+    offers a restore from a guessed previous snapshot.
+    """
+    diff = compare_snapshots(previous_bytes, current_bytes)
+    previous_ok = diff.previous.index is not None
+    current_ok = diff.current.index is not None
+    unverifiable = origin == "unverifiable"
+    lines: list[str] = ["## Snapshot changed — review required", ""]
+
+    if unverifiable:
+        lines.append("I can't verify this change. The bot is paused.")
+        lines.append("")
+        lines.append("The previous snapshot cannot be safely identified. Please investigate rather than guessing.")
+    else:
+        lines.append("The snapshot changed outside a verified bot update. The bot is paused.")
+
+    compare_url = _compare_url(repository, restore_sha, latest_sha)
+    if compare_url is not None:
+        lines.append("")
+        lines.append(f"Review what changed: [comparison link]({compare_url})")
+
+    lines.append("")
+    if unverifiable:
+        if current_ok:
+            lines.append("- Reply `/approve` to accept this snapshot and run a fresh sync.")
+        lines.append("")
+        lines.append(
+            "Before approving: If players were removed from the snapshot, the bot may no longer be able to tell "
+            "that they disappeared from the upstream list."
+        )
+    else:
+        if previous_ok:
+            lines.append("- Reply `/restore` to restore the previous snapshot and run a fresh sync.")
+        if current_ok:
+            lines.append("- Reply `/approve` to accept this snapshot and run a fresh sync.")
+        elif previous_ok:
+            lines.append("")
+            lines.append("`/approve` is not available while the latest snapshot cannot be read as-is.")
+        lines.append("")
+        lines.append(
+            "Before approving: If players were removed from the snapshot, the bot may no longer be able to tell "
+            "that they disappeared from the upstream list."
+        )
+        lines.append("")
+        lines.append(
+            "If the snapshot changes again, this issue will be updated and you'll need to review the new version. "
+            "If you manually restore the exact previous snapshot, the bot can resume and close this issue."
+        )
+
+    lines.append("")
+    lines.append("### What changed")
+    lines.append("")
+    previous_index = diff.previous.index
+    current_index = diff.current.index
+    if previous_index is not None and current_index is not None:
+        lines.append(_usable_line("Previous snapshot", previous_index))
+        lines.append(_usable_line("Latest snapshot", current_index))
+        lines.append(
+            f"- Added since the previous snapshot: {len(diff.added):,} {plural(len(diff.added), 'SteamID', 'SteamIDs')}"
+        )
+        lines.append(
+            f"- Removed since the previous snapshot: {len(diff.removed):,} "
+            f"{plural(len(diff.removed), 'SteamID', 'SteamIDs')}"
+        )
+        if diff.added:
+            lines.append(f"- Added IDs: {_steamid_list(diff.added)}")
+        if diff.removed:
+            lines.append(f"- Removed IDs: {_steamid_list(diff.removed)}")
+    elif previous_index is not None:
+        lines.append(_usable_line("Previous snapshot", previous_index))
+        lines.append("- Latest snapshot: cannot be read as-is")
+        if diff.current.error is not None:
+            lines.append(f"- Latest snapshot error: {diagnostic_code(diff.current.error)}")
+    elif current_index is not None:
+        lines.append("- Previous snapshot: cannot be safely identified")
+        if diff.previous.error is not None:
+            lines.append(f"- Previous snapshot error: {diagnostic_code(diff.previous.error)}")
+        lines.append(_usable_line("Latest snapshot", current_index))
+    else:
+        lines.append("- Previous snapshot: cannot be safely identified")
+        if diff.previous.error is not None:
+            lines.append(f"- Previous snapshot error: {diagnostic_code(diff.previous.error)}")
+        lines.append("- Latest snapshot: cannot be read as-is")
+        if diff.current.error is not None:
+            lines.append(f"- Latest snapshot error: {diagnostic_code(diff.current.error)}")
+
+    lines.extend(_unusable_lines(diff.previous, "the previous snapshot"))
+    lines.extend(_unusable_lines(diff.current, "the latest snapshot"))
+
+    lines.append("")
+    lines.append("### Snapshot commits")
+    lines.append("")
+    restore_display = restore_sha if restore_sha is not None and validate_sha(restore_sha) else "unknown"
+    latest_display = latest_sha if latest_sha is not None and validate_sha(latest_sha) else "unknown"
+    lines.append(f"- Restore point (before the first edit): `{restore_display}`")
+    lines.append(f"- Latest snapshot: `{latest_display}`")
+    lines.append("")
+    lines.append(
+        "Closing a pull request is not instantaneous. Do not merge an old bot pull request while this issue is "
+        "open; if the repository must prevent merging during that window, it needs a suitable required check or "
+        "branch protection rule."
+    )
+    lines.append("")
+    lines.append(render_marker(restore_sha, latest_sha))
+    return "\n".join(lines) + "\n"
+
+
+def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = None) -> str:
+    """Render a bot comment body for one command outcome.
+
+    ``kind`` is one of the decision strings plus the resolution outcomes
+    (``manual_restore``, ``approved``, ``restored``, ``restore_pr``,
+    ``stale_pr``, ``restore_body``, ``investigate``). Unknown kinds raise
+    ``SyncError``.
+    """
+    if kind == DECISION_UNAUTHORIZED:
+        return "Only an authorized maintainer can use `/restore` or `/approve`.\n"
+    if kind == DECISION_BOTH:
+        return "Please choose one: reply `/restore` or `/approve`, not both.\n"
+    if kind == DECISION_STALE:
+        return (
+            "The snapshot changed since this issue was last updated. "
+            "Please review the new version before choosing `/restore` or `/approve`.\n"
+        )
+    if kind == DECISION_UNREADABLE_APPROVE:
+        detail = f" Error: {diagnostic_code(error)}" if error else ""
+        return (
+            "This snapshot cannot be approved as-is because it cannot be read." + detail + "\n"
+            "Reply `/restore` to restore the previous snapshot, or fix the snapshot and review the updated issue.\n"
+        )
+    if kind == "manual_restore":
+        return (
+            "The snapshot now exactly matches the previous snapshot, so the edit was undone. "
+            "Closing this issue and running a fresh sync.\n"
+        )
+    if kind == "approved":
+        return "Approved. Closing this issue and running a fresh sync.\n"
+    if kind == "restored":
+        return "Restored the previous snapshot. Closing this issue and running a fresh sync.\n"
+    if kind == "restore_pr":
+        link = f" {pr_url}" if pr_url else ""
+        return (
+            "A direct restore was blocked, so the restoration is offered in a pull request:" + link + "\n"
+            "The bot stays paused until that restoration is reviewed and merged.\n"
+        )
+    if kind == "stale_pr":
+        return (
+            "Closing: a maintainer changed the saved snapshot outside a verified bot update, so this pull request "
+            "may be based on a snapshot the bot no longer accepts. Do not merge it. Resolve the snapshot review "
+            "issue first; the next sync opens a fresh pull request.\n"
+        )
+    if kind == "restore_body":
+        return (
+            "## Restore the previously accepted snapshot\n\n"
+            "A maintainer edit to the snapshot is under review and the bot is paused. Branch protection blocked a "
+            "direct restore, so this pull request restores only the snapshot file to the version from before the "
+            "first manual edit.\n\n"
+            "Merge this pull request to resume syncing. The snapshot review issue closes once the restored "
+            "snapshot reaches the default branch.\n"
+        )
+    if kind == "investigate":
+        return (
+            "The previous snapshot cannot be safely identified. "
+            "Please investigate rather than guessing; the bot stays paused.\n"
+        )
+    raise SyncError(f"unknown comment kind: {kind}")
+
+
+def classify_command(
+    *,
+    body: str,
+    association: str | None,
+    author: str | None,
+    current_bytes: bytes | None,
+    latest_bytes: bytes | None,
+) -> CommandDecision:
+    """Classify one issue comment without acting on it.
+
+    Checks run in order: authorization, both-commands, no-command, stale
+    snapshot, then readability for ``/approve``. A stale snapshot (current
+    bytes differ from the bytes shown in the issue) never yields an action,
+    so an outdated version is not acted on.
+    """
+    has_restore, has_approve = parse_commands(body)
+    if not is_authorized(association, author):
+        return CommandDecision(decision=DECISION_UNAUTHORIZED, has_restore=has_restore, has_approve=has_approve)
+    if has_restore and has_approve:
+        return CommandDecision(decision=DECISION_BOTH, has_restore=has_restore, has_approve=has_approve)
+    if not has_restore and not has_approve:
+        return CommandDecision(decision=DECISION_NO_COMMAND, has_restore=has_restore, has_approve=has_approve)
+    if not bytes_equal(current_bytes, latest_bytes):
+        return CommandDecision(decision=DECISION_STALE, has_restore=has_restore, has_approve=has_approve)
+    if has_approve:
+        readable, error = is_readable(current_bytes)
+        if not readable:
+            return CommandDecision(
+                decision=DECISION_UNREADABLE_APPROVE,
+                has_restore=has_restore,
+                has_approve=has_approve,
+                error=error,
+            )
+        return CommandDecision(decision=DECISION_APPROVE, has_restore=has_restore, has_approve=has_approve)
+    return CommandDecision(decision=DECISION_RESTORE, has_restore=has_restore, has_approve=has_approve)
+
+
+def _open_github_output(path: str) -> TextIO:
+    """Open a regular GitHub output file for append and reject nonregular files."""
+    target = Path(path)
+    flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
+    fd = _open_regular_file_descriptor(target, flags, mode=0o666)
+    try:
+        handle = os.fdopen(fd, "a", encoding="utf-8")
+        fd = -1
+        return handle
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _write_github_outputs(**outputs: str | int | bool) -> None:
+    """Expose step outputs when running inside GitHub Actions."""
+    path = os.environ.get("GITHUB_OUTPUT")
+    if not path:
+        return
+    lines = []
+    for key, value in outputs.items():
+        text = str(value).lower() if isinstance(value, bool) else str(value)
+        lines.append(f"{key}={' '.join(text.splitlines())}")
+    try:
+        with _open_github_output(path) as handle:
+            handle.write("\n".join(lines) + "\n")
+    except (OSError, ValueError) as exc:
+        raise SyncError(
+            write_error_message(f"the GitHub step outputs at {display_path(path)}", error_reason(exc))
+        ) from exc
+
+
+def _read_bounded_bytes(path: Path) -> bytes | None:
+    """Read a bounded regular file, returning ``None`` only when it is missing."""
+    try:
+        raw = read_bounded_regular_file(path, MAX_FILE_BYTES)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
+    if len(raw) > MAX_FILE_BYTES:
+        raise SyncError(size_limit_message(display_path(path), MAX_FILE_BYTES))
+    return raw
+
+
+def _read_text_file(path: Path) -> str:
+    """Read a text file as UTF-8, raising SyncError with a readable reason."""
+    raw = _read_bounded_bytes(path)
+    if raw is None:
+        raise SyncError(read_error_message(display_path(path), "no such file"))
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise SyncError(read_error_message(display_path(path), f"not valid UTF-8: {exc.reason}")) from exc
+
+
+def _read_snapshot_file(path: Path) -> bytes | None:
+    """Read snapshot bytes, returning ``None`` only when the file is missing."""
+    return _read_bounded_bytes(path)
+
+
+def _read_json_file(path: Path) -> object:
+    """Decode a JSON file written by the ``gh`` CLI."""
+    raw = _read_text_file(path)
+    try:
+        return strict_json_loads(raw)
+    except (RecursionError, ValueError) as exc:
+        raise SyncError(f"{display_path(path)} is not valid JSON: {_one_line(str(exc))}") from exc
+
+
+def _write_text_file(path: Path, content: str) -> None:
+    """Write a text file as UTF-8, raising SyncError with a readable reason."""
+    try:
+        path.write_text(content, encoding="utf-8")
+    except (OSError, ValueError) as exc:
+        raise SyncError(write_error_message(display_path(path), error_reason(exc))) from exc
+
+
+def build_parser() -> argparse.ArgumentParser:
+    """Build the command-line parser (also used by the tests as the CLI contract)."""
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    subparsers = parser.add_subparsers(dest="command", required=True)
+
+    compare = subparsers.add_parser("compare", help="render the snapshot-review issue body")
+    compare.add_argument("--previous", required=True, metavar="PATH", help="previous snapshot file")
+    compare.add_argument("--current", required=True, metavar="PATH", help="latest snapshot file")
+    compare.add_argument("--restore-sha", required=True, metavar="SHA", help="restore-point commit SHA")
+    compare.add_argument("--latest-sha", required=True, metavar="SHA", help="latest snapshot commit SHA")
+    compare.add_argument("--repo", required=True, metavar="REPO", help="repository as owner/repo")
+    compare.add_argument("--origin", required=True, choices=("human", "unverifiable"), help="change origin")
+    compare.add_argument("--output", required=True, metavar="PATH", help="issue body output file")
+
+    marker = subparsers.add_parser("parse-marker", help="extract restore and latest SHAs from an issue body")
+    marker.add_argument("--body-file", required=True, metavar="PATH", help="issue body file")
+
+    command = subparsers.add_parser("parse-command", help="classify one issue comment")
+    command.add_argument("--comment-body-file", required=True, metavar="PATH", help="comment body file")
+    command.add_argument("--association", required=True, metavar="ASSOCIATION", help="comment author association")
+    command.add_argument("--author", default="", metavar="AUTHOR", help="comment author login")
+    command.add_argument("--current", required=True, metavar="PATH", help="current snapshot file")
+    command.add_argument("--latest", required=True, metavar="PATH", help="snapshot file at the issue version")
+
+    comment = subparsers.add_parser("render-comment", help="render a bot comment body")
+    comment.add_argument("--kind", required=True, metavar="KIND", help="comment kind")
+    comment.add_argument("--output", required=True, metavar="PATH", help="comment output file")
+    comment.add_argument("--error", default=None, metavar="ERROR", help="parse error for unreadable approvals")
+    comment.add_argument("--pr-url", default=None, metavar="URL", help="restoration pull request URL")
+
+    manual = subparsers.add_parser("check-manual-restore", help="check for an exact manual restore")
+    manual.add_argument("--current", required=True, metavar="PATH", help="current snapshot file")
+    manual.add_argument("--restore", required=True, metavar="PATH", help="restore-point snapshot file")
+
+    push = subparsers.add_parser("classify-push", help="classify the origin of a push's snapshot change")
+    push.add_argument("--event-file", required=True, metavar="PATH", help="GitHub event payload file")
+    push.add_argument("--snapshot", required=True, metavar="PATH", help="snapshot path as the event lists it")
+    push.add_argument("--before", required=True, metavar="SHA", help="push before SHA")
+    push.add_argument("--after", required=True, metavar="SHA", help="push after SHA")
+
+    issue = subparsers.add_parser("select-issue", help="find the open snapshot-review issue")
+    issue.add_argument("--list-file", required=True, metavar="PATH", help="gh issue list JSON file")
+    issue.add_argument("--output", required=True, metavar="PATH", help="issue body output file")
+
+    subparsers.add_parser("issue-title", help="print the review issue title")
+    return parser
+
+
+def _run_compare(args: argparse.Namespace) -> int:
+    previous = _read_snapshot_file(Path(args.previous))
+    current = _read_snapshot_file(Path(args.current))
+    body = render_issue_body(
+        previous_bytes=previous,
+        current_bytes=current,
+        restore_sha=args.restore_sha,
+        latest_sha=args.latest_sha,
+        repository=args.repo,
+        origin=args.origin,
+    )
+    _write_text_file(Path(args.output), body)
+    return 0
+
+
+def _run_parse_marker(args: argparse.Namespace) -> int:
+    body = _read_text_file(Path(args.body_file))
+    restore, latest = parse_marker(body)
+    _write_github_outputs(restore_sha=restore or "", latest_sha=latest or "")
+    print(f"restore_sha={restore or ''}")
+    print(f"latest_sha={latest or ''}")
+    return 0
+
+
+def _run_parse_command(args: argparse.Namespace) -> int:
+    comment_body = _read_text_file(Path(args.comment_body_file))
+    current = _read_snapshot_file(Path(args.current))
+    latest = _read_snapshot_file(Path(args.latest))
+    decision = classify_command(
+        body=comment_body,
+        association=args.association,
+        author=args.author or None,
+        current_bytes=current,
+        latest_bytes=latest,
+    )
+    _write_github_outputs(decision=decision.decision, error=decision.error or "")
+    print(f"decision={decision.decision}")
+    print(f"error={decision.error or ''}")
+    return 0
+
+
+def _run_render_comment(args: argparse.Namespace) -> int:
+    body = render_comment(args.kind, error=args.error, pr_url=args.pr_url)
+    _write_text_file(Path(args.output), body)
+    return 0
+
+
+def _run_check_manual_restore(args: argparse.Namespace) -> int:
+    current = _read_snapshot_file(Path(args.current))
+    restore = _read_snapshot_file(Path(args.restore))
+    manual = bytes_equal(current, restore)
+    _write_github_outputs(manual_restore=manual)
+    print(f"manual_restore={str(manual).lower()}")
+    return 0
+
+
+def _run_classify_push(args: argparse.Namespace) -> int:
+    payload = _read_json_file(Path(args.event_file))
+    origin = classify_push(payload, snapshot_path=args.snapshot, before=args.before, after=args.after)
+    _write_github_outputs(origin=origin)
+    print(f"origin={origin}")
+    return 0
+
+
+def _run_select_issue(args: argparse.Namespace) -> int:
+    payload = _read_json_file(Path(args.list_file))
+    found = select_issue(payload)
+    if found is None:
+        _write_github_outputs(found=False, issue_number="")
+        print("found=false")
+        print("issue_number=")
+        return 0
+    number, body = found
+    _write_text_file(Path(args.output), body)
+    _write_github_outputs(found=True, issue_number=number)
+    print("found=true")
+    print(f"issue_number={number}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the snapshot-review helper and return the process exit status."""
+    os.environ.setdefault("PYTHON_COLORS", "0")
+    for stream in (sys.stdout, sys.stderr):
+        # Test streams may not support reconfiguration; leave them unchanged.
+        with contextlib.suppress(AttributeError, OSError, ValueError):
+            stream.reconfigure(encoding="utf-8", errors="backslashreplace")  # type: ignore[union-attr]
+    args = build_parser().parse_args(argv)
+    logging.basicConfig(stream=sys.stderr, level=logging.INFO, format="%(message)s", force=True)
+    try:
+        if args.command == "compare":
+            return _run_compare(args)
+        if args.command == "parse-marker":
+            return _run_parse_marker(args)
+        if args.command == "parse-command":
+            return _run_parse_command(args)
+        if args.command == "render-comment":
+            return _run_render_comment(args)
+        if args.command == "check-manual-restore":
+            return _run_check_manual_restore(args)
+        if args.command == "classify-push":
+            return _run_classify_push(args)
+        if args.command == "select-issue":
+            return _run_select_issue(args)
+        if args.command == "issue-title":
+            print(ISSUE_TITLE)
+            return 0
+        raise SyncError(f"unknown command: {args.command}")
+    except SyncError as exc:
+        LOGGER.error("error: %s", exc)
+        return 2
+    except OSError as exc:
+        LOGGER.error("error: %s", error_reason(exc))
+        return 2
+    except KeyboardInterrupt:
+        LOGGER.warning("interrupted.")
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())
