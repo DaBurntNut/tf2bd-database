@@ -71,6 +71,7 @@ __all__ = [
     "BOT_AUTHOR_NAME",
     "ISSUE_TITLE",
     "MAX_DIFF_IDS_SHOWN",
+    "MAX_SNAPSHOT_BYTES",
     "ORIGIN_BOT",
     "ORIGIN_HUMAN",
     "ORIGIN_UNVERIFIABLE",
@@ -85,6 +86,7 @@ __all__ = [
     "is_readable",
     "main",
     "parse_commands",
+    "parse_instructions",
     "parse_marker",
     "parse_snapshot_bytes",
     "render_comment",
@@ -116,13 +118,31 @@ AUTHORIZED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 # carries the full diff.
 MAX_DIFF_IDS_SHOWN = 20
 
+# Bound the snapshot bytes this helper will parse. Kept as a module alias so a
+# test can exercise the oversized path without writing a 64 MiB file.
+MAX_SNAPSHOT_BYTES = MAX_FILE_BYTES
+
 _SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$", re.ASCII)
 _MARKER_RE = re.compile(
     r"<!--\s*snapshot-review:\s*restore-sha=([0-9a-f]*)\s+latest-sha=([0-9a-f]*)\s*-->",
     re.ASCII,
 )
-_RESTORE_RE = re.compile(r"/restore\b", re.IGNORECASE | re.ASCII)
-_APPROVE_RE = re.compile(r"/approve\b", re.IGNORECASE | re.ASCII)
+# Commands are read two ways. A *mention* may appear anywhere on an unquoted
+# line and is only used to notice ambiguity, so `/restore and /approve` in one
+# sentence still asks for a single choice. An *instruction* must open its line,
+# so prose like "let's not /restore yet" can never rewrite the default branch.
+# Markdown emphasis and list markers are allowed in front of an instruction
+# because they wrap it; a `>` quote is ignored entirely, since quoting the bot's
+# own "reply /restore" text back is not a decision. The patterns also use re.ASCII,
+# so a look-alike command that swaps a Latin letter for a Cyrillic one matches
+# neither a mention nor an instruction.
+_COMMAND_PATTERNS: dict[str, re.Pattern[str]] = {
+    # The lookbehind keeps a path or word from naming a command: a comment about
+    # "docs/restore.md" must not be read as mentioning `/restore`.
+    "restore": re.compile(r"(?<![A-Za-z0-9_./-])/restore\b", re.IGNORECASE | re.ASCII),
+    "approve": re.compile(r"(?<![A-Za-z0-9_./-])/approve\b", re.IGNORECASE | re.ASCII),
+}
+_PREFIX_RE = re.compile(r"[ \t*>+-]*")
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", re.ASCII)
 
 # Command decisions written to GITHUB_OUTPUT by the parse-command subcommand.
@@ -182,6 +202,10 @@ def parse_snapshot_bytes(data: bytes | None, label: str) -> SnapshotParse:
     """
     if data is None:
         return SnapshotParse(index=None, error=f"{label} is missing")
+    if len(data) > MAX_SNAPSHOT_BYTES:
+        # Report it as an unreadable snapshot instead of failing the step that
+        # renders the review, so the maintainer still gets an issue and `/restore`.
+        return SnapshotParse(index=None, error=size_limit_message(label, MAX_SNAPSHOT_BYTES))
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -190,7 +214,14 @@ def parse_snapshot_bytes(data: bytes | None, label: str) -> SnapshotParse:
         document = strict_json_loads(text)
     except (RecursionError, ValueError) as exc:
         detail = _one_line(str(exc))
-        return SnapshotParse(index=None, error=f"{label} is not valid JSON: {detail}")
+        if "duplicate key " in detail:
+            # The rejection quotes a key from the file. The name is not needed to
+            # review the change, so report the failure without echoing that text.
+            detail = "a key repeats in the same JSON object; the key name is not shown"
+        return SnapshotParse(
+            index=None,
+            error=(f"{label} is not valid JSON: {detail}. Parsing stops at the first problem, so there may be others."),
+        )
     if not isinstance(document, dict):
         return SnapshotParse(index=None, error=not_a_json_object_message(label))
     try:
@@ -336,13 +367,47 @@ def select_issue(payload: object) -> tuple[int, str] | None:
     return min(matches, key=lambda entry: entry[0])
 
 
-def parse_commands(body: str) -> tuple[bool, bool]:
-    """Return ``(has_restore, has_approve)`` for a comment body.
+def _command_scan(body: str) -> tuple[set[str], set[str]]:
+    """Return ``(mentions, instructions)`` for one comment body.
 
-    Matching is case-insensitive and requires a word boundary after the
-    command, so ``/restores`` does not count as ``/restore``.
+    ``mentions`` holds every command named anywhere on an unquoted line.
+    ``instructions`` holds only commands that open their line. Both are case-
+    insensitive and require a word boundary after the command, so ``/restores``
+    counts as neither.
     """
-    return (_RESTORE_RE.search(body) is not None, _APPROVE_RE.search(body) is not None)
+    mentions: set[str] = set()
+    instructions: set[str] = set()
+    for raw_line in body.splitlines():
+        line = raw_line.lstrip()
+        # A quoted line repeats someone else's words; it is never an instruction.
+        if line.startswith(">"):
+            continue
+        rest = _PREFIX_RE.sub("", line, count=1)
+        for name, pattern in _COMMAND_PATTERNS.items():
+            if pattern.search(line):
+                mentions.add(name)
+            if pattern.match(rest):
+                instructions.add(name)
+    return mentions, instructions
+
+
+def parse_commands(body: str) -> tuple[bool, bool]:
+    """Return ``(mentions_restore, mentions_approve)`` anywhere in a comment.
+
+    A mention is used only to detect an ambiguous comment. Call
+    ``parse_instructions`` to learn which command a maintainer actually issued.
+    """
+    mentions, _ = _command_scan(body)
+    return ("restore" in mentions, "approve" in mentions)
+
+
+def parse_instructions(body: str) -> tuple[bool, bool]:
+    """Return ``(issued_restore, issued_approve)`` for commands that start a line.
+
+    Prose that mentions a command without issuing it returns ``(False, False)``.
+    """
+    _, instructions = _command_scan(body)
+    return ("restore" in instructions, "approve" in instructions)
 
 
 def is_authorized(association: str | None, author: str | None = None) -> bool:
@@ -466,6 +531,8 @@ def render_issue_body(
     lines.append("")
     if unverifiable:
         if current_ok:
+            lines.append("Put the command on a line of its own; a comment that only mentions it does nothing.")
+            lines.append("")
             lines.append("- Reply `/approve` to accept this snapshot and run a fresh sync.")
         lines.append("")
         lines.append(
@@ -473,6 +540,8 @@ def render_issue_body(
             "that they disappeared from the upstream list."
         )
     else:
+        lines.append("Put one command on a line of its own; a comment that only mentions a command does nothing.")
+        lines.append("")
         if previous_ok:
             lines.append("- Reply `/restore` to restore the previous snapshot and run a fresh sync.")
         if current_ok:
@@ -560,7 +629,7 @@ def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = 
     if kind == DECISION_UNAUTHORIZED:
         return "Only an authorized maintainer can use `/restore` or `/approve`.\n"
     if kind == DECISION_BOTH:
-        return "Please choose one: reply `/restore` or `/approve`, not both.\n"
+        return "Please choose one: reply `/restore` or `/approve` on a line of its own, not both in one comment.\n"
     if kind == DECISION_STALE:
         return (
             "The snapshot changed since this issue was last updated. "
@@ -620,21 +689,25 @@ def classify_command(
 ) -> CommandDecision:
     """Classify one issue comment without acting on it.
 
-    Checks run in order: authorization, both-commands, no-command, stale
-    snapshot, then readability for ``/approve``. A stale snapshot (current
-    bytes differ from the bytes shown in the issue) never yields an action,
-    so an outdated version is not acted on.
+    Checks run in order: authorization, ambiguity, no instruction, stale
+    snapshot, then readability for ``/approve``. Naming both commands anywhere
+    in an authorized comment is ambiguous and never acts, even when only one of
+    them opens a line. A command must open a line to count as an instruction, so
+    prose that mentions ``/restore`` does not move the snapshot. A stale
+    snapshot (current bytes differ from the bytes shown in the issue) never
+    yields an action, so an outdated version is not acted on.
     """
     has_restore, has_approve = parse_commands(body)
+    issued_restore, issued_approve = parse_instructions(body)
     if not is_authorized(association, author):
         return CommandDecision(decision=DECISION_UNAUTHORIZED, has_restore=has_restore, has_approve=has_approve)
-    if has_restore and has_approve:
+    if (has_restore and has_approve) or (issued_restore and issued_approve):
         return CommandDecision(decision=DECISION_BOTH, has_restore=has_restore, has_approve=has_approve)
-    if not has_restore and not has_approve:
+    if not issued_restore and not issued_approve:
         return CommandDecision(decision=DECISION_NO_COMMAND, has_restore=has_restore, has_approve=has_approve)
     if not bytes_equal(current_bytes, latest_bytes):
         return CommandDecision(decision=DECISION_STALE, has_restore=has_restore, has_approve=has_approve)
-    if has_approve:
+    if issued_approve:
         readable, error = is_readable(current_bytes)
         if not readable:
             return CommandDecision(
@@ -704,8 +777,19 @@ def _read_text_file(path: Path) -> str:
 
 
 def _read_snapshot_file(path: Path) -> bytes | None:
-    """Read snapshot bytes, returning ``None`` only when the file is missing."""
-    return _read_bounded_bytes(path)
+    """Read snapshot bytes for comparison, returning ``None`` if the file is missing.
+
+    Unlike the text readers, an oversized file is handed back truncated to one
+    byte past the limit rather than raised: ``parse_snapshot_bytes`` then reports
+    it as an unreadable snapshot inside the issue, and the maintainer still gets
+    the review and its `/restore` offer instead of a failed workflow step.
+    """
+    try:
+        return read_bounded_regular_file(path, MAX_SNAPSHOT_BYTES)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
 
 
 def _read_json_file(path: Path) -> object:

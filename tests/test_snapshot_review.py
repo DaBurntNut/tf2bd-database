@@ -24,6 +24,7 @@ from snapshot_review import (
     is_readable,
     main,
     parse_commands,
+    parse_instructions,
     parse_marker,
     parse_snapshot_bytes,
     render_comment,
@@ -138,6 +139,49 @@ class BytesEqualTests(unittest.TestCase):
         self.assertFalse(bytes_equal(None, None))
 
 
+class SnapshotSizeAndPrivacyTests(unittest.TestCase):
+    def test_oversized_snapshot_is_unreadable_rather_than_fatal(self):
+        # The review must still be filed when the file is huge, so the maintainer
+        # gets an issue with /restore instead of a failed workflow step.
+        with mock.patch.object(snapshot_review, "MAX_SNAPSHOT_BYTES", 3):
+            parsed = parse_snapshot_bytes(b'{"players": [{"steamid": "[U:1:1]"}]}', "the latest snapshot")
+        self.assertIsNone(parsed.index)
+        self.assertIn("safety limit", parsed.error or "")
+        readable, error = snapshot_review.is_readable(b"x" * 4096)
+        with mock.patch.object(snapshot_review, "MAX_SNAPSHOT_BYTES", 4095):
+            readable, error = snapshot_review.is_readable(b"x" * 4096)
+        self.assertFalse(readable)
+        self.assertIn("safety limit", error or "")
+
+    def test_duplicate_key_error_does_not_echo_the_key(self):
+        parsed = parse_snapshot_bytes(b'{"secret": 1, "secret": 2}', "the latest snapshot")
+        self.assertIsNone(parsed.index)
+        self.assertIn("is not valid JSON", parsed.error or "")
+        self.assertNotIn("secret", parsed.error or "")
+
+    def test_json_error_warns_that_parsing_stops_at_the_first_problem(self):
+        parsed = parse_snapshot_bytes(b'{"players": [', "the latest snapshot")
+        self.assertIn("there may be others", parsed.error or "")
+        self.assertIn("line 1", parsed.error or "")
+
+    def test_issue_body_reports_an_oversized_snapshot_as_unreadable(self):
+        # Only the edited file is over the limit here, so the issue must still
+        # offer the restore path rather than reporting a broken run.
+        with mock.patch.object(snapshot_review, "MAX_SNAPSHOT_BYTES", 40):
+            body = render_issue_body(
+                previous_bytes=snapshot_bytes("[U:1:1]"),
+                current_bytes=b'{"players": [' + b'{"steamid": "[U:1:2]",' * 4 + b"]}",
+                restore_sha=SHA_A,
+                latest_sha=SHA_B,
+                repository="owner/repo",
+                origin="human",
+            )
+        self.assertIn("cannot be read as-is", body)
+        self.assertIn("safety limit", body)
+        self.assertIn("- Reply `/restore` to restore the previous snapshot", body)
+        self.assertNotIn("- Reply `/approve` to accept", body)
+
+
 class IsReadableTests(unittest.TestCase):
     def test_readable_snapshot(self):
         readable, error = is_readable(snapshot_bytes("[U:1:1]"))
@@ -159,7 +203,8 @@ class ParseCommandsTests(unittest.TestCase):
     def test_restore_and_approve_are_case_insensitive(self):
         self.assertEqual(parse_commands("/Restore"), (True, False))
         self.assertEqual(parse_commands("/aPProve"), (False, True))
-        self.assertEqual(parse_commands("please /RESTORE now"), (True, False))
+        self.assertEqual(parse_instructions("/Restore"), (True, False))
+        self.assertEqual(parse_instructions("/aPProve"), (False, True))
 
     def test_both_in_one_comment(self):
         self.assertEqual(parse_commands("/restore and /approve"), (True, True))
@@ -169,6 +214,38 @@ class ParseCommandsTests(unittest.TestCase):
 
     def test_longer_words_do_not_count(self):
         self.assertEqual(parse_commands("/restores /approved"), (False, False))
+        self.assertEqual(parse_instructions("/restores /approved"), (False, False))
+
+    def test_prose_mention_is_not_an_instruction(self):
+        # A maintainer talking about the choice must not move the snapshot.
+        self.assertEqual(parse_commands("let's not /restore yet"), (True, False))
+        self.assertEqual(parse_instructions("let's not /restore yet"), (False, False))
+        self.assertEqual(parse_instructions("I think we should /approve this"), (False, False))
+
+    def test_command_after_prose_on_its_own_line_is_an_instruction(self):
+        self.assertEqual(parse_instructions("Checked the diff with the uploader.\n/restore"), (True, False))
+        self.assertEqual(parse_instructions("ok\n/approve, run it"), (False, True))
+
+    def test_emphasis_and_list_markers_still_count(self):
+        self.assertEqual(parse_instructions("**/restore**"), (True, False))
+        self.assertEqual(parse_instructions("- /approve"), (False, True))
+        self.assertEqual(parse_instructions("  /restore"), (True, False))
+
+    def test_quoted_lines_are_never_instructions_or_mentions(self):
+        # GitHub's "quote reply" inserts the bot's own text; answering below it
+        # must work, and the quote itself must not decide anything.
+        self.assertEqual(parse_instructions("> Reply `/restore` to restore the previous snapshot."), (False, False))
+        self.assertEqual(parse_commands("> reply `/restore` or `/approve`, not both"), (False, False))
+        quoted = "> Please choose one: reply `/restore` or `/approve`, not both.\n\n/approve"
+        self.assertEqual(parse_instructions(quoted), (False, True))
+        self.assertEqual(parse_commands(quoted), (False, True))
+
+    def test_homoglyph_command_matches_nothing(self):
+        self.assertEqual(parse_commands("/appr\u043eve"), (False, False))
+        self.assertEqual(parse_instructions("/app\u043fr\u0435st\u043ere"), (False, False))
+
+    def test_embedded_path_like_text_is_not_a_command(self):
+        self.assertEqual(parse_commands("see docs/restore.md"), (False, False))
 
 
 class IsAuthorizedTests(unittest.TestCase):
@@ -407,6 +484,28 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertIn("`[U:1:1]`", body)
         self.assertIn(render_marker(SHA_A, SHA_B), body)
         self.assertIn("Closing a pull request is not instantaneous", body)
+
+    def test_issue_tells_the_maintainer_the_command_starts_a_line(self):
+        human = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=snapshot_bytes("[U:1:2]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertIn("on a line of its own", human)
+        unverifiable = render_issue_body(
+            previous_bytes=None,
+            current_bytes=snapshot_bytes("[U:1:2]"),
+            restore_sha=None,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+        )
+        self.assertIn("on a line of its own", unverifiable)
+        self.assertIn("Please choose one", render_comment("both"))
+        self.assertIn("line of its own", render_comment("both"))
 
     def test_human_broken_current_offers_restore_only(self):
         body = render_issue_body(

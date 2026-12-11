@@ -66,7 +66,10 @@ issue was last updated, the command is refused and the issue asks for a review o
 the newer version, so an outdated decision is never applied. `/restore` and
 `/approve` are case-insensitive, only an authorized maintainer (`OWNER`, `MEMBER`,
 or `COLLABORATOR`) may use them, and a comment holding both commands does nothing
-and asks for one choice. Separate comments are handled one run at a time, so the
+and asks for one choice. A command only counts when it **starts a line** of an
+unquoted comment, so writing "let's not /restore yet" cannot move the snapshot and
+quoting the issue's own reply text back cannot either; a comment that mentions both
+commands anywhere is treated as ambiguous and asks for one choice. Separate comments are handled one run at a time, so the
 first successfully processed choice wins; the run that resolves the review opens a
 fresh bot pull request when the new baseline needs changes.
 
