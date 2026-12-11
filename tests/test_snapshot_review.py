@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import subprocess
+import tempfile
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import _support  # noqa: F401  # Isolate the test environment and add scripts to sys.path.
@@ -52,6 +56,109 @@ class SnapshotDiagnosticTests(unittest.TestCase):
     def test_oversized_snapshot(self):
         with mock.patch.object(snapshot_review, "MAX_FILE_BYTES", 3):
             self.assertIn("size limit", snapshot_review.snapshot_diagnostic(b"1234"))
+
+
+class StoredReviewTests(unittest.TestCase):
+    def test_preserves_exact_accepted_bytes_and_checks_the_digest(self):
+        baseline = b'{"players":[]}\n'
+        digest = hashlib.sha256(baseline).hexdigest()
+        saved = snapshot_review.StoredReview(ReviewState(digest), baseline)
+        self.assertEqual(saved.baseline, baseline)
+        with self.assertRaisesRegex(ValueError, "do not match"):
+            snapshot_review.StoredReview(ReviewState(digest), baseline.rstrip())
+
+    def test_rejects_an_oversized_baseline(self):
+        baseline = b"1234"
+        with (
+            mock.patch.object(snapshot_review, "MAX_FILE_BYTES", 3),
+            self.assertRaisesRegex(ValueError, "size limit"),
+        ):
+            snapshot_review.StoredReview(ReviewState(hashlib.sha256(baseline).hexdigest()), baseline)
+
+
+class GitReviewStoreTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.remote = root / "remote.git"
+        self.repo = root / "repo"
+        subprocess.run(["git", "init", "--bare", "-q", str(self.remote)], check=True)
+        subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
+        subprocess.run(["git", "-C", str(self.repo), "remote", "add", "origin", str(self.remote)], check=True)
+        self.store = snapshot_review.GitReviewStore(self.repo)
+        self.baseline = b'{"players":[]}\n'
+        self.saved = snapshot_review.StoredReview(ReviewState(hashlib.sha256(self.baseline).hexdigest()), self.baseline)
+
+    def test_state_survives_a_new_reader_and_stale_writers_cannot_overwrite_it(self):
+        self.assertIsNone(self.store.load())
+        first = self.store.save(self.saved, None)
+        self.assertEqual(self.store.load(), (first, self.saved))
+        newer = snapshot_review.StoredReview(observe(self.saved.state, "b" * 64), self.baseline)
+        second = self.store.save(newer, first)
+        self.assertNotEqual(first, second)
+        with self.assertRaises(snapshot_review.ReviewStorageError):
+            self.store.save(self.saved, first)
+        with self.assertRaises(snapshot_review.ReviewStorageError):
+            self.store.save(self.saved, None)
+        self.assertEqual(snapshot_review.GitReviewStore(self.repo).load(), (second, newer))
+
+    def test_invalid_revision_and_unavailable_remote_fail_closed(self):
+        with self.assertRaises(ValueError):
+            self.store.save(self.saved, "not-a-revision")
+        subprocess.run(["git", "-C", str(self.repo), "remote", "remove", "origin"], check=True)
+        with self.assertRaises(snapshot_review.ReviewStorageError):
+            self.store.load()
+
+    def test_corrupt_state_fails_closed(self):
+        self.store.save(self.saved, None)
+        with (
+            mock.patch.object(self.store, "_git", side_effect=[b"bad\twrong-ref\n"]),
+            self.assertRaisesRegex(snapshot_review.ReviewStorageError, "invalid"),
+        ):
+            self.store.load()
+
+    def test_bad_state_documents_fail_closed(self):
+        valid = {
+            "version": 1,
+            "accepted": self.saved.state.accepted,
+            "pending": None,
+            "shown": None,
+            "baseline": "eyJwbGF5ZXJzIjpbXX1c\bi",
+        }
+        bad_documents = [
+            [],
+            {},
+            {**valid, "version": True},
+            {**valid, "accepted": 1},
+            {**valid, "baseline": 1},
+            {**valid, "pending": 7},
+            {**valid, "shown": []},
+            {**valid, "baseline": "!"},
+            {**valid, "baseline": "MQ=="},
+        ]
+        ref = ("a" * 40 + "\t" + self.store.REF + "\n").encode("ascii")
+        for document in bad_documents:
+            with self.subTest(document=document):
+                body = json.dumps(document).encode("utf-8")
+                with (
+                    mock.patch.object(self.store, "_git", side_effect=[ref, b"", str(len(body)).encode(), body]),
+                    self.assertRaises(snapshot_review.ReviewStorageError),
+                ):
+                    self.store.load()
+
+    def test_oversized_state_and_git_start_failures_are_reported(self):
+        ref = ("a" * 40 + "\t" + self.store.REF + "\n").encode("ascii")
+        with (
+            mock.patch.object(self.store, "_git", side_effect=[ref, b"", b"999999999999"]),
+            self.assertRaises(snapshot_review.ReviewStorageError),
+        ):
+            self.store.load()
+        with (
+            mock.patch.object(snapshot_review.subprocess, "run", side_effect=OSError("missing git")),
+            self.assertRaises(snapshot_review.ReviewStorageError),
+        ):
+            self.store.load()
 
 
 class SnapshotReviewCommandTests(unittest.TestCase):

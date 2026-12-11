@@ -1,18 +1,22 @@
-"""Pure decisions for a snapshot review; callers must verify and persist state.
+"""Snapshot review decisions and storage; callers must verify and serialize I/O.
 
-This module does not inspect GitHub, publish issues, or protect the sync. A
+This module does not inspect GitHub events, publish issues, or protect the sync. A
 caller may mark a bot proposal verified only after checking its provenance and
 merged contents, and must serialize state changes with the corresponding I/O.
 """
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import os
 import re
+import subprocess  # nosec B404
 from dataclasses import dataclass
+from pathlib import Path
 
-from playerlist import MAX_FILE_BYTES
+from playerlist import MAX_FILE_BYTES, strict_json_loads
 from sources import HackerpoliceIndex, SyncError, _parse_document
 
 _HASH = re.compile(r"[0-9a-f]{64}\Z", re.ASCII)
@@ -156,3 +160,120 @@ def restore_target(state: ReviewState, current: str) -> str:
     if state.pending is None or state.pending != current or state.shown != current:
         raise ValueError("the current snapshot has not been shown for review")
     return state.accepted
+
+
+@dataclass(frozen=True)
+class StoredReview:
+    """A review decision and the exact bytes needed to restore its baseline."""
+
+    state: ReviewState
+    baseline: bytes
+
+    def __post_init__(self) -> None:
+        if len(self.baseline) > MAX_FILE_BYTES:
+            raise ValueError("accepted snapshot exceeds the size limit")
+        if hashlib.sha256(self.baseline).hexdigest() != self.state.accepted:
+            raise ValueError("accepted snapshot bytes do not match the review state")
+
+
+class ReviewStorageError(Exception):
+    """The saved review state could not be read or updated safely."""
+
+
+class GitReviewStore:
+    """Store review state on a dedicated Git ref using an explicit write lease.
+
+    The caller must authenticate the remote and protect the ref from untrusted
+    writers. A lease prevents one review writer from silently overwriting another;
+    it does not lock the default branch or validate a bot proposal's origin.
+    """
+
+    REF = "refs/heads/bot/snapshot-review-state"
+
+    def __init__(self, directory: Path) -> None:
+        self.directory = directory
+
+    def _git(self, *args: str, data: bytes | None = None) -> bytes:
+        env = os.environ.copy()
+        env.update(
+            GIT_AUTHOR_NAME="Snapshot review bot",
+            GIT_AUTHOR_EMAIL="41898282+github-actions[bot]@users.noreply.github.com",
+            GIT_COMMITTER_NAME="Snapshot review bot",
+            GIT_COMMITTER_EMAIL="41898282+github-actions[bot]@users.noreply.github.com",
+            GIT_TERMINAL_PROMPT="0",
+        )
+        try:
+            # Git and its argument list are selected by this module; no shell is used.
+            result = subprocess.run(  # nosec B603 B607
+                ["git", *args],
+                input=data,
+                capture_output=True,
+                cwd=self.directory,
+                env=env,
+                timeout=60,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise ReviewStorageError("could not run Git for review state") from exc
+        if result.returncode:
+            raise ReviewStorageError("Git could not read or update review state; no update was confirmed")
+        return result.stdout
+
+    def load(self) -> tuple[str, StoredReview] | None:
+        """Fetch and validate the state, or return None only if the ref is absent."""
+        listing = self._git("ls-remote", "--refs", "origin", self.REF)
+        if not listing:
+            return None
+        try:
+            revision, ref = listing.decode("ascii").strip().split("\t")
+            if ref != self.REF or re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", revision) is None:
+                raise ValueError("invalid ref")
+            self._git("fetch", "--no-tags", "origin", revision)
+            size = int(self._git("cat-file", "-s", f"{revision}:state.json"))
+            if size > MAX_FILE_BYTES * 2 + 4096:
+                raise ValueError("oversized state")
+            document = strict_json_loads(self._git("show", f"{revision}:state.json").decode("utf-8"))
+            if not isinstance(document, dict) or set(document) != {
+                "version",
+                "accepted",
+                "pending",
+                "shown",
+                "baseline",
+            }:
+                raise ValueError("invalid state fields")
+            if type(document["version"]) is not int or document["version"] != 1:
+                raise ValueError("unsupported state version")
+            if not isinstance(document["accepted"], str) or not isinstance(document["baseline"], str):
+                raise ValueError("invalid state values")
+            if any(
+                value is not None and not isinstance(value, str) for value in (document["pending"], document["shown"])
+            ):
+                raise ValueError("invalid state digests")
+            baseline = base64.b64decode(document["baseline"], validate=True)
+            state = ReviewState(document["accepted"], document["pending"], document["shown"])
+            return revision, StoredReview(state, baseline)
+        # Invalid encodings and base64 are ValueError subclasses.
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise ReviewStorageError("saved review state is invalid") from exc
+
+    def save(self, review: StoredReview, expected_revision: str | None) -> str:
+        """Save with a lease; a missing revision requires the ref to be absent."""
+        if expected_revision is not None and re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", expected_revision) is None:
+            raise ValueError("invalid expected Git revision")
+        document = {
+            "version": 1,
+            "accepted": review.state.accepted,
+            "pending": review.state.pending,
+            "shown": review.state.shown,
+            "baseline": base64.b64encode(review.baseline).decode("ascii"),
+        }
+        data = json.dumps(document, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        blob = self._git("hash-object", "-w", "--stdin", data=data).decode("ascii").strip()
+        tree = self._git("mktree", data=f"100644 blob {blob}\tstate.json\n".encode()).decode("ascii").strip()
+        args = ["commit-tree", tree]
+        if expected_revision is not None:
+            args.extend(("-p", expected_revision))
+        commit = self._git(*args, data=b"Update snapshot review state\n").decode("ascii").strip()
+        expected = expected_revision or ""
+        self._git("push", f"--force-with-lease={self.REF}:{expected}", "origin", f"{commit}:{self.REF}")
+        return commit
