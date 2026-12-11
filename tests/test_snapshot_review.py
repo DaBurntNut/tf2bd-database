@@ -31,6 +31,29 @@ class SnapshotInspectionTests(unittest.TestCase):
             self.assertFalse(inspect_snapshot(b"1234")[1])
 
 
+class SnapshotDiagnosticTests(unittest.TestCase):
+    def test_readable_snapshot_reports_skipped_rows(self):
+        result = snapshot_review.snapshot_diagnostic(b'{"players":[{"steamid":"[U:1:1]"},{}]}')
+        self.assertIn("2 player rows", result)
+        self.assertIn("Rows with unusable SteamIDs that will be skipped: 1", result)
+
+    def test_syntax_error_reports_position_and_warns_of_more_errors(self):
+        result = snapshot_review.snapshot_diagnostic(b'{"players": [}')
+        self.assertIn("line 1, column", result)
+        self.assertIn("additional errors", result)
+
+    def test_invalid_encoding_shape_and_duplicate_keys_do_not_expose_contents(self):
+        for data in (b"\xff", b"[]", b'{"players":{}}', b'{"secret":1,"secret":2}'):
+            with self.subTest(data=data):
+                result = snapshot_review.snapshot_diagnostic(data)
+                self.assertIn("cannot be approved", result)
+                self.assertNotIn("secret", result)
+
+    def test_oversized_snapshot(self):
+        with mock.patch.object(snapshot_review, "MAX_FILE_BYTES", 3):
+            self.assertIn("size limit", snapshot_review.snapshot_diagnostic(b"1234"))
+
+
 class SnapshotReviewCommandTests(unittest.TestCase):
     def test_commands_are_case_insensitive_and_allow_surrounding_whitespace(self):
         for text, expected in (("/Restore", "restore"), ("  /aPProve\n", "approve")):

@@ -8,6 +8,7 @@ merged contents, and must serialize state changes with the corresponding I/O.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 from dataclasses import dataclass
 
@@ -44,6 +45,31 @@ def inspect_snapshot(raw: bytes) -> tuple[str, bool]:
     except SyncError:
         return digest, False
     return digest, True
+
+
+def snapshot_diagnostic(raw: bytes) -> str:
+    """Describe whether a snapshot can be approved without exposing its content.
+
+    JSON syntax diagnostics report only the first error. Other parse failures
+    use a generic message because duplicate keys may contain untrusted text.
+    """
+    if len(raw) > MAX_FILE_BYTES:
+        return "The snapshot exceeds the size limit and cannot be approved."
+    try:
+        document = _parse_document(raw, "snapshot")
+        index = HackerpoliceIndex.build(document, what="snapshot")
+    except SyncError as exc:
+        cause = exc.__cause__
+        if isinstance(cause, json.JSONDecodeError):
+            return (
+                f"The snapshot has a JSON syntax error at line {cause.lineno}, column {cause.colno}: "
+                f"{cause.msg}. There may be additional errors."
+            )
+        return "The snapshot is unreadable or does not have a players array and cannot be approved."
+    return (
+        f"The snapshot is readable. {index.total} player rows were found; "
+        f"Rows with unusable SteamIDs that will be skipped: {index.skipped}."
+    )
 
 
 def _check_hash(value: str) -> None:
