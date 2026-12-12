@@ -88,6 +88,12 @@ snapshot commit, or the new snapshot matches, byte for byte, the snapshot in a
 merged pull request from the bot branch. A scheduled or manually dispatched run
 also pauses while a review issue stays open.
 
+
+An edited issue body can leave the bot unable to read which snapshot version the
+review described. That never reads as approval: the review stays open, syncing
+stays paused, and `/approve` still resolves it because accepting the file present
+on the default branch needs no restore point. `/restore` does, so it refuses and
+asks you to investigate instead of guessing a baseline.
 `/restore` writes the snapshot back to the default branch directly when it can.
 Branch protection can refuse that write, so the same change is offered as a
 restoration pull request instead, and the bot stays paused until it is merged.

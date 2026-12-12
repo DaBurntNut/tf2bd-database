@@ -1330,8 +1330,7 @@ class WorkflowContractTests(unittest.TestCase):
         guard = self.guard_step()
         self.assertIn("--state closed --limit 500", guard)
         self.assertIn("python3 scripts/snapshot_review.py select-issue --newest --unresolved-only", guard)
-        self.assertIn('cmp -s "$RUNNER_TEMP/issue-snapshot.json" "$SNAPSHOT"', guard)
-        self.assertIn('-z "$closed_resolved"', guard)
+        self.assertIn('! review_is_moot "$closed_marked" "$RUNNER_TEMP/issue-snapshot.json"', guard)
         self.assertIn("render-comment --kind reopened", guard)
         self.assertIn('gh issue reopen "$closed_number" --repo "$REPOSITORY"', guard)
         # Failing to reopen must not let the run proceed on an unreviewed baseline.
@@ -1355,6 +1354,62 @@ class WorkflowContractTests(unittest.TestCase):
         # Searching is deliberately avoided: a freshly filed issue is not in the
         # search index for a few seconds, and a miss would un-pause the bot.
         self.assertNotIn('gh issue list --repo "$REPOSITORY" --search', guard)
+
+    def test_an_unreadable_closed_review_reopens_instead_of_resuming(self):
+        """Not knowing the state must never read as approval.
+
+        The reopen decision used to require reading the closed issue's snapshot,
+        so a hand-edit that broke the hidden marker, or a garbage-collected
+        commit, stopped the reopen and the next scheduled run synced happily
+        over an unreviewed edit. Skipping the reopen now takes positive proof
+        that the review is moot: a recorded outcome, or a readable snapshot
+        that differs from the checked-out one.
+        """
+        guard = self.guard_step()
+        helper = guard.split("review_is_moot() {", 1)[1].split("}", 1)[0]
+        self.assertIn('if [[ -n "$(field "$marked" resolved)" ]]; then', helper)
+        self.assertIn('if [[ -z "$latest" ]]; then', helper)
+        self.assertIn('if ! snapshot_at "$latest" "$dest"; then', helper)
+        self.assertIn('rm -f "$dest"', helper)
+        # cmp exit status 2 must not read as "different", so the comparison is
+        # branched on the status instead of negated.
+        self.assertIn('cmp -s "$dest" "$SNAPSHOT" || status=$?', helper)
+        self.assertIn("1) return 0", helper)
+        self.assertIn("*) return 1", helper)
+        # Moot has to be a conclusion, never the default of a failed read.
+        # Exactly two ways to call a review moot: a recorded outcome, and a
+        # snapshot the bot can read and prove is no longer the current one.
+        self.assertEqual(helper.count("return 0"), 2, "each moot path must be a positive proof")
+        self.assertIn("1) return 0", helper)
+        self.assertEqual(helper.count("return 1"), 4, "unreadable states must not be moot")
+        # The reopen itself must stay gated on that one proof.
+        self.assertIn('! review_is_moot "$closed_marked"', guard)
+        self.assertIn("gh issue reopen", guard)
+
+    def test_approval_does_not_need_the_restore_point(self):
+        """A review with no restore point must still be resolvable.
+
+        The issue body offers /approve when the earlier snapshot cannot be
+        identified. Gating every command on the restore point made such a
+        review unresolvable: the bot stayed paused with no way to accept the
+        file. Approval needs only the version the issue describes, so the
+        restore point is checked where it is used, in the restore branch.
+        """
+        review = self.review_step()
+        gate = review.index("does not record a restore point")
+        self.assertLess(review.index("snapshot_review.py parse-command"), gate)
+        self.assertLess(review.index('decision=$(field "$classified" decision)'), gate)
+        self.assertLess(gate, review.index('git fetch --no-tags --depth=1 origin "$restore_sha"'))
+
+        # The gate sits inside the restore path, which is only entered after
+        # the approve branch has already exited the step.
+        self.assertLess(review.index("restore) ;;"), gate, "the gate belongs to the restore path")
+        self.assertLess(review.index("exit 0"), review.index("restore) ;;"))
+
+        # An unreadable reviewed version still refuses every command, because
+        # that is what keeps an outdated decision from being applied.
+        latest_gate = review.index("does not record the snapshot version it describes")
+        self.assertLess(latest_gate, review.index("snapshot_review.py parse-command"))
 
     def test_the_bot_stamps_its_own_resolution_before_closing_the_review(self):
         """A bot-resolved review must be distinguishable from a hand-closed one.

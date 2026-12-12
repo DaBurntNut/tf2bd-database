@@ -309,6 +309,49 @@ class ClassifyPushTests(unittest.TestCase):
         options.update(kwargs)
         return classify_push(payload, **options)  # type: ignore[arg-type]
 
+    def test_a_commit_record_that_names_no_author_is_unverifiable(self):
+        """An incomplete commit record proves nothing about who wrote it.
+
+        The push payload is the only evidence the bot has that a snapshot commit
+        was its own. A record that is not an object, or carries no author, cannot
+        carry that claim, and it must not be read as a human edit either: the run
+        says it cannot verify the change, which pauses the sync without blaming
+        anyone and without a restore point that may be wrong.
+        """
+        for broken in (
+            "not-a-mapping",
+            {},
+            {"modified": [SNAPSHOT_PATH], "author": None},
+            {"modified": [SNAPSHOT_PATH], "author": "not-a-mapping"},
+            {"modified": [SNAPSHOT_PATH], "author": {"name": BOT_AUTHOR_NAME}},
+            {"modified": [SNAPSHOT_PATH], "author": {"email": BOT_AUTHOR_EMAIL}},
+        ):
+            with self.subTest(commit=broken):
+                self.assertEqual(self.classify(push_payload(commits=[bot_commit(), broken])), "unverifiable")
+
+    def test_a_complete_record_that_is_not_the_bot_is_a_human_edit(self):
+        """A named human author is the case the review issue exists for."""
+        named = human_commit(modified=[SNAPSHOT_PATH])
+        self.assertEqual(self.classify(push_payload(commits=[named])), "human")
+
+    def test_payload_that_disagrees_with_the_step_inputs_is_unverifiable(self):
+        """The event file and the step inputs must describe the same push.
+
+        The workflow reads the pushed SHAs from its own context and hands them to
+        the helper separately from the event payload. If the two disagree, or a
+        side of the comparison is missing, the commit list cannot be trusted to
+        describe this run, so the origin is unverifiable rather than assumed.
+        """
+        for before, after in ((SHA_C, SHA_B), (SHA_A, SHA_C), ("", SHA_B), (SHA_A, "xyz")):
+            with self.subTest(before=before, after=after):
+                self.assertEqual(
+                    self.classify(push_payload(), before=before, after=after),
+                    "unverifiable",
+                )
+        for payload in (None, "", [], 7):
+            with self.subTest(payload=payload):
+                self.assertEqual(self.classify(payload), "unverifiable")
+
     def test_bot_commits_are_verified(self):
         self.assertEqual(self.classify(push_payload()), "bot")
 
@@ -448,6 +491,17 @@ class MarkerTests(unittest.TestCase):
     def test_invalid_latest_sha_fails_closed(self):
         body = "<!-- snapshot-review: restore-sha=" + SHA_A + " latest-sha=xyz -->"
         self.assertEqual(parse_marker(body), (None, None))
+
+    def test_hex_shas_too_short_to_use_fail_closed(self):
+        # The marker pattern accepts any run of hex digits, so a truncated SHA
+        # still parses; it cannot be used to read a state, so both ends of it
+        # are dropped rather than handed to git.
+        self.assertEqual(parse_marker(f"<!-- snapshot-review: restore-sha=abc latest-sha={SHA_B} -->"), (None, None))
+        self.assertEqual(parse_marker(f"<!-- snapshot-review: restore-sha={SHA_A} latest-sha=abc -->"), (None, None))
+        self.assertEqual(
+            parse_resolved(f"<!-- snapshot-review: restore-sha={SHA_A} latest-sha=abc resolved=approved -->"),
+            "approved",
+        )
 
     def test_empty_latest_fails_closed(self):
         body = "<!-- snapshot-review: restore-sha=" + SHA_A + " latest-sha= -->"

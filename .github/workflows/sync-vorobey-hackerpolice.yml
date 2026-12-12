@@ -234,6 +234,35 @@ jobs:
             git show "$sha:$SNAPSHOT" > "$dest" 2>/dev/null
           }
 
+          # Decide whether a closed review is moot. It is moot only when the
+          # marker records an outcome, or when the snapshot the issue described
+          # can be read and differs from the checked-out one. Anything less than
+          # proof is not moot, so a damaged marker or an unreachable commit
+          # reopens the review instead of resuming syncing over it.
+          review_is_moot() {
+            local marked="$1" dest="$2" latest
+            if [[ -n "$(field "$marked" resolved)" ]]; then
+              return 0
+            fi
+            latest=$(field "$marked" latest_sha)
+            if [[ -z "$latest" ]]; then
+              return 1
+            fi
+            if ! snapshot_at "$latest" "$dest"; then
+              rm -f "$dest"
+              return 1
+            fi
+            # An unreadable comparison cannot settle it either, so only a clean
+            # difference (status 1) is allowed to call the review moot.
+            status=0
+            cmp -s "$dest" "$SNAPSHOT" || status=$?
+            case "$status" in
+              0) return 1 ;;
+              1) return 0 ;;
+              *) return 1 ;;
+            esac
+          }
+
           # A merged bot pull request carries the bot's own snapshot content even
           # when the merge or squash commit names a human author, so matching the
           # default branch against the pull request head verifies the update
@@ -375,10 +404,8 @@ jobs:
                 --list-file "$RUNNER_TEMP/closed-issues.json" --output "$RUNNER_TEMP/review-issue-body.md") &&
               closed_marked=$(python3 scripts/snapshot_review.py parse-marker --body-file "$RUNNER_TEMP/review-issue-body.md"); then
               closed_number=$(field "$closed" issue_number)
-              closed_resolved=$(field "$closed_marked" resolved)
-              if [[ -n "$closed_number" && -z "$closed_resolved" ]] &&
-                snapshot_at "$(field "$closed_marked" latest_sha)" "$RUNNER_TEMP/issue-snapshot.json" &&
-                cmp -s "$RUNNER_TEMP/issue-snapshot.json" "$SNAPSHOT"; then
+              if [[ -n "$closed_number" ]] &&
+                ! review_is_moot "$closed_marked" "$RUNNER_TEMP/issue-snapshot.json"; then
                 if ! python3 scripts/snapshot_review.py render-comment --kind reopened \
                   --output "$RUNNER_TEMP/review-comment.md"; then
                   pause_run "Could not render the reopen note; this sync is paused."
@@ -630,10 +657,10 @@ jobs:
           fi
           restore_sha=$(field "$marked" restore_sha)
           latest_sha=$(field "$marked" latest_sha)
-          if [[ ! "$restore_sha" =~ $sha_pattern ]]; then
-            reply investigate "" "" || true
-            pause_review "The review issue does not record a restore point, so the bot will not guess one."
-          fi
+          # Only the reviewed version is needed to judge any command: /approve
+          # accepts what is here now and never needs the restore point. Refusing
+          # every command over a missing restore point would deadlock a review
+          # whose body was edited, since that issue offers /approve.
           if [[ ! "$latest_sha" =~ $sha_pattern ]]; then
             reply investigate "" "" || true
             pause_review "The review issue does not record the snapshot version it describes."
@@ -693,6 +720,12 @@ jobs:
 
           # Restore only the snapshot; the database stays as the maintainer left
           # it, and the fresh sync below recomputes it from the restored baseline.
+          # The restore point is required here, at its only use, not of every
+          # command: approval never needs it.
+          if [[ ! "$restore_sha" =~ $sha_pattern ]]; then
+            reply investigate "" "" || true
+            pause_review "The review issue does not record a restore point, so the bot will not guess one."
+          fi
           if ! git fetch --no-tags --depth=1 origin "$restore_sha" >/dev/null 2>&1; then
             pause_review "Could not fetch the restore-point commit; the sync stays paused."
           fi
