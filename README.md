@@ -103,9 +103,31 @@ When the automation itself fails, the bot stays paused and says so: an issue tha
 cannot be created or updated, a pull request that cannot be closed (which may be
 unsafe to merge), a restore that cannot be written, a previous snapshot it cannot
 identify, or a fresh sync that fails after the review is resolved are each
-reported in the Actions run rather than being papered over. Closing a pull request
-is not instantaneous, so preventing a merge during that window needs a suitable
-required check or branch protection rule.
+reported in the Actions run rather than being papered over.
+
+The pause closes that pull request **and deletes its branch**, which is what
+makes the pause hard to step around: a pull request with no head branch has no
+merge button, and reopening it does not bring one back. Merging it anyway takes
+three deliberate actions — reopen, **Restore branch**, then merge. Nothing is
+lost by the delete: GitHub keeps the commits on the closed pull request, and the
+next successful sync re-pushes the branch and files a fresh pull request on its
+own.
+
+The gap this leaves is time, not permission. Measured from this workflow's own
+runs, the guard reaches that close about 45 to 50 seconds after the run starts
+(3 seconds to begin the checks job, 38 seconds of checks, 3 seconds to begin the
+sync job, and about 5 seconds to check out the repository and set up Python);
+the close itself is a single API call of a few hundred milliseconds. A merge
+clicked inside that window still succeeds, and so does a deliberate branch
+restore. Both stay revertible, because the review issue holds the restore point
+until a decision is recorded. A hard block would need branch protection with a
+required status check, which this repository does not enable — and requiring
+pull requests there would also refuse the manual `commit` mode, which pushes to
+the default branch directly.
+
+To confirm a pause after changing this automation: edit the snapshot on a
+branch, merge it, then check that the review issue opens, the bot pull request
+closes with its branch deleted, and `/restore` writes the earlier snapshot back.
 
 Closing the review issue is **not** a decision. If the snapshot still matches the
 version the issue described, the bot reopens the issue on the next run and stays
