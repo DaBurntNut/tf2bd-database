@@ -268,8 +268,8 @@ jobs:
           # default branch against the pull request head verifies the update
           # without trusting the commit author alone.
           merged_bot_pull_matches_head() {
-            local row state merged base head_ref head_sha
-            if ! row=$(gh api "repos/$REPOSITORY/commits/$PUSH_AFTER/pulls" --jq 'if length == 1 then .[0] | [(.merged_at != null | tostring), .state, .base.ref, .head.ref, .head.sha] | @tsv else empty end' 2>/dev/null); then
+            local sha="$1" row state merged base head_ref head_sha
+            if ! row=$(gh api "repos/$REPOSITORY/commits/$sha/pulls" --jq 'if length == 1 then .[0] | [(.merged_at != null | tostring), .state, .base.ref, .head.ref, .head.sha] | @tsv else empty end' 2>/dev/null); then
               return 1
             fi
             if [[ -z "$row" ]]; then
@@ -285,7 +285,7 @@ jobs:
             if ! git fetch --no-tags --depth=1 origin "$head_sha" >/dev/null 2>&1; then
               return 1
             fi
-            [[ "$(git rev-parse "$head_sha:$SNAPSHOT" 2>/dev/null)" == "$(git rev-parse "$PUSH_AFTER:$SNAPSHOT" 2>/dev/null)" ]]
+            [[ "$(git rev-parse "$head_sha:$SNAPSHOT" 2>/dev/null)" == "$(git rev-parse "$sha:$SNAPSHOT" 2>/dev/null)" ]]
           }
 
           # bot only when the payload or a merged bot pull request proves it;
@@ -299,7 +299,7 @@ jobs:
             fi
             # Content first: a merge or squash names a human author even though
             # the snapshot is exactly what the bot published.
-            if merged_bot_pull_matches_head; then
+            if merged_bot_pull_matches_head "$PUSH_AFTER"; then
               printf 'bot\n'
               return
             fi
@@ -309,6 +309,134 @@ jobs:
               return
             fi
             printf '%s\n' "$(field "$classified" origin)"
+          }
+
+          # Answer what the snapshot content on the default branch is owed. An event
+          # diff only covers the commits that arrived with this run, so a run that
+          # died part way, or one whose read-only checks never reached the sync, can
+          # leave a maintainer's edit that no later push ever mentions: every later
+          # diff of this file is clean. This asks the API which commit last changed
+          # the file -- the checkout is shallow, so git log cannot answer -- and
+          # judges that commit by the same rules as a push. It prints
+          # "accounted|human|unverifiable<TAB>commit<TAB>parent" and exits non-zero
+          # when it cannot answer, which the caller treats as a pause.
+          snapshot_history_state() {
+            local commits="$RUNNER_TEMP/snapshot-commits.json" raw="$RUNNER_TEMP/snapshot-commit.json"
+            local payload="$RUNNER_TEMP/snapshot-push.json" body="$RUNNER_TEMP/decided-issue-body.md"
+            local reviewed="$RUNNER_TEMP/decided-snapshot.json" history="$RUNNER_TEMP/history-snapshot.json"
+            local history_after history_before classified decided marked status origin_state
+            rm -f "$commits" "$raw" "$payload" "$body" "$reviewed" "$history"
+            if ! gh api "repos/$REPOSITORY/commits" -X GET -f path="$SNAPSHOT" \
+              -f per_page=1 -f sha="$BASE_BRANCH" > "$commits"; then
+              rm -f "$commits"
+              return 1
+            fi
+            # Exactly one commit. An empty list would mean the file has no history
+            # here, and a list of several would mean the API ignored the filter.
+            if ! jq -e 'type == "array" and length == 1 and ((.[0].sha // "") | type) == "string"' \
+              "$commits" > /dev/null; then
+              rm -f "$commits"
+              return 1
+            fi
+            history_after=$(jq -r '.[0].sha' "$commits")
+            rm -f "$commits"
+            if [[ ! "$history_after" =~ $sha_pattern ]]; then
+              return 1
+            fi
+            # The commit's own file list is what makes the claim testable: the
+            # classifier only answers for a commit that names the snapshot among the
+            # files it added, modified, or removed.
+            if ! gh api "repos/$REPOSITORY/commits/$history_after" > "$raw"; then
+              rm -f "$raw"
+              return 1
+            fi
+            if ! jq -e '
+              ((.commit.author // {}) | type) == "object" and
+              ((.files // {}) | type) == "array" and length > 0
+            ' "$raw" > /dev/null; then
+              rm -f "$raw"
+              return 1
+            fi
+            history_before=$(jq -r '(.parents // [])[0].sha // empty' "$raw")
+            if ! jq -c --arg snap "$SNAPSHOT" --arg before "$history_before" --arg after "$history_after" '
+              {
+                before: $before,
+                after: $after,
+                head_commit: {id: $after},
+                commits: [
+                  {
+                    id: $after,
+                    author: .commit.author,
+                    added: [.files[] | select(.status == "added") | .filename],
+                    modified: [.files[] | select(.status != "added" and .status != "removed") | .filename],
+                    removed: [.files[] | select(.status == "removed") | .filename]
+                  }
+                ]
+              }
+            ' "$raw" > "$payload"; then
+              rm -f "$raw" "$payload"
+              return 1
+            fi
+            rm -f "$raw"
+            # The newest change to the file has to be the content this run checked
+            # out. If it is not, the default branch moved while this run waited, and
+            # nothing in this event describes the state the sync would publish.
+            if ! git fetch --no-tags --depth=1 origin "$history_after" >/dev/null 2>&1 ||
+              ! snapshot_at "$history_after" "$history"; then
+              rm -f "$history"
+              return 1
+            fi
+            status=0
+            cmp -s "$history" "$SNAPSHOT" || status=$?
+            rm -f "$history"
+            if [[ "$status" != 0 ]]; then
+              return 1
+            fi
+            # A merge or squash of the bot's own pull request names a human author
+            # even though the snapshot is exactly what the bot published.
+            if merged_bot_pull_matches_head "$history_after"; then
+              printf 'accounted\t%s\t%s\n' "$history_after" "$history_before"
+              return 0
+            fi
+            if ! classified=$(python3 scripts/snapshot_review.py classify-push \
+              --event-file "$payload" --snapshot "$SNAPSHOT" \
+              --before "$history_before" --after "$history_after"); then
+              return 1
+            fi
+            case "$(field "$classified" origin)" in
+              bot)
+                printf 'accounted\t%s\t%s\n' "$history_after" "$history_before"
+                return 0
+                ;;
+              human) origin_state="human" ;;
+              *) origin_state="unverifiable" ;;
+            esac
+            # A maintainer may already have decided on exactly this content. An
+            # approved edit that matches what upstream produces earns no new bot
+            # commit, so the file keeps naming the human as its last author, and a
+            # review re-filed over it on every later run would mean nothing. Only a
+            # closed review that recorded an outcome counts, and only when the
+            # snapshot it described is byte-for-byte what is checked out here.
+            if [[ ! -s "$RUNNER_TEMP/closed-issues.json" ]] &&
+              ! gh issue list --repo "$REPOSITORY" --state closed --limit 500 \
+                --json number,title,body > "$RUNNER_TEMP/closed-issues.json"; then
+              rm -f "$RUNNER_TEMP/closed-issues.json"
+              return 1
+            fi
+            if decided=$(python3 scripts/snapshot_review.py select-issue --newest \
+              --list-file "$RUNNER_TEMP/closed-issues.json" --output "$body") &&
+              [[ "$(field "$decided" found)" == "true" ]] &&
+              marked=$(python3 scripts/snapshot_review.py parse-marker --body-file "$body") &&
+              [[ -n "$(field "$marked" resolved)" ]] &&
+              [[ -n "$(field "$marked" latest_sha)" ]] &&
+              snapshot_at "$(field "$marked" latest_sha)" "$reviewed" &&
+              cmp -s "$reviewed" "$SNAPSHOT"; then
+              rm -f "$reviewed"
+              printf 'accounted\t%s\t%s\n' "$history_after" "$history_before"
+              return 0
+            fi
+            rm -f "$reviewed"
+            printf '%s\t%s\t%s\n' "$origin_state" "$history_after" "$history_before"
           }
 
           changed=false
@@ -442,8 +570,26 @@ jobs:
               restore_sha="$PUSH_BEFORE"
             fi
           else
-            echo "The snapshot needs no review."
-            exit 0
+            # This event did not touch the snapshot, so the only question left is
+            # whether the content already on the default branch is the bot's own
+            # work. Answer it from the file's history, not from this empty diff.
+            if ! history=$(snapshot_history_state); then
+              pause_run "Could not check who last changed the snapshot; the sync stays paused."
+            fi
+            IFS=$'\t' read -r history_state latest_sha restore_sha <<< "$history"
+            if [[ "$history_state" == "accounted" ]]; then
+              echo "The snapshot needs no review."
+              exit 0
+            fi
+            origin=$history_state
+            if [[ "$origin" == "human" ]]; then
+              if [[ ! "$restore_sha" =~ $sha_pattern ]]; then
+                origin="unverifiable"
+                restore_sha=""
+              fi
+            else
+              restore_sha=""
+            fi
           fi
 
           restored_snapshot="$RUNNER_TEMP/restore-snapshot.json"

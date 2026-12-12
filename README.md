@@ -51,6 +51,14 @@ the sync job stops **before** the sync script runs, opens an issue titled
 request, because that pull request may be built on the baseline the edit replaced.
 If there is no open bot pull request, the run simply pauses and files the review.
 
+That check is not limited to the commits arriving with the run. When a run's own
+diff does not touch the snapshot, the guard still asks which commit last changed
+the file, and accepts the content only if that commit was the bot's own write, the
+merge of a bot pull request, or a snapshot a closed review already decided on. An
+edit whose run never finished -- cancelled, or stopped by a failing check -- is
+caught by the next run instead of being synced over in silence, because every
+later diff of that file looks clean.
+
 The issue compares the previously accepted snapshot with the latest edited one and
 records both commit SHAs in a hidden marker. That earlier snapshot stays the
 restore point while the review is open: further edits update the same issue and

@@ -1122,6 +1122,11 @@ class WorkflowContractTests(unittest.TestCase):
         assert step is not None
         return step
 
+    def history_helper(self) -> str:
+        """The body of the guard's snapshot-history reader."""
+        guard = self.guard_step()
+        return guard.split("snapshot_history_state() {", 1)[1].split(chr(10) + "          }", 1)[0]
+
     def review_step(self) -> str:
         """The step that acts on a maintainer's review command."""
         sync = self.jobs()["sync"]
@@ -1349,8 +1354,11 @@ class WorkflowContractTests(unittest.TestCase):
         guard = self.guard_step()
         self.assertIn("--state open --limit 500 --json number,title,body", guard)
         self.assertIn("--state closed --limit 500 --json number,title,body", guard)
-        # The count of unbounded listings must stay zero.
-        self.assertEqual(len([line for line in guard.splitlines() if "gh issue list" in line]), 2)
+        # Every listing carries the explicit cap; none may rely on the default.
+        listings = [line for line in guard.splitlines() if "gh issue list" in line]
+        self.assertEqual(len(listings), 3, "the guard files, reopens, and re-checks reviews")
+        for line in listings:
+            self.assertIn("--limit 500", line)
         # Searching is deliberately avoided: a freshly filed issue is not in the
         # search index for a few seconds, and a miss would un-pause the bot.
         self.assertNotIn('gh issue list --repo "$REPOSITORY" --search', guard)
@@ -1410,6 +1418,81 @@ class WorkflowContractTests(unittest.TestCase):
         # that is what keeps an outdated decision from being applied.
         latest_gate = review.index("does not record the snapshot version it describes")
         self.assertLess(latest_gate, review.index("snapshot_review.py parse-command"))
+
+    def test_a_clean_event_asks_who_last_changed_the_snapshot(self):
+        """An empty event diff may not settle whether a review is owed.
+
+        The guard used to trust the diff of the arriving commits alone, so a run
+        that died before it could file a review, or one whose read-only checks
+        never reached the sync, left the edit unreviewed for good: every later
+        diff of that file is clean. The guard now asks which commit last changed
+        the file and judges it by the same rules as a push.
+        """
+        guard = self.guard_step()
+        self.assertIn("snapshot_history_state", guard)
+        # The checkout is shallow, so the file's history comes from the API.
+        self.assertIn('-f path="$SNAPSHOT"', guard)
+        self.assertIn('gh api "repos/$REPOSITORY/commits/$history_after"', guard)
+        self.assertIn("python3 scripts/snapshot_review.py classify-push", guard)
+        self.assertIn('merged_bot_pull_matches_head "$history_after"', guard)
+        self.assertLess(guard.index("history=$(snapshot_history_state)"), guard.index("The snapshot needs no review."))
+        self.assertIn('pause_run "Could not check who last changed the snapshot; the sync stays paused."', guard)
+        # The answer decides the review, and an unknown answer never syncs.
+        self.assertIn("origin=$history_state", guard)
+
+    def test_the_history_check_proves_the_commit_matches_the_checked_out_file(self):
+        """Judging history only helps if it is the history this run can see.
+
+        The default branch can move while a run waits in the queue, so the
+        commit that last changed the file must still describe the checked-out
+        bytes; and a commit record that does not name its author or list its
+        files proves nothing, so the guard stops instead of guessing.
+        """
+        helper = self.history_helper()
+        self.assertIn('git fetch --no-tags --depth=1 origin "$history_after"', helper)
+        self.assertIn('snapshot_at "$history_after" "$history"', helper)
+        self.assertIn('cmp -s "$history" "$SNAPSHOT" || status=$?', helper)
+        self.assertIn('if [[ "$status" != 0 ]]; then', helper)
+        self.assertIn('if [[ ! "$history_after" =~ $sha_pattern ]]; then', helper)
+        self.assertIn('((.commit.author // {}) | type) == "object"', helper)
+        self.assertIn('((.files // {}) | type) == "array"', helper)
+        # A failed read must return, never fall through to an answer.
+        self.assertIn('rm -f "$commits"', helper)
+        self.assertGreaterEqual(helper.count("return 1"), 6, "unreadable history must not resume syncing")
+
+    def test_an_approved_snapshot_is_not_reviewed_again(self):
+        """A decision already made on this exact content must hold.
+
+        Approving an edit that matches what upstream produces earns no new bot
+        commit, so the file keeps naming the maintainer as its last author. Without
+        this check the guard would file a fresh review for an already-decided
+        snapshot on every later run, which would train maintainers to close them
+        unread. Only a closed review that recorded an outcome counts, and only
+        while the snapshot still matches what it described.
+        """
+        helper = self.history_helper()
+        # Reuses the closed review listing, and re-lists only when it is missing.
+        self.assertIn('--list-file "$RUNNER_TEMP/closed-issues.json"', helper)
+        self.assertIn("select-issue --newest", helper)
+        self.assertIn('[[ -n "$(field "$marked" resolved)" ]]', helper)
+        self.assertIn('cmp -s "$reviewed" "$SNAPSHOT"', helper)
+        self.assertEqual(helper.count('field "$marked" resolved'), 1)
+
+    def test_history_without_a_restore_point_offers_no_restore(self):
+        """A human change with no readable parent must not invent one.
+
+        The history path can find a commit whose parent cannot be used, such as
+        the commit that first added the file. That review says it cannot verify
+        the change instead of pointing at a baseline that may be wrong.
+        """
+        guard = self.guard_step()
+        block = guard.split("history=$(snapshot_history_state)", 1)[1]
+        block = block.split("          restored_snapshot=", 1)[0]
+        self.assertIn('if [[ "$origin" == "human" ]]; then', block)
+        self.assertIn('if [[ ! "$restore_sha" =~ $sha_pattern ]]; then', block)
+        self.assertIn('origin="unverifiable"', block)
+        self.assertIn('restore_sha=""', block)
+        self.assertIn('if [[ "$history_state" == "accounted" ]]; then', block)
 
     def test_the_bot_stamps_its_own_resolution_before_closing_the_review(self):
         """A bot-resolved review must be distinguishable from a hand-closed one.
