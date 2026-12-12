@@ -1213,6 +1213,9 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('gh issue edit "$issue_number" --repo "$REPOSITORY"', step)
         self.assertIn("python3 scripts/snapshot_review.py compare", step)
         self.assertIn('--origin "$origin"', step)
+        # The filed issue has to name the file and say syncing stopped, so a
+        # notification is actionable on its own.
+        self.assertIn('--snapshot "$SNAPSHOT"', step)
         self.assertIn('--restore-sha "$restore_sha"', step)
         self.assertIn('--latest-sha "$latest_sha"', step)
         # A bot pull request built on the replaced baseline may be unsafe to merge.

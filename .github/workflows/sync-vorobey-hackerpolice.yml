@@ -471,6 +471,7 @@ jobs:
             --latest-sha "$latest_sha" \
             --repo "$REPOSITORY" \
             --origin "$origin" \
+            --snapshot "$SNAPSHOT" \
             --output "$RUNNER_TEMP/review-issue.md"; then
             pause_run "Could not build the snapshot review message; this sync is paused."
           fi

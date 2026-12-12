@@ -528,7 +528,7 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertIn("`[U:1:3]`", body)
         self.assertIn("`[U:1:1]`", body)
         self.assertIn(render_marker(SHA_A, SHA_B), body)
-        self.assertIn("Closing a pull request is not instantaneous", body)
+        self.assertIn("closed and its branch deleted", body)
 
     def test_issue_tells_the_maintainer_the_command_starts_a_line(self):
         human = render_issue_body(
@@ -551,6 +551,41 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertIn("on a line of its own", unverifiable)
         self.assertIn("Please choose one", render_comment("both"))
         self.assertIn("line of its own", render_comment("both"))
+
+    def test_snapshot_path_names_the_file_and_the_pause(self):
+        body = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=snapshot_bytes("[U:1:2]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+            snapshot_path="snapshot/players.json",
+        )
+        self.assertIn("**Syncing is paused while this issue is open.**", body)
+        self.assertIn("File that changed: `snapshot/players.json`", body)
+        # A maintainer reading only the notification sees the state first.
+        self.assertLess(
+            body.index("**Syncing is paused"),
+            body.index("The snapshot changed outside a verified bot update."),
+        )
+
+    def test_pause_notice_is_skipped_without_a_usable_path(self):
+        def notice(path: str) -> str:
+            return render_issue_body(
+                previous_bytes=snapshot_bytes("[U:1:1]"),
+                current_bytes=snapshot_bytes("[U:1:2]"),
+                restore_sha=SHA_A,
+                latest_sha=SHA_B,
+                repository="owner/repo",
+                origin="human",
+                snapshot_path=path,
+            )
+
+        for unusable in ("", "   ", "/etc/passwd", "~/x", "a" * 201, "bad`tick", "two\nlines"):
+            with self.subTest(path=unusable):
+                self.assertNotIn("**Syncing is paused", notice(unusable))
+        self.assertIn("## Snapshot changed", notice("snapshot/players.json"))
 
     def test_human_broken_current_offers_restore_only(self):
         body = render_issue_body(
@@ -1192,6 +1227,36 @@ class CliTests(TempDirTestCase):
         )
         self.assertEqual(code, 0)
         self.assertIn("issue_number=88", out)
+
+    def test_compare_accepts_the_snapshot_path(self):
+        prev = self.root / "prev.json"
+        cur = self.root / "cur.json"
+        prev.write_text('{"players": ["[U:1:1]"]}', encoding="utf-8")
+        cur.write_text('{"players": ["[U:1:2]"]}', encoding="utf-8")
+        out_file = self.root / "body.md"
+        code, _, err = self.run_cli(
+            [
+                "compare",
+                "--previous",
+                str(prev),
+                "--current",
+                str(cur),
+                "--restore-sha",
+                SHA_A,
+                "--latest-sha",
+                SHA_B,
+                "--repo",
+                "owner/repo",
+                "--origin",
+                "human",
+                "--snapshot",
+                "snapshot/players.json",
+                "--output",
+                str(out_file),
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("File that changed: `snapshot/players.json`", out_file.read_text(encoding="utf-8"))
 
     def test_select_issue_malformed_list_fails(self):
         list_file = self.root / "issues.json"

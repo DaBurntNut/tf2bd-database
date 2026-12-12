@@ -545,6 +545,30 @@ def _usable_line(label: str, index: HackerpoliceIndex) -> str:
     return f"- {label}: {count:,} {plural(count, 'usable SteamID', 'usable SteamIDs')}"
 
 
+_PATH_BREAK_CHARS = ("`", chr(13), chr(10), chr(9), chr(92))
+_MAX_SNAPSHOT_PATH_CHARS = 200
+
+
+def _pause_notice(snapshot_path: str) -> str | None:
+    """Return the opening pause sentence, or ``None`` if the path is unusable.
+
+    The path comes from the job's own configuration rather than from anyone's
+    comment, but it is still rendered into Markdown, so anything that could end
+    the inline code span or add a line is refused rather than rewritten.
+    """
+    candidate = snapshot_path.strip()
+    if not candidate or len(candidate) > _MAX_SNAPSHOT_PATH_CHARS:
+        return None
+    if any(char in candidate for char in _PATH_BREAK_CHARS):
+        return None
+    if candidate.startswith(("/", "~")):
+        return None
+    return (
+        f"**Syncing is paused while this issue is open.** No database or snapshot update runs "
+        f"until a maintainer resolves this review. File that changed: `{candidate}`."
+    )
+
+
 def render_issue_body(
     *,
     previous_bytes: bytes | None,
@@ -553,6 +577,7 @@ def render_issue_body(
     latest_sha: str | None,
     repository: str,
     origin: str,
+    snapshot_path: str = "",
 ) -> str:
     """Render the snapshot-review issue body for one snapshot change.
 
@@ -560,12 +585,21 @@ def render_issue_body(
     update, or ``"unverifiable"`` when its origin cannot be verified. The
     unverifiable variant never claims a human made the change and never
     offers a restore from a guessed previous snapshot.
+
+    ``snapshot_path`` is the configured snapshot file. When it is usable it is
+    named in the pause notice, so a maintainer reading a notification knows
+    which file is waiting without opening the run.
     """
     diff = compare_snapshots(previous_bytes, current_bytes)
     previous_ok = diff.previous.index is not None
     current_ok = diff.current.index is not None
     unverifiable = origin == "unverifiable"
     lines: list[str] = ["## Snapshot changed — review required", ""]
+
+    pause_notice = _pause_notice(snapshot_path)
+    if pause_notice is not None:
+        lines.append(pause_notice)
+        lines.append("")
 
     if unverifiable:
         lines.append("I can't verify this change. The bot is paused.")
@@ -660,9 +694,9 @@ def render_issue_body(
     lines.append(f"- Latest snapshot: `{latest_display}`")
     lines.append("")
     lines.append(
-        "Closing a pull request is not instantaneous. Do not merge an old bot pull request while this issue is "
-        "open; if the repository must prevent merging during that window, it needs a suitable required check or "
-        "branch protection rule."
+        "Any open bot pull request was closed and its branch deleted, so it has no merge button. Do not merge an "
+        "old bot pull request while this issue is open: restoring that branch is deliberate, and the check that "
+        "closes it runs about 45 to 50 seconds after an edit reaches the default branch."
     )
     lines.append("")
     lines.append(render_marker(restore_sha, latest_sha))
@@ -880,6 +914,7 @@ def build_parser() -> argparse.ArgumentParser:
     compare.add_argument("--latest-sha", required=True, metavar="SHA", help="latest snapshot commit SHA")
     compare.add_argument("--repo", required=True, metavar="REPO", help="repository as owner/repo")
     compare.add_argument("--origin", required=True, choices=("human", "unverifiable"), help="change origin")
+    compare.add_argument("--snapshot", default="", metavar="PATH", help="snapshot file path to name in the notice")
     compare.add_argument("--output", required=True, metavar="PATH", help="issue body output file")
 
     marker = subparsers.add_parser("parse-marker", help="extract restore and latest SHAs from an issue body")
@@ -932,6 +967,7 @@ def _run_compare(args: argparse.Namespace) -> int:
         latest_sha=args.latest_sha,
         repository=args.repo,
         origin=args.origin,
+        snapshot_path=args.snapshot,
     )
     _write_text_file(Path(args.output), body)
     return 0
