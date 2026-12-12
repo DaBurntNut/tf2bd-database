@@ -1243,7 +1243,7 @@ class WorkflowContractTests(unittest.TestCase):
         issue for every event except the command run itself.
         """
         step = self.guard_step()
-        self.assertIn('gh issue list --repo "$REPOSITORY" --state open --json number,title,body', step)
+        self.assertIn('gh issue list --repo "$REPOSITORY" --state open --limit 500 --json number,title,body', step)
         self.assertIn("python3 scripts/snapshot_review.py select-issue", step)
         self.assertIn("python3 scripts/snapshot_review.py parse-marker", step)
         self.assertIn("The snapshot needs no review.", step)
@@ -1328,8 +1328,8 @@ class WorkflowContractTests(unittest.TestCase):
         retire the original restore point.
         """
         guard = self.guard_step()
-        self.assertIn("--state closed --limit 50", guard)
-        self.assertIn("python3 scripts/snapshot_review.py select-issue --newest", guard)
+        self.assertIn("--state closed --limit 500", guard)
+        self.assertIn("python3 scripts/snapshot_review.py select-issue --newest --unresolved-only", guard)
         self.assertIn('cmp -s "$RUNNER_TEMP/issue-snapshot.json" "$SNAPSHOT"', guard)
         self.assertIn('-z "$closed_resolved"', guard)
         self.assertIn("render-comment --kind reopened", guard)
@@ -1338,6 +1338,23 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("this sync is paused", guard.split("if ! gh issue reopen", 1)[1][:400])
         # A reopened review is treated as still open for the rest of the step.
         self.assertIn("issue_found=true", guard.split("gh issue reopen", 1)[1][:600])
+
+    def test_issue_listings_are_never_left_to_the_tool_default(self):
+        """`gh issue list` returns 30 issues unless told otherwise.
+
+        Both review lookups depend on seeing *the* review issue, whatever else the
+        repository has open. A default cap would silently read as "no review
+        pending" the day the repo grows past it, which is the one failure this
+        safeguard exists to prevent.
+        """
+        guard = self.guard_step()
+        self.assertIn("--state open --limit 500 --json number,title,body", guard)
+        self.assertIn("--state closed --limit 500 --json number,title,body", guard)
+        # The count of unbounded listings must stay zero.
+        self.assertEqual(len([line for line in guard.splitlines() if "gh issue list" in line]), 2)
+        # Searching is deliberately avoided: a freshly filed issue is not in the
+        # search index for a few seconds, and a miss would un-pause the bot.
+        self.assertNotIn('gh issue list --repo "$REPOSITORY" --search', guard)
 
     def test_the_bot_stamps_its_own_resolution_before_closing_the_review(self):
         """A bot-resolved review must be distinguishable from a hand-closed one.

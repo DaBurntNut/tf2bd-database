@@ -346,7 +346,12 @@ def classify_push(payload: object, *, snapshot_path: str, before: str, after: st
     return ORIGIN_BOT if all(touching) else ORIGIN_HUMAN
 
 
-def select_issue(payload: object, *, newest: bool = False) -> tuple[int, str] | None:
+def select_issue(
+    payload: object,
+    *,
+    newest: bool = False,
+    unresolved_only: bool = False,
+) -> tuple[int, str] | None:
     """Return the matching review issue and its body.
 
     ``payload`` is the decoded ``gh issue list --json number,title,body``
@@ -357,6 +362,11 @@ def select_issue(payload: object, *, newest: bool = False) -> tuple[int, str] | 
     Open reviews take the lowest number so a duplicate cannot steal the state.
     Closed ones take the newest (``newest=True``), since an older closed review
     belongs to a snapshot that has long since moved on.
+
+    ``unresolved_only=True`` skips issues whose marker already records an
+    outcome. Without it, one decided review closed after an older hand-closed
+    review would hide that older one, and the bot would resume on a snapshot
+    nobody approved.
     """
     if not isinstance(payload, list):
         raise SyncError("the open-issue list is not a JSON array")
@@ -374,6 +384,8 @@ def select_issue(payload: object, *, newest: bool = False) -> tuple[int, str] | 
             continue
         body = item.get("body")
         matches.append((number, body if isinstance(body, str) else ""))
+    if unresolved_only:
+        matches = [entry for entry in matches if not parse_resolved(entry[1])]
     if not matches:
         return None
     if newest:
@@ -437,14 +449,26 @@ def is_authorized(association: str | None, author: str | None = None) -> bool:
     return association.strip().upper() in AUTHORIZED_ASSOCIATIONS
 
 
+def _last_marker(body: str) -> re.Match[str] | None:
+    """Return the final state marker in an issue body, or ``None``."""
+    match: re.Match[str] | None = None
+    for candidate in _MARKER_RE.finditer(body):
+        match = candidate
+    return match
+
+
 def parse_marker(body: str) -> tuple[str | None, str | None]:
     """Extract ``(restore_sha, latest_sha)`` from an issue body marker.
 
     Returns ``(None, None)`` when the marker is missing or either SHA is
     invalid, so the caller fails closed and asks a maintainer to
     investigate rather than guessing a restore point.
+
+    The **last** marker in the body wins: the bot always appends its live
+    marker at the end, so a marker pasted earlier in the text cannot decide
+    the state.
     """
-    match = _MARKER_RE.search(body)
+    match = _last_marker(body)
     if match is None:
         return (None, None)
     restore_raw, latest_raw = match.group(1), match.group(2)
@@ -464,9 +488,10 @@ def parse_resolved(body: str) -> str:
 
     An empty result means the issue was never resolved by a command, including
     when no marker exists or it carries an unknown word, so a mangled marker can
-    never be mistaken for a decision.
+    never be mistaken for a decision. Reads the same trailing marker as
+    ``parse_marker`` so the two can never disagree about which marker counts.
     """
-    match = _MARKER_RE.search(body)
+    match = _last_marker(body)
     if match is None or not match.group(3):
         return ""
     resolved = match.group(3)
@@ -952,6 +977,11 @@ def build_parser() -> argparse.ArgumentParser:
     issue.add_argument("--list-file", required=True, metavar="PATH", help="gh issue list JSON file")
     issue.add_argument("--output", required=True, metavar="PATH", help="issue body output file")
     issue.add_argument("--newest", action="store_true", help="pick the highest-numbered match instead of the lowest")
+    issue.add_argument(
+        "--unresolved-only",
+        action="store_true",
+        help="ignore issues whose marker records an outcome",
+    )
 
     subparsers.add_parser("issue-title", help="print the review issue title")
     return parser
@@ -1032,7 +1062,7 @@ def _run_classify_push(args: argparse.Namespace) -> int:
 
 def _run_select_issue(args: argparse.Namespace) -> int:
     payload = _read_json_file(Path(args.list_file))
-    found = select_issue(payload, newest=args.newest)
+    found = select_issue(payload, newest=args.newest, unresolved_only=args.unresolved_only)
     if found is None:
         _write_github_outputs(found=False, issue_number="")
         print("found=false")

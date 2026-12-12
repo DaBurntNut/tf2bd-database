@@ -496,6 +496,26 @@ class ResolutionTests(unittest.TestCase):
         with self.assertRaises(SyncError):
             mark_resolved(render_marker(SHA_A, None), "approved")
 
+    def test_newer_decided_review_cannot_hide_an_older_undecided_one(self):
+        decided = "<!-- snapshot-review: restore-sha=" + SHA_A + " latest-sha=" + SHA_B + " resolved=approved -->"
+        pending = "<!-- snapshot-review: restore-sha=" + SHA_C + " latest-sha=" + SHA_B + " -->"
+        payload = [
+            {"number": 12, "title": ISSUE_TITLE, "body": pending},
+            {"number": 90, "title": ISSUE_TITLE, "body": decided},
+        ]
+        self.assertEqual(select_issue(payload, newest=True), (90, decided))
+        self.assertEqual(select_issue(payload, newest=True, unresolved_only=True), (12, pending))
+        self.assertEqual(
+            select_issue([{"number": 90, "title": ISSUE_TITLE, "body": decided}], unresolved_only=True), None
+        )
+
+    def test_only_the_trailing_marker_decides_the_state(self):
+        stale = "<!-- snapshot-review: restore-sha=" + SHA_A + " latest-sha=" + SHA_A + " resolved=approved -->"
+        live = render_marker(SHA_A, SHA_B)
+        body = "Quoted history.\n\n" + stale + "\n\nMore text.\n\n" + live + "\n"
+        self.assertEqual(parse_marker(body), (SHA_A, SHA_B))
+        self.assertEqual(parse_resolved(body), "")
+
     def test_select_issue_can_take_the_newest_match(self):
         payload = [
             {"number": 5, "title": ISSUE_TITLE, "body": "old"},
@@ -1209,6 +1229,26 @@ class CliTests(TempDirTestCase):
         )
         self.assertEqual(code, 2)
         self.assertIn("unknown review resolution", err)
+
+    def test_select_issue_unresolved_only_flag(self):
+        decided = "<!-- snapshot-review: restore-sha=" + SHA_A + " latest-sha=" + SHA_B + " resolved=approved -->"
+        pending = "<!-- snapshot-review: restore-sha=" + SHA_C + " latest-sha=" + SHA_B + " -->"
+        list_file = self.root / "issues.json"
+        list_file.write_text(
+            json.dumps(
+                [
+                    {"number": 3, "title": ISSUE_TITLE, "body": pending},
+                    {"number": 77, "title": ISSUE_TITLE, "body": decided},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        out_file = self.root / "picked.md"
+        code, out, _ = self.run_cli(
+            ["select-issue", "--newest", "--unresolved-only", "--list-file", str(list_file), "--output", str(out_file)]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("issue_number=3", out)
 
     def test_select_issue_newest_flag(self):
         list_file = self.root / "issues.json"

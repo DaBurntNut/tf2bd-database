@@ -344,7 +344,14 @@ jobs:
           fi
 
           issue_title=$(python3 scripts/snapshot_review.py issue-title)
-          if ! gh issue list --repo "$REPOSITORY" --state open --json number,title,body > "$RUNNER_TEMP/review-issues.json"; then
+          # The limit is explicit because gh's own default is 30 issues. Without
+          # it, a repo that accumulates open issues would hide an older review
+          # from this listing, and the bot would resume on a snapshot nobody
+          # approved. Listing beats searching here: GitHub's search index lags a
+          # few seconds behind a newly filed issue, and a miss would read as "no
+          # review pending".
+          if ! gh issue list --repo "$REPOSITORY" --state open --limit 500 --json number,title,body \
+            > "$RUNNER_TEMP/review-issues.json"; then
             pause_run "Could not list the open issues; the snapshot review state is unknown, so this sync is paused."
           fi
           if ! selected=$(python3 scripts/snapshot_review.py select-issue \
@@ -360,9 +367,11 @@ jobs:
           # after /approve, /restore, or a manual restore carries a resolved marker
           # and stays closed, so a later edit opens a fresh review as usual.
           if [[ "$issue_found" != "true" ]]; then
-            if gh issue list --repo "$REPOSITORY" --state closed --limit 50 --json number,title,body \
+            # --unresolved-only matters as much as the limit: a decided review
+            # closed after an undecided one must not hide that older review.
+            if gh issue list --repo "$REPOSITORY" --state closed --limit 500 --json number,title,body \
               > "$RUNNER_TEMP/closed-issues.json" &&
-              closed=$(python3 scripts/snapshot_review.py select-issue --newest \
+              closed=$(python3 scripts/snapshot_review.py select-issue --newest --unresolved-only \
                 --list-file "$RUNNER_TEMP/closed-issues.json" --output "$RUNNER_TEMP/review-issue-body.md") &&
               closed_marked=$(python3 scripts/snapshot_review.py parse-marker --body-file "$RUNNER_TEMP/review-issue-body.md"); then
               closed_number=$(field "$closed" issue_number)
