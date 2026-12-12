@@ -21,11 +21,9 @@ Send a permanent Steam profile link or ID **with video evidence** to
 
 The daily schedule compares this database with Vorobey's list. Pushes to the
 default branch (`master`) that change the database or snapshot also trigger the
-workflow; unrelated pushes do not. If a push changes the snapshot, the
-checked-out snapshot no longer matches that push's after-commit, or the workflow
-cannot verify the push's snapshot diff, the write-capable sync job stops before
-the sync script runs and writes a maintainer-review notice to the run summary.
-This also prevents a queued run from silently switching to a different baseline.
+workflow; unrelated pushes do not. Comments on issues trigger it as well, so a
+maintainer can reply to a snapshot review (see
+[A snapshot edit pauses the bot](#a-snapshot-edit-pauses-the-bot)).
 When an automatic sync has changes to publish, it tries to open or update a pull
 request. If the automatic pull-request step fails, the fallback rebuilds the
 bot branch from the original checkout and saved sync outputs in a separate
@@ -42,6 +40,105 @@ first and then edit.
 A manual run from the default branch (**Actions → Run workflow**) can instead
 open a pull request, commit directly, or only report a dry run; a dispatch from
 another branch runs read-only checks but never the write-capable sync.
+
+### A snapshot edit pauses the bot
+
+`snapshot/playerlist.vorobey-hackerpolice.json` is the demotion baseline, so the
+bot may not use a version of it that it cannot account for. When a snapshot
+change reaches the default branch and the bot cannot tie it to its own update,
+the sync job stops **before** the sync script runs, opens an issue titled
+**Snapshot changed — review required**, and tries to close any open bot sync pull
+request, because that pull request may be built on the baseline the edit replaced.
+If there is no open bot pull request, the run simply pauses and files the review.
+
+The issue compares the previously accepted snapshot with the latest edited one and
+records both commit SHAs in a hidden marker. That earlier snapshot stays the
+restore point while the review is open: further edits update the same issue and
+keep it. A reply chooses what happens next.
+
+| Reply | Effect |
+| --- | --- |
+| `/restore` | Restore only the snapshot from the restore point, close the issue, and run a fresh sync. |
+| `/approve` | Accept the edited snapshot as the new baseline, close the issue, and run a fresh sync. |
+
+Both commands recheck the snapshot first. If the file changed again since the
+issue was last updated, the command is refused and the issue asks for a review of
+the newer version, so an outdated decision is never applied. `/restore` and
+`/approve` are case-insensitive, only an authorized maintainer (`OWNER`, `MEMBER`,
+or `COLLABORATOR`) may use them, and a comment holding both commands does nothing
+and asks for one choice. A command only counts when it **starts a line** of an
+unquoted comment, so writing "let's not /restore yet" cannot move the snapshot and
+quoting the issue's own reply text back cannot either; a comment that mentions both
+commands anywhere is treated as ambiguous and asks for one choice. Separate comments are handled one run at a time, so the
+first successfully processed choice wins; the run that resolves the review opens a
+fresh bot pull request when the new baseline needs changes.
+
+Approving accepts the edited snapshot as the starting point. If the edit removed
+players who also disappeared upstream, the bot may no longer be able to tell that
+they disappeared, so those earlier removals can be missed. A snapshot that cannot
+be read, such as broken JSON, cannot be approved as-is; the issue reports the
+parse error and offers only `/restore`. An unusable SteamID is reported without
+assuming a human typed it: upstream itself may have supplied it.
+
+When the origin of a change cannot be established, the issue says **I can't verify
+this change** instead of claiming a maintainer edited it, and it does not offer a
+restore from a guessed baseline. The bot's own snapshot writes are recognized two
+ways: the push payload names `github-actions[bot]` as the author of every
+snapshot commit, or the new snapshot matches, byte for byte, the snapshot in a
+merged pull request from the bot branch. A scheduled or manually dispatched run
+also pauses while a review issue stays open.
+
+`/restore` writes the snapshot back to the default branch directly when it can.
+Branch protection can refuse that write, so the same change is offered as a
+restoration pull request instead, and the bot stays paused until it is merged.
+Only the snapshot is restored; the database is left as the maintainer wrote it and
+is recomputed by the fresh sync.
+
+Restoring the file by hand works too. If the snapshot again matches the restore
+point exactly, the bot recognizes the edit was undone: it comments on the review
+issue, closes it, and resumes with a fresh sync. Anything short of an exact match
+keeps the review open.
+
+When the automation itself fails, the bot stays paused and says so: an issue that
+cannot be created or updated, a pull request that cannot be closed (which may be
+unsafe to merge), a restore that cannot be written, a previous snapshot it cannot
+identify, or a fresh sync that fails after the review is resolved are each
+reported in the Actions run rather than being papered over.
+
+The pause closes that pull request **and deletes its branch**, which is what
+makes the pause hard to step around: a pull request with no head branch has no
+merge button, and reopening it does not bring one back. Merging it anyway takes
+three deliberate actions — reopen, **Restore branch**, then merge. Nothing is
+lost by the delete: GitHub keeps the commits on the closed pull request, and the
+next successful sync re-pushes the branch and files a fresh pull request on its
+own.
+
+The gap this leaves is time, not permission. Measured from this workflow's own
+runs, the guard reaches that close about 45 to 50 seconds after the run starts
+(3 seconds to begin the checks job, 38 seconds of checks, 3 seconds to begin the
+sync job, and about 5 seconds to check out the repository and set up Python);
+the close itself is a single API call of a few hundred milliseconds. A merge
+clicked inside that window still succeeds, and so does a deliberate branch
+restore. Both stay revertible, because the review issue holds the restore point
+until a decision is recorded. A hard block would need branch protection with a
+required status check, which this repository does not enable — and requiring
+pull requests there would also refuse the manual `commit` mode, which pushes to
+the default branch directly.
+
+To confirm a pause after changing this automation: edit the snapshot on a
+branch, merge it, then check that the review issue opens, the bot pull request
+closes with its branch deleted, and `/restore` writes the earlier snapshot back.
+
+Closing the review issue is **not** a decision. If the snapshot still matches the
+version the issue described, the bot reopens the issue on the next run and stays
+paused, because a hand-closed issue would otherwise accept the edit silently and
+retire the restore point. Each real resolution records how it ended in the issue's
+hidden marker: `/approve`, `/restore`, or an exact manual restore. A later edit
+after a resolution opens a fresh review with that accepted snapshot as its new
+restore point.
+
+A manual edit to `playerlist.garou3299.json` does not open this review. The bot
+uses the edited database when it calculates its next proposal.
 
 | Existing local attributes for a matching SteamID | Result |
 | --- | --- |
@@ -303,11 +400,29 @@ open the workflow and use **Enable workflow**, or run
 `gh workflow enable "Sync Vorobey hackerpolice"`. To check for recent automatic
 runs, inspect the workflow's history for runs triggered by the `schedule` event.
 
+A red sync run whose summary says *Maintainer review required* is not a broken
+sync: someone changed the snapshot outside a bot update and the bot is waiting for
+a decision. Open the linked **Snapshot changed — review required** issue and reply
+`/restore` or `/approve` on a line of their own, or restore the exact previous
+snapshot yourself. Runs stay paused while that issue is open, and closing the issue
+without one of those three outcomes only makes the bot reopen it.
+
 ## Run it yourself
 
 ```
 python3 scripts/sync_vorobey_hackerpolice.py --dry-run
 python3 scripts/sync_vorobey_hackerpolice.py --demote --report out.md
+```
+
+`scripts/snapshot_review.py` is the helper the review steps call. It renders the
+issue body from two snapshots, reads the hidden marker back, classifies one
+comment, and reports whether the snapshot was restored by hand:
+
+```
+python3 scripts/snapshot_review.py compare --previous old.json --current new.json \
+  --restore-sha SHA --latest-sha SHA --repo owner/repo --origin human --output issue.md
+python3 scripts/snapshot_review.py parse-command --comment-body-file reply.md \
+  --association MEMBER --author someone --current new.json --latest new.json
 ```
 
 The scripts use only Python's standard library. To run the coverage gate locally,

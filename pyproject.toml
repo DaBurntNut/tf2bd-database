@@ -61,7 +61,7 @@ ignore = [
 "tests/*" = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["playerlist", "sources", "policy", "report", "sync_vorobey_hackerpolice", "python_version_check"]
+known-first-party = ["playerlist", "sources", "policy", "report", "sync_vorobey_hackerpolice", "python_version_check", "snapshot_review"]
 
 # mypy is the type checker used in CI; avoid maintaining a second configuration.
 [tool.mypy]
