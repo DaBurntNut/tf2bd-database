@@ -1432,7 +1432,10 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("snapshot_history_state", guard)
         # The checkout is shallow, so the file's history comes from the API.
         self.assertIn('-f path="$SNAPSHOT"', guard)
-        self.assertIn('gh api "repos/$REPOSITORY/commits/$history_after"', guard)
+        self.assertIn('gh api "repos/$REPOSITORY/commits" -X GET', guard)
+        # One lookup answers it: the path filter is itself the proof that this
+        # commit changed the snapshot, so no second request is needed.
+        self.assertEqual(guard.split("snapshot_history_state() {")[1].split("\n          }")[0].count("gh api"), 1)
         self.assertIn("python3 scripts/snapshot_review.py classify-push", guard)
         self.assertIn('merged_bot_pull_matches_head "$history_after"', guard)
         self.assertLess(guard.index("history=$(snapshot_history_state)"), guard.index("The snapshot needs no review."))
@@ -1445,8 +1448,10 @@ class WorkflowContractTests(unittest.TestCase):
 
         The default branch can move while a run waits in the queue, so the
         commit that last changed the file must still describe the checked-out
-        bytes; and a commit record that does not name its author or list its
-        files proves nothing, so the guard stops instead of guessing.
+        bytes; and a listing the guard cannot read has to stop the run instead
+        of guessing. A record that simply carries no author is different: the
+        classifier reports that change unverifiable, which files a review a
+        maintainer can settle with /approve rather than failing the run.
         """
         helper = self.history_helper()
         self.assertIn('git fetch --no-tags --depth=1 origin "$history_after"', helper)
@@ -1454,8 +1459,11 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('cmp -s "$history" "$SNAPSHOT" || status=$?', helper)
         self.assertIn('if [[ "$status" != 0 ]]; then', helper)
         self.assertIn('if [[ ! "$history_after" =~ $sha_pattern ]]; then', helper)
-        self.assertIn('((.commit.author // {}) | type) == "object"', helper)
-        self.assertIn('((.files // {}) | type) == "array"', helper)
+        self.assertIn('((.[0].commit.author // {}) | type) == "object"', helper)
+        self.assertIn('type == "array" and length == 1', helper)
+        self.assertIn("history_before=$(jq -r '(.// [])[0] | ((.parents // [])[0].sha // empty)' \"$commits\")", helper)
+        self.assertIn("modified: [$snap]", helper)
+        self.assertIn("added: [], ", helper)
         # A failed read must return, never fall through to an answer.
         self.assertIn('rm -f "$commits"', helper)
         self.assertGreaterEqual(helper.count("return 1"), 6, "unreadable history must not resume syncing")

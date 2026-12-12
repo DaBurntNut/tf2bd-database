@@ -321,63 +321,51 @@ jobs:
           # "accounted|human|unverifiable<TAB>commit<TAB>parent" and exits non-zero
           # when it cannot answer, which the caller treats as a pause.
           snapshot_history_state() {
-            local commits="$RUNNER_TEMP/snapshot-commits.json" raw="$RUNNER_TEMP/snapshot-commit.json"
-            local payload="$RUNNER_TEMP/snapshot-push.json" body="$RUNNER_TEMP/decided-issue-body.md"
+            local commits="$RUNNER_TEMP/snapshot-commits.json" payload="$RUNNER_TEMP/snapshot-push.json"
+            local body="$RUNNER_TEMP/decided-issue-body.md"
             local reviewed="$RUNNER_TEMP/decided-snapshot.json" history="$RUNNER_TEMP/history-snapshot.json"
             local history_after history_before classified decided marked status origin_state
-            rm -f "$commits" "$raw" "$payload" "$body" "$reviewed" "$history"
+            rm -f "$commits" "$payload" "$body" "$reviewed" "$history"
             if ! gh api "repos/$REPOSITORY/commits" -X GET -f path="$SNAPSHOT" \
               -f per_page=1 -f sha="$BASE_BRANCH" > "$commits"; then
               rm -f "$commits"
               return 1
             fi
-            # Exactly one commit. An empty list would mean the file has no history
-            # here, and a list of several would mean the API ignored the filter.
-            if ! jq -e 'type == "array" and length == 1 and ((.[0].sha // "") | type) == "string"' \
-              "$commits" > /dev/null; then
+            # Exactly one commit: an empty list would mean the file has no history
+            # here, and several would mean the API ignored the path filter. Either
+            # way the origin is unknown and the caller must pause. A record that
+            # carries no author is passed on instead, so the classifier reports the
+            # change unverifiable rather than the run failing without a review.
+            if ! jq -e '
+              type == "array" and length == 1 and
+              ((.[0].sha // "") | type) == "string" and
+              ((.[0].commit.author // {}) | type) == "object"
+            ' "$commits" > /dev/null; then
               rm -f "$commits"
               return 1
             fi
             history_after=$(jq -r '.[0].sha' "$commits")
-            rm -f "$commits"
+            history_before=$(jq -r '(.// [])[0] | ((.parents // [])[0].sha // empty)' "$commits")
             if [[ ! "$history_after" =~ $sha_pattern ]]; then
+              rm -f "$commits"
               return 1
             fi
-            # The commit's own file list is what makes the claim testable: the
-            # classifier only answers for a commit that names the snapshot among the
-            # files it added, modified, or removed.
-            if ! gh api "repos/$REPOSITORY/commits/$history_after" > "$raw"; then
-              rm -f "$raw"
-              return 1
-            fi
-            if ! jq -e '
-              ((.commit.author // {}) | type) == "object" and
-              ((.files // {}) | type) == "array" and length > 0
-            ' "$raw" > /dev/null; then
-              rm -f "$raw"
-              return 1
-            fi
-            history_before=$(jq -r '(.parents // [])[0].sha // empty' "$raw")
+            # The path filter is what proves this commit changed the snapshot, so the
+            # file list is written from the filter rather than from the commit record:
+            # a merge commit's own file list can come back empty even though the
+            # merge did change the file, and that must not read as "nothing happened".
             if ! jq -c --arg snap "$SNAPSHOT" --arg before "$history_before" --arg after "$history_after" '
-              {
+              .[0] | {
                 before: $before,
                 after: $after,
                 head_commit: {id: $after},
-                commits: [
-                  {
-                    id: $after,
-                    author: .commit.author,
-                    added: [.files[] | select(.status == "added") | .filename],
-                    modified: [.files[] | select(.status != "added" and .status != "removed") | .filename],
-                    removed: [.files[] | select(.status == "removed") | .filename]
-                  }
-                ]
+                commits: [{id: $after, author: .commit.author, added: [], modified: [$snap], removed: []}]
               }
-            ' "$raw" > "$payload"; then
-              rm -f "$raw" "$payload"
+            ' "$commits" > "$payload"; then
+              rm -f "$commits" "$payload"
               return 1
             fi
-            rm -f "$raw"
+            rm -f "$commits"
             # The newest change to the file has to be the content this run checked
             # out. If it is not, the default branch moved while this run waited, and
             # nothing in this event describes the state the sync would publish.
