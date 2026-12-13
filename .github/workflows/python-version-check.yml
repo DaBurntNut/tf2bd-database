@@ -42,7 +42,7 @@ on:
 permissions: {}
 
 env:
-  # The version this check reads and proposes changes to.
+  # The workflow file whose PYTHON_VERSION pin this check reads and may change.
   WORKFLOW: .github/workflows/sync-vorobey-hackerpolice.yml
   DATABASE: playerlist.garou3299.json
   SNAPSHOT: snapshot/playerlist.vorobey-hackerpolice.json

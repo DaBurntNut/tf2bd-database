@@ -156,7 +156,7 @@ jobs:
       DATABASE: playerlist.garou3299.json
       SNAPSHOT: snapshot/playerlist.vorobey-hackerpolice.json
       BOT_BRANCH: bot/vorobey-hackerpolice-sync
-      # Only branch protection can force the restore into a pull request.
+      # Receives the restore when a direct push to the default branch is refused; a pull request opens from it.
       RESTORE_BRANCH: bot/vorobey-hackerpolice-snapshot-restore
       BASE_BRANCH: ${{ github.event.repository.default_branch }}
       # Push and scheduled runs use pull-request mode; only manual runs select the mode.
@@ -288,8 +288,9 @@ jobs:
             [[ "$(git rev-parse "$head_sha:$SNAPSHOT" 2>/dev/null)" == "$(git rev-parse "$sha:$SNAPSHOT" 2>/dev/null)" ]]
           }
 
-          # bot only when the payload or a merged bot pull request proves it;
-          # unverifiable whenever neither can, so the issue never claims a human
+          # Attribute a push to the bot only when the payload or a merged bot
+          # pull request proves it; leave it unverifiable whenever neither can,
+          # so the issue never claims a human
           # made a change the bot cannot account for.
           # push_origin runs in a command substitution, so an assignment inside it
           # cannot reach the caller. The reason travels in a file instead, and each
@@ -789,8 +790,10 @@ jobs:
             exit 1
           }
 
-          # Reply on the review issue with a rendered comment, best-effort: the
-          # command outcome still stands when the comment cannot be posted.
+          # Reply on the review issue with a rendered comment. A failed reply
+          # returns 1 after a warning. Most callers pause the sync on that
+          # result; the two investigate replies ignore it and pause on the
+          # next line regardless.
           reply() {
             local kind="$1" error="$2" pr_url="$3"
             if ! python3 scripts/snapshot_review.py render-comment --kind "$kind" \
