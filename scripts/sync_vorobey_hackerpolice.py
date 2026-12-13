@@ -48,7 +48,8 @@ Usage:
     python3 scripts/sync_vorobey_hackerpolice.py --demote --report out.md
 
 Exit codes: 0 = success; 2 = command-line usage error or handled sync/I/O
-failure; 130 = interrupted (Ctrl-C).
+failure; 130 = interrupted (Ctrl-C). Any other uncaught exception exits with
+Python's status 1.
 """
 
 from __future__ import annotations
@@ -173,7 +174,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     verbosity = parser.add_mutually_exclusive_group()
     verbosity.add_argument(
-        "-q", "--quiet", action="store_true", help="suppress informational logs; the report and errors still print"
+        "-q",
+        "--quiet",
+        action="store_true",
+        help="suppress informational logs and warnings; the report and errors still print",
     )
     verbosity.add_argument("-v", "--verbose", action="store_true", help="log fetch attempts and index details")
     return parser
@@ -284,10 +288,9 @@ def _log_validation(result: ValidationResult, context: str) -> None:
 
     ``playerlist.validate`` already quotes untrusted values through its own
     bounded, redacting preview, so these messages carry newlines as the two
-    characters ``\\n``. Running the redacting path formatter over them
-    escaped that backslash a second time (``\\\\n``) and re-inspected every
-    ``key=value`` the message mentions; ``display_raw`` only makes the text
-    safe for a terminal.
+    characters ``\\n``. ``display_path`` would redact any credential-like
+    ``key=value`` pair these messages report, hiding the value, so they use
+    ``display_raw``, which escapes only control characters for the terminal.
     """
     for warning in result.warnings:
         LOGGER.warning("%s", playerlist.display_raw(warning))
