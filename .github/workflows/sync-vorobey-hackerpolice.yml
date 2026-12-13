@@ -7,7 +7,7 @@ name: Sync Vorobey hackerpolice
 # A snapshot edit that reaches the default branch pauses syncing until a
 # maintainer replies `/restore` or `/approve` on the review issue it opens.
 # Comment runs use the default branch's workflow file and head; only an
-# OWNER, MEMBER, or COLLABORATOR may act, comment text stays in env vars, and
+# only the repository OWNER may act, comment text stays in env vars, and
 # comments on pull requests are ignored, so a fork's review comment never
 # reaches the snapshot writer.
 # To create PRs with GITHUB_TOKEN, enable the repository setting; otherwise,
@@ -77,8 +77,8 @@ on:
       - ".github/actions/**"
 
   # A reply on the snapshot review issue is how a maintainer resumes syncing
-  # after editing the snapshot by hand. Only `/restore` and `/approve` from an
-  # authorized maintainer act; every other comment leaves the bot paused.
+  # after editing the snapshot by hand. Only `/restore` and `/approve` from the
+  # repository owner act; every other comment leaves the bot paused.
   issue_comment:
     types:
       - created

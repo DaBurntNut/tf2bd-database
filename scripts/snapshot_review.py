@@ -114,8 +114,8 @@ ORIGIN_BOT = "bot"
 ORIGIN_HUMAN = "human"
 ORIGIN_UNVERIFIABLE = "unverifiable"
 
-# GitHub author associations that count as an authorized maintainer.
-AUTHORIZED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+# GitHub author associations that may use /restore and /approve: the repository owner only.
+AUTHORIZED_ASSOCIATIONS = frozenset({"OWNER"})
 
 # GitHub's push webhook documents its commits array as holding at most 2048
 # commits, and the payload has no total-count field. A list of that length may
@@ -527,7 +527,7 @@ def parse_instructions(body: str) -> tuple[bool, bool]:
 
 
 def is_authorized(association: str | None, author: str | None = None) -> bool:
-    """Return whether a comment author counts as an authorized maintainer.
+    """Return whether a comment author may use ``/restore`` or ``/approve``.
 
     Bot accounts never count, even when their association would otherwise
     qualify. A missing association never counts.

@@ -72,8 +72,8 @@ keep it. A reply chooses what happens next.
 Both commands recheck the snapshot first. If the file changed again since the
 issue was last updated, the command is refused and the issue asks for a review of
 the newer version, so an outdated decision is never applied. `/restore` and
-`/approve` are case-insensitive, only an authorized maintainer (`OWNER`, `MEMBER`,
-or `COLLABORATOR`) may use them, and a comment holding both commands does nothing
+`/approve` are case-insensitive, only the repository owner (GitHub's `OWNER`
+association) may use them, and a comment holding both commands does nothing
 and asks for one choice. A command only counts when it is the **only text on its
 line** of an unquoted comment, so writing "let's not /restore yet" cannot move the snapshot and
 quoting the issue's own reply text back cannot either; a comment that mentions both
@@ -458,7 +458,7 @@ comment, and reports whether the snapshot was restored by hand:
 python3 scripts/snapshot_review.py compare --previous old.json --current new.json \
   --restore-sha SHA --latest-sha SHA --repo owner/repo --origin human --output issue.md
 python3 scripts/snapshot_review.py parse-command --comment-body-file reply.md \
-  --association MEMBER --author someone --current new.json --latest new.json
+  --association OWNER --author someone --current new.json --latest new.json
 ```
 
 The scripts use only Python's standard library. To run the coverage gate locally,

@@ -265,12 +265,15 @@ class ParseCommandsTests(unittest.TestCase):
 
 
 class IsAuthorizedTests(unittest.TestCase):
-    def test_owner_member_and_collaborator_count(self):
+    def test_only_the_owner_counts(self):
         self.assertTrue(is_authorized("OWNER"))
-        self.assertTrue(is_authorized("MEMBER"))
-        self.assertTrue(is_authorized("COLLABORATOR"))
         self.assertTrue(is_authorized("owner"))
-        self.assertTrue(is_authorized("  MEMBER  "))
+        self.assertTrue(is_authorized("  OWNER  "))
+
+    def test_members_and_collaborators_do_not_count(self):
+        self.assertFalse(is_authorized("MEMBER"))
+        self.assertFalse(is_authorized("COLLABORATOR"))
+        self.assertFalse(is_authorized("  MEMBER  "))
 
     def test_other_associations_do_not_count(self):
         self.assertFalse(is_authorized("CONTRIBUTOR"))
@@ -280,7 +283,7 @@ class IsAuthorizedTests(unittest.TestCase):
 
     def test_bot_author_never_counts(self):
         self.assertFalse(is_authorized("OWNER", "github-actions[bot]"))
-        self.assertFalse(is_authorized("MEMBER", "dependabot[bot]"))
+        self.assertFalse(is_authorized("OWNER", "dependabot[bot]"))
         self.assertTrue(is_authorized("OWNER", "maintainer"))
 
 
@@ -1255,7 +1258,7 @@ class ClassifyCommandTests(unittest.TestCase):
     def test_approve_when_readable_and_fresh(self):
         decision = classify_command(
             body="/APPROVE",
-            association="MEMBER",
+            association="OWNER",
             author="maintainer",
             current_bytes=self.current,
             latest_bytes=self.latest,
@@ -1265,12 +1268,25 @@ class ClassifyCommandTests(unittest.TestCase):
     def test_restore_when_fresh(self):
         decision = classify_command(
             body="/restore",
-            association="COLLABORATOR",
+            association="OWNER",
             author="maintainer",
             current_bytes=self.current,
             latest_bytes=self.latest,
         )
         self.assertEqual(decision.decision, "restore")
+
+    def test_members_and_collaborators_are_unauthorized(self):
+        for association in ("MEMBER", "COLLABORATOR"):
+            for body in ("/restore", "/approve"):
+                with self.subTest(association=association, body=body):
+                    decision = classify_command(
+                        body=body,
+                        association=association,
+                        author="maintainer",
+                        current_bytes=self.current,
+                        latest_bytes=self.latest,
+                    )
+                    self.assertEqual(decision.decision, "unauthorized")
 
 
 SOURCE = Path(snapshot_review.__file__).read_text(encoding="utf-8")
