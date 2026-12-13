@@ -164,11 +164,13 @@ _CREDENTIAL_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie
 def _same_host(first: str, second: str) -> bool:
     """Return whether two URLs have the same hostname and effective port.
 
+    A missing port counts as 443. A malformed port makes the URLs unequal.
     The redirect handler calls this only after restricting both URLs to HTTPS.
     """
     one, two = urllib.parse.urlparse(first), urllib.parse.urlparse(second)
     try:
-        # A malformed port raises rather than comparing unequal.
+        # ``.port`` raises ValueError on a malformed port; the except below
+        # treats that as unequal.
         ports = (443 if one.port is None else one.port, 443 if two.port is None else two.port)
     except ValueError:
         return False
@@ -242,8 +244,9 @@ def _declared_length(response: object) -> int | None:
 def _unusable_preview(value: Any) -> str:
     """Return a readable preview of an unusable SteamID value.
 
-    Return a short printable string unchanged so it can remain searchable in
-    the source file. Report rendering subsequently redacts and sanitizes it.
+    Return a printable string of at most ``MAX_SKIPPED_EXAMPLES_CHARS`` characters
+    unchanged, so it stays searchable in the source file. Report rendering
+    subsequently redacts and sanitizes it.
     Other values go through ``_shown``, which bounds string previews,
     summarizes JSON containers, and makes controls visible in representations.
     """
@@ -335,9 +338,10 @@ def removed_steamids(previous: HackerpoliceIndex, current: HackerpoliceIndex) ->
     """IDs in the previous snapshot but absent from the current usable index.
 
     The sync CLI uses this set as its pool of demotion candidates; eligibility
-    and safety checks can further restrict which entries are changed. IDs absent
-    from both indexes are not in it, regardless of how a matching local entry
-    was created; IDs added upstream since the snapshot are not in it either.
+    and safety checks can further restrict which entries are changed. The result
+    holds only snapshot IDs, so a local database entry that was never in the
+    snapshot is never a candidate; this function does not read the local database.
+    IDs added upstream since the snapshot are not in it either.
     """
     return previous.by_steamid.keys() - current.by_steamid.keys()
 
@@ -383,7 +387,8 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
         # loops here; stat() below also catches them where resolve() defers to the OS.
         path.resolve(strict=False)
         # Unencodable paths cannot name a snapshot; preserve the missing-file behavior.
-        # Use stat(), not exists(), so permission and I/O errors are not treated as missing.
+        # Use stat(), not exists(): exists() reports a symlink loop or a non-directory
+        # path component as missing and re-raises permission and I/O errors.
         path.stat()
     except FileNotFoundError:
         return None
@@ -416,12 +421,14 @@ _QUERY_TOO_MANY_FIELDS = "[query omitted: too many parameters to inspect safely]
 
 
 def _normalized_query_name(name: str) -> str | None:
-    """Remove invisible/control/separator characters before checking a key name.
+    """Return a key name folded for marker matching, or ``None`` if it stays encoded.
 
     URL-decoding can reveal a tab, newline, zero-width character, or other
     Unicode format character inside a sensitive name such as ``to%0Aken``.
     The shared name normalizer removes these characters before marker matching,
-    so they cannot split a credential marker and bypass this check.
+    so they cannot split a credential marker and bypass this check. ``None``
+    means escapes remain after the bounded decoding; the caller treats the name
+    as sensitive.
     """
     decoded = name
     # Inspect bounded additional percent/HTML decoding layers for obfuscated keys and delimiters.
@@ -445,7 +452,10 @@ def _has_sensitive_query_name(name: str) -> bool:
 
 
 def _html_unescape_bounded(value: str) -> str | None:
-    """Decode a bounded number of nested HTML character-reference layers."""
+    """Decode up to ``_MAX_NESTED_URL_DEPTH`` layers of HTML character references.
+
+    Return ``None`` if references remain after that bound.
+    """
     for _ in range(_MAX_NESTED_URL_DEPTH):
         decoded = html.unescape(value)
         if decoded == value:
@@ -455,11 +465,12 @@ def _html_unescape_bounded(value: str) -> str | None:
     return None if html.unescape(value) != value else value
 
 
-# Neutralize control and format characters in URLs before logging or publishing.
+# Match one URL-shaped span in prose. Each match is redacted, and its display form
+# is encoded by _one_line (through _fit_url_for_display).
 _URL_IN_TEXT = re.compile(r"(?:(?:[a-z][a-z0-9+.-]*:)?//)[^\s<>\"'`]+", re.IGNORECASE | re.ASCII)
 # A malformed HTTP URL can leave userinfo in its path instead of its authority.
 _HTTP_URL_WITH_AT_IN_TEXT = re.compile(r"https?:[^\s<>\"'`]*@[^\s<>\"'`]+", re.IGNORECASE | re.ASCII)
-# Find URL schemes whose colon (or colon and slashes) are percent-encoded, including repeated encoding layers.
+# Match a query or fragment parameter that follows ?, &, #, or ; in prose.
 # Scan query parameters separately when malformed URLs split at whitespace or controls.
 _QUERY_PARAM_IN_TEXT = re.compile(
     r"(?P<separator>[?&#;])"
@@ -490,10 +501,10 @@ _SPLIT_USERINFO_IN_TEXT = re.compile(
 def _one_line(value: str) -> str:
     """Percent-encode controls, line/paragraph separators, and format characters.
 
-    Format characters include zero-width joiners/non-joiners. They are kept in
-    player names where they can be meaningful, but must be visible when they
-    appear in a URL target. ``no_surrogates`` runs before this function, so
-    every encoded character has a valid UTF-8 representation.
+    Format characters include zero-width joiners/non-joiners. Those joiners are
+    encoded here so they stay visible in a URL or path; report.py keeps them in
+    other text, where they can carry meaning. ``no_surrogates`` runs before this
+    function, so every encoded character has a valid UTF-8 representation.
     """
     pieces: list[str] = []
     for char in value:
@@ -514,7 +525,9 @@ def _query_pairs(value: str) -> list[tuple[str, str]]:
     Some servers still accept ``;`` as a form-query delimiter even though
     ``parse_qsl`` only splits on ``&`` by default. Treating both as separators
     prevents a value such as ``ref=main;access_token=...`` from bypassing the
-    credential-name check. The URL-length guard bounds this parser's work.
+    credential-name check. The URL-length guard bounds the input, and
+    ``max_num_fields`` makes ``parse_qsl`` raise ``ValueError`` past its field
+    limit; ``_redacted_query`` then omits the query.
     """
     if ";" in value:
         value = value.replace(";", "&")
@@ -639,7 +652,7 @@ def _authority_without_userinfo(parts: urllib.parse.SplitResult) -> str:
         host = f"[{host}]"
     try:
         port = parts.port
-    except ValueError:  # Ignore malformed ports rather than failing during redaction.
+    except ValueError:  # Drop a malformed port rather than failing during redaction.
         return host
     return host if port is None else f"{host}:{port}"
 
@@ -649,7 +662,8 @@ def _redacted_path(path: str, depth: int) -> str:
     safe_path = _redact_nested_url(path, depth)
     if safe_path == path:
         return path
-    # Re-encode ? and # so nested delimiters stay in the outer path; retain slashes as path separators.
+    # quote() encodes ? and # (and every other unsafe character), so a nested URL's
+    # delimiters stay in the outer path; slashes stay as path separators.
     return urllib.parse.quote(no_surrogates(safe_path), safe="/:@!$&'()*+,;=-._~")
 
 
@@ -770,8 +784,8 @@ def _redact_userinfo_span(match: re.Match[str]) -> str:
     """Replace a userinfo span the URL patterns cannot match as one token.
 
     Serves both the line-break and quote/bracket cases. It replaces everything
-    after the matched URL prefix through the ``@`` credential delimiter rather
-    than trying to parse malformed userinfo.
+    after the matched URL prefix through the first ``@`` or percent-encoded
+    ``%40`` delimiter, rather than trying to parse malformed userinfo.
     """
     return f"{match.group('prefix')}{REDACTED}@"
 
@@ -789,13 +803,16 @@ def _redact_text_query_parameter(match: re.Match[str], depth: int) -> str:
     safe_name = raw_name if _SAFE_QUERY_NAME.fullmatch(raw_name) else REDACTED
     # A semicolon separates parameters here, so it is not trimmed: the value
     # pattern already stops at ';', so a trailing one never reaches this
-    # point. The lists are kept apart to mirror their regexes.
+    # point. The URL caller trims ';' from prose, so the two trim sets differ.
     end = _prose_tail_start(value, ".,:!?")
     return f"{match.group('separator')}{safe_name}={REDACTED}{value[end:]}"
 
 
 def _redacted_entity_view(text: str, depth: int) -> str | None:
-    """Redact an HTML-decoded view of prose, or ``None`` to keep the original.
+    """Redact an HTML-decoded view of prose.
+
+    Return ``None`` to keep the original, or the omission marker when the entity
+    layers exceed the inspection bound.
 
     Entities can hide a delimiter (``&#64;`` for ``@``), so the decoded view is
     inspected too -- but prose that decodes to itself, or whose decoded view
@@ -811,7 +828,11 @@ def _redacted_entity_view(text: str, depth: int) -> str | None:
 
 
 def _is_one_bare_url(text: str) -> bool:
-    """Treat an unspaced URL-shaped value as a URL, not prose with a colon."""
+    """Return whether unspaced text is one bare URL, so it is not read as prose.
+
+    Such text starts with ``http:`` or ``https:``, contains ``?``, or contains
+    ``#`` outside an HTML character reference.
+    """
     stripped = text.strip()
     if any(char.isspace() for char in stripped):
         return False
@@ -825,7 +846,11 @@ def _is_one_bare_url(text: str) -> bool:
 
 
 def _redacted_encoded_urls(text: str, depth: int) -> str | None:
-    """Redact URLs whose scheme is percent-encoded, or ``None`` if no rewrite is needed."""
+    """Redact URLs whose scheme is percent-encoded.
+
+    Return ``None`` if no rewrite is needed, or the omission marker when the
+    encoding or URL nesting exceeds the inspection bounds.
+    """
     if depth >= _MAX_NESTED_URL_DEPTH:
         return NESTED_URL_TOO_DEEP
     candidate = text
@@ -897,11 +922,11 @@ def redact_urls_in_text(text: str) -> str:
 def _redact_source(value: str) -> str:
     """Redact a standalone source URL, or embedded URLs in a path/message.
 
-    A direct URL can contain control characters that ``urlsplit`` removes
-    before parsing (including a newline before a secret query parameter), so
-    it must go through ``redact_url`` as a whole. Local paths and other prose
-    may contain embedded URLs, for which ``redact_urls_in_text`` preserves the
-    surrounding text.
+    A direct URL can contain tab, carriage-return, or line-feed characters,
+    which ``urlsplit`` removes before parsing (a line feed before a secret query
+    parameter is one case), so it must go through ``redact_url`` as a whole.
+    Local paths and other prose may contain embedded URLs, for which
+    ``redact_urls_in_text`` preserves the surrounding text.
     """
     if http_scheme(value):
         # ``http_scheme`` recognizes the http/https prefixes itself, including for a
@@ -931,8 +956,8 @@ def _safe_fetch_error(exc: Exception) -> str:
     if isinstance(exc, http.client.IncompleteRead):
         return "incomplete HTTP response"
     if isinstance(exc, ssl.SSLError):
-        # SSLError inherits both OSError and ValueError; classify it before the
-        # malformed-URL check below so a TLS failure is not mislabeled.
+        # SSLError is an OSError, so classify it before the generic OSError
+        # clause below, which would otherwise label a TLS failure as network I/O.
         return "TLS error"
     if isinstance(exc, urllib.error.URLError):
         if isinstance(exc.reason, ssl.SSLError):
@@ -1028,12 +1053,13 @@ def _fetch_bytes(url: str) -> bytes:
                     exc.close()
             last_error = exc
             if not _is_retryable_status(exc.code):
-                break  # Non-retryable status: return to the fallback logic.
+                break  # Non-retryable: stop; the SyncError below lets the caller try its next source.
             _pause_before_retry(attempt, exc)
         except urllib.error.URLError as exc:
             # URL construction errors wrapped by urllib are not transient; do
-            # not retry a request that cannot be sent. SSLError also inherits
-            # ValueError, but is a network failure and follows the retry path.
+            # not retry a request that cannot be sent. SSLError is an OSError,
+            # not a ValueError, so the exclusion below is defensive: it keeps a
+            # TLS failure on the retry path.
             if isinstance(exc.reason, (ValueError, http.client.HTTPException)) and not isinstance(
                 exc.reason, ssl.SSLError
             ):
@@ -1064,11 +1090,11 @@ def _looks_like_url(value: str) -> bool:
     """Return whether ``value`` uses a recognized non-HTTP(S) URI scheme.
 
     Only HTTPS is fetched. Plain HTTP is rejected by ``_fetch_bytes``; the
-    recognized non-HTTP(S) schemes such as ``ftp://`` are refused here instead
-    of being read as local paths. This finite list does not catch every possible
-    URI scheme: an unlisted scheme-like prefix follows the local-path path. A
-    Windows drive path (``C:\\list.json``) has a single character before the
-    colon and is therefore left for the local-file path.
+    recognized non-HTTP(S) schemes such as ``ftp://`` are rejected by
+    ``_read_bytes`` instead of being read as local paths. This finite list does not
+    catch every possible URI scheme: an unlisted scheme-like prefix follows the
+    local-path path. A Windows drive path (``C:\\list.json``) has a single character
+    before the colon and is therefore left for the local-file path.
     """
     scheme = value.partition(":")[0]
     if not scheme or len(scheme) == 1 or http_scheme(value):
@@ -1128,6 +1154,9 @@ def _unwrap_github_contents_envelope(document: dict[str, Any]) -> bytes | None:
 
 def _github_blob_url(source: str, sha: Any) -> str | None:
     """Return the Git Blob API URL for a Contents response, or ``None``.
+
+    ``None`` unless the source is an ``api.github.com`` contents URL and ``sha``
+    is a full 40- or 64-character lowercase hex object ID.
 
     The Contents API may omit inline content for large files. The Git Blob
     endpoint is an API fallback that does not depend on
