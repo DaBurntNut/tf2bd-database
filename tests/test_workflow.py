@@ -1546,10 +1546,52 @@ _GIT_CHECKOUT = bool(shutil.which("git")) and (Path(__file__).resolve().parents[
 _NEEDS_GIT = "needs a git checkout: this asks git what it would do with the shipped files"
 
 
+def iter_tests(suite: unittest.TestSuite):
+    """Yield every test case in a possibly nested suite."""
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from iter_tests(item)
+        else:
+            yield item
+
+
 class RepositoryDataTests(unittest.TestCase):
     """Check repository data and source-level contracts used by the sync."""
 
     ROOT = Path(__file__).resolve().parents[1]
+
+    def test_every_test_method_written_is_a_test_method_collected(self):
+        """Guard against a test that exists in the file but never runs.
+
+        ``unittest`` only collects ``test_*`` methods on ``TestCase`` subclasses it can
+        see. A class that forgets to inherit ``TestCase``, a base class renamed, or a
+        method defined twice in one class all leave the suite green while that check
+        never executes. Comparing the methods the source declares against the ones the
+        loader collects catches all three, in either direction.
+        """
+        tests_dir = self.ROOT / "tests"
+        declared = 0
+        for path in sorted(tests_dir.glob("test_*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef):
+                    declared += sum(
+                        1 for item in node.body if isinstance(item, ast.FunctionDef) and item.name.startswith("test_")
+                    )
+        collected = 0
+        sys.path.insert(0, str(tests_dir))
+        try:
+            for path in sorted(tests_dir.glob("test_*.py")):
+                suite = unittest.TestLoader().loadTestsFromModule(importlib.import_module(path.stem))
+                collected += sum(1 for _ in iter_tests(suite))
+        finally:
+            sys.path.remove(str(tests_dir))
+        self.assertEqual(
+            collected,
+            declared,
+            "a test method is declared but not collected (or collected twice); check the class "
+            "bases and duplicate method names in tests/test_*.py",
+        )
 
     def test_the_identity_the_bot_commits_as_is_the_identity_the_guard_judges(self):
         """Keep the published Git author identical to the author ``classify_push`` trusts.

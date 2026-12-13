@@ -389,12 +389,6 @@ class ClassifyPushTests(unittest.TestCase):
             self.classify(push_payload(before="0" * 40, commits=[human_commit()]), before="0" * 40), "unverifiable"
         )
 
-    def test_author_fields_that_are_not_strings_are_unverifiable(self):
-        for author in ({"name": 7, "email": "x@e.invalid"}, {"name": "n", "email": None}, {}):
-            with self.subTest(author=author):
-                commit = human_commit(author=author)
-                self.assertEqual(self.classify(push_payload(commits=[commit])), "unverifiable")
-
     def test_branch_deletion_sha_is_unverifiable(self):
         """A deletion removes the snapshot instead of changing it, so it proves nothing."""
         self.assertEqual(self.classify(push_payload(after="0" * 40), after="0" * 40), "unverifiable")
@@ -429,8 +423,22 @@ class ClassifyPushTests(unittest.TestCase):
         self.assertEqual(self.classify(push_payload(commits=[commit])), "unverifiable")
 
     def test_non_string_author_fields_are_unverifiable(self):
-        commit = bot_commit(author={"name": None, "email": BOT_AUTHOR_EMAIL})
-        self.assertEqual(self.classify(push_payload(commits=[commit])), "unverifiable")
+        """An author block whose fields are not strings proves nothing about who wrote it.
+
+        A number, a null, or a missing key all stand in place of the identity the
+        bot would have to match, so the run cannot claim a bot update and must not
+        claim a human edit either.
+        """
+        for author in (
+            {"name": None, "email": BOT_AUTHOR_EMAIL},
+            {"name": 7, "email": "maintainer@example.invalid"},
+            {"name": "Maintainer", "email": None},
+            {},
+        ):
+            for build in (bot_commit, human_commit):
+                with self.subTest(author=author, commit=build.__name__):
+                    payload = push_payload(commits=[build(author=author)])
+                    self.assertEqual(self.classify(payload), "unverifiable")
 
     def test_non_string_paths_do_not_count(self):
         payload = push_payload(commits=[bot_commit(modified=[None, 5]), bot_commit()])
