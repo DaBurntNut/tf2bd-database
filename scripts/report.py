@@ -989,8 +989,9 @@ def _removed_proof_lines(demotions: Sequence[Change], limit: int, *, database: s
     an overflow note counts values omitted by the table cap. Only visible rows
     are rendered; hidden values contribute to counts without a temporary row
     list. Demoting a cheater+racist entry keeps only single-line values that match
-    the exact prefix rule, so every other proof value it held is listed here as
-    removed. Removed values may be links, notes or other records; their
+    the exact prefix rule. Every other proof value it held is removed; this table
+    lists up to ``MAX_REMOVED_PROOF_EXAMPLES`` of them per entry, and the overflow
+    note counts the rest. Removed values may be links, notes or other records; their
     authorship and meaning are not inferred. Each preview is paired with its
     SteamID to give reviewers context about the data being removed.
     """
