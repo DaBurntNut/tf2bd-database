@@ -159,6 +159,12 @@ says so and names the proof that was missing. It still offers `/restore` wheneve
 the earlier snapshot could be read: an unattributed change is not an unrecoverable
 one, and only who made it is unknown.
 
+A push with a single commit is attributed from the push diff and that commit's author,
+without waiting for the event payload to list the changed files: on a live run the
+payload carried commit records with no file lists at all, which left every such edit
+unattributed. A push with several commits still needs the per-commit lists, because
+only those show which commit made the change.
+
 Closing the review issue is **not** a decision. If the snapshot still matches the
 version the issue described, the bot reopens the issue on the next run and stays
 paused, because a hand-closed issue would otherwise accept the edit silently and

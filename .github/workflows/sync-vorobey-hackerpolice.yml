@@ -318,6 +318,7 @@ jobs:
             fi
             if ! classified=$(python3 scripts/snapshot_review.py classify-push \
               --event-file "$EVENT_PATH" --snapshot "$SNAPSHOT" --before "$PUSH_BEFORE" --after "$PUSH_AFTER" \
+              --snapshot-in-push "$snapshot_in_push" \
               2>"$RUNNER_TEMP/classify-push.err"); then
               detail=$(tr -d '\n' <"$RUNNER_TEMP/classify-push.err")
               printf 'the push payload could not be classified: %s' "$detail" >"$push_reason_file"
@@ -461,6 +462,13 @@ jobs:
           changed=false
           latest_sha=""
           push_verified=true
+          # Whether this push changed the snapshot file, in the words the classifier
+          # expects. GitHub's push payload can carry commit records with no file lists
+          # (seen live on 2026-12-13), and those lists are the classifier's only
+          # per-commit proof, so every human push came back unattributed. The diff
+          # below already answers the question for the whole push, so pass it along and
+          # spend no extra fetch on it. Empty means this event has no push diff.
+          snapshot_in_push=""
           if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
             if [[ ! "$PUSH_BEFORE" =~ $sha_pattern ]] || [[ ! "$PUSH_AFTER" =~ $sha_pattern ]]; then
               pause_run "Could not verify this push's snapshot diff; stopping for maintainer review."
@@ -492,6 +500,9 @@ jobs:
             fi
             if [[ "$diff_status" -eq 1 ]]; then
               changed=true
+              snapshot_in_push=yes
+            else
+              snapshot_in_push=no
             fi
 
             # A queued push can start after a later commit changes the default

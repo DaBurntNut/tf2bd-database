@@ -324,7 +324,14 @@ def _commit_touches(commit: object, snapshot_path: str) -> bool | None:
     return touched
 
 
-def classify_push_detail(payload: object, *, snapshot_path: str, before: str, after: str) -> tuple[str, str]:
+def classify_push_detail(
+    payload: object,
+    *,
+    snapshot_path: str,
+    before: str,
+    after: str,
+    snapshot_in_push: bool | None = None,
+) -> tuple[str, str]:
     """Return one push's snapshot origin and why it could not be attributed.
 
     The origin follows ``classify_push`` exactly. The reason is a short sentence
@@ -332,6 +339,15 @@ def classify_push_detail(payload: object, *, snapshot_path: str, before: str, af
     origin is not ``unverifiable``. It exists because the workflow has to tell a
     maintainer which proof was missing: the run log that held the details may
     never be opened, and the review issue is the only durable record.
+
+    ``snapshot_in_push`` is the workflow's git answer to "did this push change the
+    snapshot file", and ``None`` means no such answer exists. A live run on 2026-12-13
+    showed GitHub's event payload can carry commit records with no file lists at all,
+    which left every human push unattributed. When git supplies the answer and the
+    push holds exactly one commit, that commit's author is the author of the change,
+    so attribution proceeds. With several commits it does not: only the payload's own
+    per-commit file lists can show which commit made the change, so an unlisted
+    multi-commit push stays unverifiable and says so.
     """
     if not isinstance(payload, Mapping):
         return ORIGIN_UNVERIFIABLE, "the push payload is not a JSON object"
@@ -350,6 +366,20 @@ def classify_push_detail(payload: object, *, snapshot_path: str, before: str, af
     head_commit = payload.get("head_commit")
     if not isinstance(head_commit, Mapping) or head_commit.get("id") != after:
         return ORIGIN_UNVERIFIABLE, "the payload head commit is not the commit at the end of the push"
+    if snapshot_in_push is not None:
+        if not snapshot_in_push:
+            return (
+                ORIGIN_UNVERIFIABLE,
+                "git reports that this push did not change the snapshot file at all",
+            )
+        if len(commits) == 1:
+            author = _is_bot_author(commits[0])
+            if author is None:
+                return (
+                    ORIGIN_UNVERIFIABLE,
+                    "the commit that changed the snapshot has no author identity in the payload",
+                )
+            return (ORIGIN_BOT if author else ORIGIN_HUMAN), ""
     touching: list[bool] = []
     for index, commit in enumerate(commits):
         touched = _commit_touches(commit, snapshot_path)
@@ -368,7 +398,14 @@ def classify_push_detail(payload: object, *, snapshot_path: str, before: str, af
     return (ORIGIN_BOT if all(touching) else ORIGIN_HUMAN), ""
 
 
-def classify_push(payload: object, *, snapshot_path: str, before: str, after: str) -> str:
+def classify_push(
+    payload: object,
+    *,
+    snapshot_path: str,
+    before: str,
+    after: str,
+    snapshot_in_push: bool | None = None,
+) -> str:
     """Return the origin of one push's snapshot change.
 
     The result is ``bot`` only when the event payload is complete and every
@@ -383,7 +420,13 @@ def classify_push(payload: object, *, snapshot_path: str, before: str, after: st
     ``classify_push_detail`` returns the same value together with the sentence
     naming the check that could not establish it.
     """
-    origin, _ = classify_push_detail(payload, snapshot_path=snapshot_path, before=before, after=after)
+    origin, _ = classify_push_detail(
+        payload,
+        snapshot_path=snapshot_path,
+        before=before,
+        after=after,
+        snapshot_in_push=snapshot_in_push,
+    )
     return origin
 
 
@@ -1049,6 +1092,13 @@ def build_parser() -> argparse.ArgumentParser:
     push.add_argument("--snapshot", required=True, metavar="PATH", help="snapshot path as the event lists it")
     push.add_argument("--before", required=True, metavar="SHA", help="push before SHA")
     push.add_argument("--after", required=True, metavar="SHA", help="push after SHA")
+    push.add_argument(
+        "--snapshot-in-push",
+        default="",
+        choices=("", "yes", "no"),
+        metavar="YES_OR_NO",
+        help="git's answer to whether this push changed the snapshot file",
+    )
 
     issue = subparsers.add_parser("select-issue", help="find the open snapshot-review issue")
     issue.add_argument("--list-file", required=True, metavar="PATH", help="gh issue list JSON file")
@@ -1132,7 +1182,13 @@ def _run_check_manual_restore(args: argparse.Namespace) -> int:
 
 def _run_classify_push(args: argparse.Namespace) -> int:
     payload = _read_json_file(Path(args.event_file))
-    origin, reason = classify_push_detail(payload, snapshot_path=args.snapshot, before=args.before, after=args.after)
+    origin, reason = classify_push_detail(
+        payload,
+        snapshot_path=args.snapshot,
+        before=args.before,
+        after=args.after,
+        snapshot_in_push={"yes": True, "no": False}.get(args.snapshot_in_push),
+    )
     _write_github_outputs(origin=origin)
     print(f"origin={origin}")
     if reason:
