@@ -416,10 +416,11 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
 _SAFE_QUERY_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 
 # Stable omission messages for malformed URLs, excessive encoding, and
-# queries with more fields than the parser is allowed to inspect.
+# queries with more fields than the parser allows.
 _MALFORMED_URL = "[malformed URL omitted]"
 _URL_TOO_DEEPLY_ENCODED = "[URL omitted: too deeply encoded to inspect safely]"
-# Message used if ``parse_qsl`` exceeds its parameter-count limit.
+# Returned if ``parse_qsl`` exceeds its field limit. The length guard keeps
+# that from happening today; see ``_query_pairs``.
 _QUERY_TOO_MANY_FIELDS = "[query omitted: too many parameters to inspect safely]"
 
 
@@ -528,9 +529,11 @@ def _query_pairs(value: str) -> list[tuple[str, str]]:
     Some servers still accept ``;`` as a form-query delimiter even though
     ``parse_qsl`` only splits on ``&`` by default. Treating both as separators
     prevents a value such as ``ref=main;access_token=...`` from bypassing the
-    credential-name check. The URL-length guard bounds the input, and
-    ``max_num_fields`` makes ``parse_qsl`` raise ``ValueError`` past its field
-    limit; ``_redacted_query`` then omits the query.
+    credential-name check. The URL-length guard bounds the input.
+    ``max_num_fields`` is one more than that bound: a string of L characters
+    has at most L + 1 fields, so this limit cannot fire while the guard holds.
+    It remains a backstop: past it, ``parse_qsl`` raises ``ValueError`` and
+    ``_redacted_query`` omits the query.
     """
     if ";" in value:
         value = value.replace(";", "&")

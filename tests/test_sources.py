@@ -478,6 +478,20 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("[query omitted: too many parameters to inspect safely]", shown)
         self.assertNotIn("BOUNDARY_SECRET", shown)
 
+    def test_the_parser_field_limit_is_one_more_than_the_length_guard(self):
+        """The real parser admits every input the length guard allows, and rejects one more character.
+
+        ``parse_qsl`` counts separators, so a string of L characters has at most
+        L + 1 fields. ``_query_pairs`` sets its field limit to the length guard
+        plus one, so an input at the guard parses and one character longer
+        raises. Unlike the mocked test above, this uses the real parser: if the
+        field limit changes so that this boundary moves, the test fails.
+        """
+        limit = sources._MAX_URL_PARSE_CHARS
+        self.assertEqual(sources._query_pairs("&" * limit), [])
+        with self.assertRaises(ValueError):
+            sources._query_pairs("&" * (limit + 1))
+
     def test_malformed_http_components_with_ambiguous_encoded_delimiters_fail_closed(self):
         self.assertEqual(sources.redact_url("https:/example.invalid/a%20b"), "https:/example.invalid/a%20b")
         self.assertEqual(sources.redact_url("https://host%20name.invalid/path"), "https://host%20name.invalid/path")
