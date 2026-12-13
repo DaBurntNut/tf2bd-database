@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import logging
 import os
 import re
@@ -174,6 +175,10 @@ class SnapshotParse:
 
     index: HackerpoliceIndex | None
     error: str | None
+    # Short phrase after "the previous snapshot" or "the latest snapshot" that
+    # says why the file could not be read, for example "is not valid JSON
+    # (line 1, column 1)". ``None`` when the snapshot was read.
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -224,36 +229,49 @@ def parse_snapshot_bytes(data: bytes | None, label: str) -> SnapshotParse:
     returned error is plain text; rendering sanitizes it for Markdown.
     """
     if data is None:
-        return SnapshotParse(index=None, error=f"{label} is missing")
+        return SnapshotParse(index=None, error=f"{label} is missing", reason="could not be found")
     if len(data) > MAX_SNAPSHOT_BYTES:
         # Report it as an unreadable snapshot instead of failing the step that
         # renders the review, so the maintainer still gets a review issue. Which
         # commands that issue offers depends on which side is unreadable: a
         # an unreadable latest snapshot withholds `/approve`, and an unreadable
         # previous snapshot withholds `/restore`.
-        return SnapshotParse(index=None, error=size_limit_message(label, MAX_SNAPSHOT_BYTES))
+        return SnapshotParse(
+            index=None,
+            error=size_limit_message(label, MAX_SNAPSHOT_BYTES),
+            reason=f"is larger than the {MAX_SNAPSHOT_BYTES:,}-byte size limit",
+        )
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        return SnapshotParse(index=None, error=f"{label} is not valid UTF-8: {exc.reason} at byte {exc.start:,}")
+        return SnapshotParse(
+            index=None,
+            error=f"{label} is not valid UTF-8: {exc.reason} at byte {exc.start:,}",
+            reason="is not valid UTF-8 text",
+        )
     try:
         document = strict_json_loads(text)
     except (RecursionError, ValueError) as exc:
         detail = _one_line(str(exc))
+        reason = "is nested too deeply" if isinstance(exc, RecursionError) else "is not valid JSON"
+        if isinstance(exc, json.JSONDecodeError):
+            reason = f"is not valid JSON (line {exc.lineno}, column {exc.colno})"
         if "duplicate key " in detail:
             # The rejection quotes a key from the file. The name is not needed to
             # review the change, so report the failure without echoing that text.
             detail = "a key repeats in the same JSON object; the key name is not shown"
+            reason = "repeats a key in the same object"
         return SnapshotParse(
             index=None,
             error=(f"{label} is not valid JSON: {detail}. Parsing stops at the first problem, so there may be others."),
+            reason=reason,
         )
     if not isinstance(document, dict):
-        return SnapshotParse(index=None, error=not_a_json_object_message(label))
+        return SnapshotParse(index=None, error=not_a_json_object_message(label), reason="is not a JSON object")
     try:
         index = HackerpoliceIndex.build(document, what=label)
     except SyncError as exc:
-        return SnapshotParse(index=None, error=_one_line(str(exc)))
+        return SnapshotParse(index=None, error=_one_line(str(exc)), reason="has no 'players' array")
     return SnapshotParse(index=index, error=None)
 
 
@@ -644,12 +662,6 @@ def _unusable_lines(parsed: SnapshotParse, label: str) -> list[str]:
     return lines
 
 
-def _usable_line(label: str, index: HackerpoliceIndex) -> str:
-    """Render ``- {label}: N usable SteamID(s)`` with correct pluralization."""
-    count = len(index.by_steamid)
-    return f"- {label}: {count:,} {plural(count, 'usable SteamID', 'usable SteamIDs')}"
-
-
 _PATH_BREAK_CHARS = ("`", chr(13), chr(10), chr(9), chr(92))
 _MAX_SNAPSHOT_PATH_CHARS = 200
 
@@ -717,9 +729,9 @@ def render_issue_body(
     who edited the file, not what the file used to contain.
 
     The added and removed SteamIDs are not listed here; the comparison link
-    shows them. Read-state details (an unreadable snapshot, or unusable rows)
-    are listed after the instructions, because they explain why a command is
-    or is not offered.
+    shows them. A command that is not offered gets one sentence after the
+    commands, saying which snapshot could not be read and why. Unusable IDs are
+    listed near the end, after the instructions.
 
     ``origin_reason`` names the check that could not attribute the change. It
     is shown only for ``"unverifiable"``, and empty or unusable values add
@@ -767,9 +779,11 @@ def render_issue_body(
         lines.append("- Reply `/restore` to restore the previous snapshot and run a fresh sync.")
     if current_ok:
         lines.append("- Reply `/approve` to accept this snapshot and run a fresh sync.")
-    elif previous_ok:
-        lines.append("")
-        lines.append("`/approve` is not available while the latest snapshot cannot be read as-is.")
+    command_reasons = _command_reason_lines(diff)
+    if command_reasons:
+        if previous_ok or current_ok:
+            lines.append("")
+        lines.extend(command_reasons)
     lines.append("")
     lines.append(
         "Before approving: If players were removed from the snapshot, the bot may no longer be able to tell "
@@ -782,10 +796,12 @@ def render_issue_body(
             "If you manually restore the exact previous snapshot, the bot can resume and close this issue."
         )
 
-    details = _read_state_lines(diff)
-    if details:
+    unusable = _unusable_lines(diff.previous, "the previous snapshot") + _unusable_lines(
+        diff.current, "the latest snapshot"
+    )
+    if unusable:
         lines.append("")
-        lines.extend(details)
+        lines.extend(unusable)
 
     lines.append("")
     lines.append(
@@ -799,37 +815,28 @@ def render_issue_body(
     return "\n".join(lines) + "\n"
 
 
-def _read_state_lines(diff: SnapshotDiff) -> list[str]:
-    """Render the read-state details that explain a missing or partial comparison.
+def _command_reason_lines(diff: SnapshotDiff) -> list[str]:
+    """Render one sentence saying why ``/restore`` or ``/approve`` is not offered.
 
-    A readable pair adds nothing except any unusable-row notes. Otherwise the
-    lines say which snapshot could not be read and why, so the maintainer can
-    see why a command is or is not offered.
+    Nothing is rendered when both snapshots can be read. Otherwise the sentence
+    names each unreadable side and the reason it could not be read.
     """
-    previous_index = diff.previous.index
-    current_index = diff.current.index
-    lines: list[str] = []
-    if previous_index is not None and current_index is None:
-        lines.append(_usable_line("Previous snapshot", previous_index))
-        lines.append("- Latest snapshot: cannot be read as-is")
-        if diff.current.error is not None:
-            lines.append(f"- Latest snapshot error: {diagnostic_code(diff.current.error)}")
-    elif current_index is not None and previous_index is None:
-        lines.append("- Previous snapshot: cannot be safely identified")
-        if diff.previous.error is not None:
-            lines.append(f"- Previous snapshot error: {diagnostic_code(diff.previous.error)}")
-        lines.append(_usable_line("Latest snapshot", current_index))
-    elif previous_index is None and current_index is None:
-        lines.append("- Previous snapshot: cannot be safely identified")
-        if diff.previous.error is not None:
-            lines.append(f"- Previous snapshot error: {diagnostic_code(diff.previous.error)}")
-        lines.append("- Latest snapshot: cannot be read as-is")
-        if diff.current.error is not None:
-            lines.append(f"- Latest snapshot error: {diagnostic_code(diff.current.error)}")
+    previous_ok = diff.previous.index is not None
+    current_ok = diff.current.index is not None
+    if previous_ok and current_ok:
+        return []
+    previous = f"the previous snapshot {_read_reason(diff.previous)}"
+    latest = f"the latest snapshot {_read_reason(diff.current)}"
+    if not previous_ok and not current_ok:
+        return [f"Neither command is offered: {previous}, and {latest}."]
+    if not previous_ok:
+        return [f"`/restore` is not offered because {previous}."]
+    return [f"`/approve` is not offered because {latest}."]
 
-    lines.extend(_unusable_lines(diff.previous, "the previous snapshot"))
-    lines.extend(_unusable_lines(diff.current, "the latest snapshot"))
-    return lines
+
+def _read_reason(parsed: SnapshotParse) -> str:
+    """Return the reason phrase for one unreadable snapshot."""
+    return parsed.reason or "cannot be read"
 
 
 def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = None) -> str:

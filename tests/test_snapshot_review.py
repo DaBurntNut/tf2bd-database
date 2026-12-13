@@ -182,8 +182,7 @@ class SnapshotSizeAndPrivacyTests(unittest.TestCase):
                 repository="owner/repo",
                 origin="human",
             )
-        self.assertIn("cannot be read as-is", body)
-        self.assertIn("safety limit", body)
+        self.assertIn("the latest snapshot is larger than the", body)
         self.assertIn("- Reply `/restore` to restore the previous snapshot", body)
         self.assertNotIn("- Reply `/approve` to accept", body)
 
@@ -876,12 +875,11 @@ class RenderIssueBodyTests(unittest.TestCase):
         )
         self.assertIn("Reply `/restore`", body)
         self.assertNotIn("Reply `/approve` to accept", body)
-        self.assertIn("`/approve` is not available while the latest snapshot cannot be read as-is.", body)
-        self.assertIn("Latest snapshot error:", body)
+        self.assertIn("`/approve` is not offered because the latest snapshot is not valid JSON (line 1, column", body)
         self.assertIn("not valid JSON", body)
         # One offer per command: an unreadable snapshot must not repeat the restore line.
         self.assertEqual(body.count("- Reply `/restore` to restore the previous snapshot"), 1)
-        self.assertIn("1 usable SteamID\n", body)
+        self.assertNotIn("usable SteamID", body)
         self.assertNotIn("1 usable SteamIDs", body)
 
     def test_unverifiable_never_claims_human_and_never_offers_restore(self):
@@ -982,7 +980,8 @@ class RenderIssueBodyTests(unittest.TestCase):
         )
         self.assertNotIn("Reply `/restore`", body)
         self.assertNotIn("Reply `/approve`", body)
-        self.assertIn("Latest snapshot: cannot be read as-is", body)
+        self.assertIn("Neither command is offered:", body)
+        self.assertIn("the latest snapshot is not valid JSON", body)
 
     def test_previous_unreadable_human_shows_previous_error(self):
         body = render_issue_body(
@@ -993,8 +992,7 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("Previous snapshot: cannot be safely identified", body)
-        self.assertIn("Previous snapshot error:", body)
+        self.assertIn("`/restore` is not offered because the previous snapshot ", body)
         self.assertNotIn("Reply `/restore`", body)
 
     def test_both_unreadable_shows_both_errors(self):
@@ -1006,8 +1004,8 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("Previous snapshot error:", body)
-        self.assertIn("Latest snapshot error:", body)
+        self.assertIn("Neither command is offered: the previous snapshot ", body)
+        self.assertIn("and the latest snapshot ", body)
 
     def test_unusable_rows_are_reported_without_claiming_manual_mistake(self):
         body = render_issue_body(
@@ -1068,11 +1066,8 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("- Previous snapshot: 1 usable SteamID", body)
-        self.assertIn("- Latest snapshot: cannot be read as-is", body)
-        self.assertIn("- Latest snapshot error:", body)
-        self.assertNotIn("Previous snapshot: cannot be safely identified", body)
-        self.assertIn("`/approve` is not available while the latest snapshot cannot be read as-is.", body)
+        self.assertIn("`/approve` is not offered because the latest snapshot ", body)
+        self.assertNotIn("`/restore` is not offered", body)
         self.assertNotIn("Reply `/approve`", body)
 
     def test_only_the_previous_snapshot_unreadable_blames_the_previous_only(self):
@@ -1084,10 +1079,8 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="unverifiable",
         )
-        self.assertIn("- Previous snapshot: cannot be safely identified", body)
-        self.assertIn("- Previous snapshot error:", body)
-        self.assertIn("- Latest snapshot: 1 usable SteamID", body)
-        self.assertNotIn("Latest snapshot: cannot be read as-is", body)
+        self.assertIn("`/restore` is not offered because the previous snapshot ", body)
+        self.assertNotIn("`/approve` is not offered", body)
 
     def test_both_snapshots_unreadable_withholds_approve(self):
         body = render_issue_body(
@@ -1098,8 +1091,8 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="unverifiable",
         )
-        self.assertIn("- Previous snapshot error:", body)
-        self.assertIn("- Latest snapshot error:", body)
+        self.assertIn("Neither command is offered: the previous snapshot ", body)
+        self.assertIn("and the latest snapshot ", body)
         self.assertIn("Please investigate rather than guessing.", body)
         self.assertNotIn("Reply `/approve`", body)
         self.assertNotIn("Reply `/restore`", body)
@@ -1115,9 +1108,7 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("- Previous snapshot: cannot be safely identified", body)
-        self.assertIn("- Previous snapshot error: `the previous snapshot is missing`", body)
-        self.assertIn("- Latest snapshot: 1 usable SteamID", body)
+        self.assertIn("`/restore` is not offered because the previous snapshot could not be found.", body)
 
     def test_large_change_stays_inside_the_github_issue_body_limit(self):
         """GitHub rejects an issue body over 65,536 characters, which would strand the run."""
