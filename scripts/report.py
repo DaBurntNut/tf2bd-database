@@ -27,6 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from playerlist import (
+    DEFAULT_SNAPSHOT_PATH,
     _shorten_preview,
     display_path,
     display_raw,
@@ -144,7 +145,7 @@ REMOVED_HEADER = ("SteamID", "Profile Link", "SteamHistory")
 REMOVED_PROOF_HEADER = ("SteamID", "Proof value removed")
 
 # Fallback display label; callers should pass the actual snapshot path.
-DEFAULT_SNAPSHOT_LABEL = "snapshot/playerlist.vorobey-hackerpolice.json"
+DEFAULT_SNAPSHOT_LABEL = DEFAULT_SNAPSHOT_PATH
 
 
 # Neutralize controls and line separators before displaying untrusted text.

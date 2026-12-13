@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import ast
 import builtins
 import fnmatch
@@ -15,6 +16,7 @@ import tempfile
 import textwrap
 import tomllib
 import unittest
+from collections import namedtuple
 from pathlib import Path
 from types import SimpleNamespace
 from typing import ClassVar
@@ -27,6 +29,7 @@ from _support import (
 
 import playerlist
 import policy
+import snapshot_review
 import sources
 import sync_vorobey_hackerpolice as sync_module
 from playerlist import (
@@ -78,6 +81,9 @@ class WorkflowContractTests(unittest.TestCase):
     def setUpClass(cls):
         cls.workflow = cls.workflow_path.read_text(encoding="utf-8")
 
+    #: The step that acts on a maintainer's `/restore` or `/approve` reply.
+    REVIEW_STEP_NAME = "Apply the snapshot review command"
+
     #: These two bot-owned workflows use an empty top-level permissions block,
     #: SHA-pin third-party actions, and avoid interpolating untrusted GitHub
     #: expressions into shell scripts.
@@ -91,6 +97,7 @@ class WorkflowContractTests(unittest.TestCase):
     OWN_ENTRY_POINTS: ClassVar[tuple[str, ...]] = (
         "scripts/sync_vorobey_hackerpolice.py",
         "scripts/python_version_check.py",
+        "scripts/snapshot_review.py",
     )
 
     def workflow_files(self) -> list[Path]:
@@ -240,7 +247,7 @@ class WorkflowContractTests(unittest.TestCase):
         by_name = [
             step
             for step in steps
-            if re.match(r"name: (?:Open or update pull request|Push branch|Commit directly)", step)
+            if re.match(r"name: (?:Open or update pull request|Push branch|Commit directly|Apply the snapshot)", step)
         ]
         # Any step that opens or updates a pull request or pushes a branch
         # publishes changes. Finding publishers by effect catches renamed
@@ -249,12 +256,16 @@ class WorkflowContractTests(unittest.TestCase):
             step
             for step in steps
             if "uses: peter-evans/create-pull-request@" in step
-            or re.search(r"^\s*git push\b", step, re.MULTILINE) is not None
+            # A push guarded by a shell conditional still publishes, so match
+            # `if git push` and `if ! git push` as well as a bare push line.
+            or re.search(r"^\s*(?:if\s+)?(?:!\s*)?git push\b", step, re.MULTILINE) is not None
         ]
         publisher_names = {
             "Open or update pull request",
             "Push branch and link a manual pull request",
             "Commit directly to the default branch",
+            # Restoring the snapshot writes to the default branch, so it publishes too.
+            self.REVIEW_STEP_NAME,
         }
         self.assertEqual(
             {step_name(step) for step in by_name},
@@ -276,6 +287,17 @@ class WorkflowContractTests(unittest.TestCase):
         for name, block in downstream:
             condition = [line for line in block.splitlines() if line.strip().startswith("if:")]
             self.assertEqual(len(condition), 1, f"{name} must have exactly one condition")
+            if name == self.REVIEW_STEP_NAME:
+                # The review command is its own gate: a maintainer comment resolves
+                # the pause, and the step must never run for pull-request comments.
+                self.assertIn("github.event_name == 'issue_comment'", condition[0])
+                self.assertIn("github.event.issue.pull_request == null", condition[0])
+                # Every other publisher waits for the sync that follows it.
+                sync_step = next(step for step in steps if step.startswith("name: Sync database with"))
+                sync_condition = next(line for line in sync_step.splitlines() if line.strip().startswith("if:"))
+                self.assertIn("steps.review.outputs.proceed == 'true'", sync_condition)
+                self.assertIn("github.event_name != 'issue_comment'", sync_condition)
+                continue
             self.assertIn("steps.sync.outcome == 'success'", condition[0], f"{name} can run after a failed sync")
             if name in publisher_names:
                 self.assertIn("steps.sync.outputs.changed == 'true'", condition[0])
@@ -747,6 +769,9 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertNotIn("pull-requests: write", checks)
         self.assertIn("contents: write", sync)
         self.assertIn("pull-requests: write", sync)
+        # The review issue is opened, updated, commented on, and closed by this job.
+        self.assertIn("issues: write", sync)
+        self.assertNotIn("issues: none", sync)
         self.assertNotIn("pip install", sync)
         for name, block in jobs.items():
             self.assertIn("timeout-minutes:", block, f"the {name} job has no timeout")
@@ -773,7 +798,8 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertNotIn("secrets.BOT_TOKEN", sync_step)
 
         credential_steps = (
-            "name: Stop for review if this push changes the snapshot",
+            "name: Stop for review when the snapshot needs a maintainer decision",
+            "name: Apply the snapshot review command",
             "name: Open or update pull request",
             "name: Push branch and link a manual pull request",
             "name: Commit directly to the default branch",
@@ -792,9 +818,12 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIsNotNone(guard)
         assert guard is not None
         self.assertIn("GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}", guard)
-        self.assertLess(guard.index("gh auth setup-git"), guard.index("git fetch"))
+        # The guard defines a helper that fetches one commit before this point, so
+        # compare against the fetch of the push endpoints it authenticates for.
+        self.assertLess(guard.index("gh auth setup-git"), guard.index('origin "$PUSH_BEFORE" "$PUSH_AFTER"'))
 
         for name, push in (
+            (self.REVIEW_STEP_NAME, "git push"),
             ("Push branch and link a manual pull request", "git push --force-with-lease"),
             ("Commit directly to the default branch", "git push"),
         ):
@@ -803,6 +832,10 @@ class WorkflowContractTests(unittest.TestCase):
             assert step is not None
             self.assertIn("GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}", step)
             self.assertLess(step.index("gh auth setup-git"), step.index(push))
+            if name == self.REVIEW_STEP_NAME:
+                # The command step also needs credentials before it reads the
+                # reviewed snapshot out of Git.
+                self.assertLess(step.index("gh auth setup-git"), step.index('git show "$latest_sha:$SNAPSHOT"'))
 
     def test_the_second_test_pass_actually_ticks_the_clock(self):
         """Verify that the second test step enables ticking-clock mode.
@@ -1078,34 +1111,426 @@ class WorkflowContractTests(unittest.TestCase):
             ["playerlist.garou3299.json", "snapshot/playerlist.vorobey-hackerpolice.json"],
         )
 
-    def test_a_push_snapshot_change_stops_before_the_sync_and_reports_review_needed(self):
+    def guard_step(self) -> str:
+        """The step that pauses syncing and files the snapshot review."""
         sync = self.jobs()["sync"]
         step = next(
-            (
-                part
-                for part in sync.split("\n      - ")
-                if part.startswith("name: Stop for review if this push changes the snapshot")
-            ),
+            (part for part in sync.split("\n      - ") if part.startswith("name: Stop for review when the snapshot")),
             None,
         )
-        self.assertIsNotNone(step, "pushes need a guard against using a changed snapshot as the demotion baseline")
+        self.assertIsNotNone(step, "pushes need a guard against using an edited snapshot as the demotion baseline")
         assert step is not None
-        self.assertIn("if: github.event_name == 'push'", step)
+        return step
+
+    def history_helper(self) -> str:
+        """The body of the guard's snapshot-history reader."""
+        guard = self.guard_step()
+        return guard.split("snapshot_history_state() {", 1)[1].split(chr(10) + "          }", 1)[0]
+
+    def review_step(self) -> str:
+        """The step that acts on a maintainer's review command."""
+        sync = self.jobs()["sync"]
+        step = next(
+            (part for part in sync.split("\n      - ") if part.startswith(f"name: {self.REVIEW_STEP_NAME}")),
+            None,
+        )
+        self.assertIsNotNone(step, "the review issue needs a step that applies /restore and /approve")
+        assert step is not None
+        return step
+
+    #: One ``python3 scripts/snapshot_review.py`` call with the flags it passes.
+    ReviewCall = namedtuple("ReviewCall", ["line_index", "command", "flags"])
+
+    def snapshot_review_calls(self) -> list[ReviewCall]:
+        """Pair each helper call in the workflow with the flags on its own line-run.
+
+        A call continues onto the next line only when the previous line ends with
+        a backslash, so flags from a later ``gh`` command cannot be blamed on an
+        earlier helper call.
+        """
+        calls: list[WorkflowContractTests.ReviewCall] = []
+        lines = self.workflow.splitlines()
+        for index, line in enumerate(lines):
+            match = re.search(r"python3 scripts/snapshot_review\.py ([a-z-]+)", line)
+            if match is None:
+                continue
+            chunk = line
+            cursor = index
+            while chunk.rstrip().endswith("\\") and cursor + 1 < len(lines):
+                cursor += 1
+                chunk += "\n" + lines[cursor]
+            calls.append(self.ReviewCall(index, match.group(1), re.findall(r"--[a-z][a-z-]*", chunk)))
+        return calls
+
+    def test_snapshot_review_subcommands_and_flags_are_real(self):
+        """The workflow may only call the helper's documented contract.
+
+        A renamed subcommand or a dropped flag would leave the review flow half
+        wired: the step would fail at run time, long after these tests passed.
+        """
+        parser = snapshot_review.build_parser()
+        subparsers = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+        commands = set(subparsers.choices)
+        invocations = re.findall(r"python3 scripts/snapshot_review\.py ([a-z-]+)", self.workflow)
+        self.assertTrue(invocations, "the workflow never calls the snapshot-review helper")
+        self.assertEqual(set(invocations) - commands, set(), "the workflow calls a helper command that does not exist")
+        for name in sorted(commands):
+            self.assertIn(
+                f"snapshot_review.py {name}",
+                self.workflow,
+                f"{name} exists but no workflow step spends it",
+            )
+        for call in self.snapshot_review_calls():
+            declared = {
+                option for action in subparsers.choices[call.command]._actions for option in action.option_strings
+            }
+            self.assertEqual(
+                set(call.flags) - declared,
+                set(),
+                f"line {call.line_index}: {call.command} is called with an option it does not declare: "
+                f"{sorted(set(call.flags) - declared)}",
+            )
+
+    def test_a_human_snapshot_edit_pauses_files_a_review_and_closes_the_bot_pull_request(self):
+        """A maintainer edit stops the sync before the baseline is used.
+
+        The guard must run ahead of the sync script so the edited snapshot can
+        never drive a demotion, and it must fail the run: a silent success would
+        read as a completed sync.
+        """
+        sync = self.jobs()["sync"]
+        step = self.guard_step()
+        self.assertIn("if: github.event_name != 'issue_comment'", step)
         self.assertIn("PUSH_BEFORE: ${{ github.event.before }}", step)
         self.assertIn("PUSH_AFTER: ${{ github.sha }}", step)
-        self.assertIn('git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" "$PUSH_AFTER"', step)
-        self.assertIn('git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"', step)
-        self.assertIn("The saved snapshot changed in this push; the sync stopped for maintainer review.", step)
-        self.assertIn('git diff --quiet "$PUSH_AFTER" HEAD -- "$SNAPSHOT"', step)
-        self.assertIn("The snapshot changed after this push; the sync stopped for maintainer review.", step)
-        self.assertIn("Could not verify the checked-out snapshot", step)
-        self.assertIn('>> "$GITHUB_STEP_SUMMARY"', step)
-        self.assertIn("exit 1", step, "an altered or unverifiable baseline must halt this sync")
+        self.assertIn("gh auth setup-git --hostname github.com", step)
         self.assertLess(
-            sync.index("Stop for review if this push changes the snapshot"),
+            step.index("gh auth setup-git"), step.index('git fetch --no-tags --depth=1 origin "$PUSH_BEFORE"')
+        )
+        self.assertIn('git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"', step)
+        self.assertIn('git diff --quiet "$PUSH_AFTER" HEAD -- "$SNAPSHOT"', step)
+        self.assertIn("Could not verify the checked-out snapshot", step)
+        self.assertIn("Could not fetch both ends of this push", step)
+        # The issue is filed from the helper's single title constant, then kept
+        # current instead of stacking duplicates.
+        self.assertIn("python3 scripts/snapshot_review.py issue-title", step)
+        self.assertIn('gh issue create --repo "$REPOSITORY" --title "$issue_title"', step)
+        self.assertIn('gh issue edit "$issue_number" --repo "$REPOSITORY"', step)
+        self.assertIn("python3 scripts/snapshot_review.py compare", step)
+        self.assertIn('--origin "$origin"', step)
+        # The filed issue has to name the file and say syncing stopped, so a
+        # notification is actionable on its own.
+        self.assertIn('--snapshot "$SNAPSHOT"', step)
+        self.assertIn('--restore-sha "$restore_sha"', step)
+        self.assertIn('--latest-sha "$latest_sha"', step)
+        # A bot pull request built on the replaced baseline may be unsafe to merge.
+        self.assertIn('gh pr list --repo "$REPOSITORY" --head "$BOT_BRANCH" --state open', step)
+        self.assertIn('gh pr close "$number" --repo "$REPOSITORY"', step)
+        self.assertIn("do not merge it", step)
+        self.assertIn('>> "$GITHUB_STEP_SUMMARY"', step)
+        self.assertIn("exit 1", step, "an unreviewed snapshot must halt this sync")
+        self.assertLess(
+            sync.index("Stop for review when the snapshot"),
             sync.index("python3 scripts/sync_vorobey_hackerpolice.py"),
             "the guard must fail before the sync can use the changed baseline",
         )
+        self.assertLess(
+            sync.index("name: Set up Python"),
+            sync.index("Stop for review when the snapshot"),
+            "the guard calls the helper, so Python must be ready first",
+        )
+
+    def test_an_open_review_pauses_every_run_not_only_the_editing_push(self):
+        """A scheduled or dispatched run must not use a snapshot under review.
+
+        Pausing only the push that carried the edit would let the next scheduled
+        run consume it the following day, so the guard reads the open review
+        issue for every event except the command run itself.
+        """
+        step = self.guard_step()
+        self.assertIn('gh issue list --repo "$REPOSITORY" --state open --limit 500 --json number,title,body', step)
+        self.assertIn("python3 scripts/snapshot_review.py select-issue", step)
+        self.assertIn("python3 scripts/snapshot_review.py parse-marker", step)
+        self.assertIn("The snapshot needs no review.", step)
+
+    def test_the_guard_distinguishes_a_bot_update_from_an_unverifiable_change(self):
+        """The bot's own snapshot writes are not maintainer edits.
+
+        A commit-mode sync or a merged bot pull request changes the snapshot on
+        the default branch; flagging that would stop every publication. When the
+        origin cannot be established, the issue must say it cannot verify the
+        change rather than claim a human made it.
+        """
+        step = self.guard_step()
+        self.assertIn("python3 scripts/snapshot_review.py classify-push", step)
+        self.assertIn("The snapshot changed in a verified bot update; no review needed.", step)
+        self.assertIn("merged_bot_pull_matches_head", step)
+        self.assertIn("can't verify this change", step)
+        self.assertIn("unverifiable", step)
+
+    def test_an_exact_manual_restore_resolves_the_review_without_a_command(self):
+        """Undoing the edit by hand is a decision, so act on it instead of asking.
+
+        Matching the restore point byte for byte means the baseline the bot
+        accepted is back: comment, close the issue, and let this run sync.
+        """
+        step = self.guard_step()
+        self.assertIn("python3 scripts/snapshot_review.py check-manual-restore", step)
+        self.assertIn("render-comment --kind manual_restore", step)
+        self.assertIn('gh issue comment "$issue_number" --repo "$REPOSITORY"', step)
+        self.assertIn('gh issue close "$issue_number" --repo "$REPOSITORY"', step)
+        self.assertIn("This run continues with a fresh sync.", step)
+
+    def test_a_review_command_restores_only_the_snapshot_and_offers_a_pull_request_when_blocked(self):
+        """`/restore` rewrites one file and must survive branch protection.
+
+        The database is the maintainer's to edit, so a restore never touches it.
+        When a direct write to the default branch is refused, the same commit is
+        offered as a pull request and the bot stays paused until it is merged.
+        """
+        step = self.review_step()
+        self.assertIn('git show "$restore_sha:$SNAPSHOT" > "$RUNNER_TEMP/restore-snapshot.json"', step)
+        self.assertIn('cp -- "$RUNNER_TEMP/restore-snapshot.json" "$SNAPSHOT"', step)
+        self.assertIn('git add -- "$SNAPSHOT"', step)
+        self.assertNotIn('"$DATABASE"', step, "a snapshot restore must not rewrite the database")
+        self.assertIn('git push origin "HEAD:$BASE_BRANCH"', step)
+        # A stale restore branch may be replaced, but only against a fetched ref:
+        # an empty lease requires the branch to be absent.
+        self.assertIn("+refs/heads/$RESTORE_BRANCH:refs/remotes/origin/$RESTORE_BRANCH", step)
+        self.assertIn('git push --force-with-lease="refs/heads/$RESTORE_BRANCH:$expected"', step)
+        self.assertIn('gh pr create --repo "$REPOSITORY" --base "$BASE_BRANCH" --head "$RESTORE_BRANCH"', step)
+        self.assertIn('reply restore_pr "" "$pr_url"', step)
+        self.assertIn('reply restored "" ""', step)
+        self.assertIn("render-comment --kind restore_body", step)
+        self.assertIn('gh issue close "$ISSUE_NUMBER" --repo "$REPOSITORY"', step)
+        self.assertLess(step.index("gh auth setup-git"), step.index("git push"))
+
+    def test_a_review_command_rechecks_the_snapshot_before_acting(self):
+        """/restore and /approve never act on an outdated version.
+
+        The step compares the default branch as it is now with the version the
+        issue describes, so an edit that landed after the issue was filed blocks
+        the command instead of being silently accepted or reverted.
+        """
+        step = self.review_step()
+        self.assertIn("python3 scripts/snapshot_review.py parse-command", step)
+        self.assertIn('--comment-body-file "$RUNNER_TEMP/review-command.md"', step)
+        self.assertIn('--association "$COMMENT_ASSOCIATION"', step)
+        self.assertIn('--author "$COMMENT_AUTHOR"', step)
+        self.assertIn('--current "$SNAPSHOT"', step)
+        self.assertIn('--latest "$RUNNER_TEMP/issue-snapshot.json"', step)
+        self.assertIn('git show "$latest_sha:$SNAPSHOT" > "$RUNNER_TEMP/issue-snapshot.json"', step)
+        for decision in ("unauthorized", "both", "stale", "unreadable_approve", "no_command"):
+            self.assertIn(decision, step, f"the workflow ignores the {decision} decision")
+        self.assertIn("exit 0", step, "a resolved command must not fall through into another branch")
+
+    def test_closing_the_review_issue_by_hand_does_not_unpause_the_bot(self):
+        """An issue can be closed without anyone deciding anything.
+
+        Closing is not a command, so the guard must notice a hand-closed review
+        whose snapshot is still the reviewed version, reopen it, and stay paused.
+        Without this, simply closing the issue would approve the edit silently and
+        retire the original restore point.
+        """
+        guard = self.guard_step()
+        self.assertIn("--state closed --limit 500", guard)
+        self.assertIn("python3 scripts/snapshot_review.py select-issue --newest --unresolved-only", guard)
+        self.assertIn('! review_is_moot "$closed_marked" "$RUNNER_TEMP/issue-snapshot.json"', guard)
+        self.assertIn("render-comment --kind reopened", guard)
+        self.assertIn('gh issue reopen "$closed_number" --repo "$REPOSITORY"', guard)
+        # Failing to reopen must not let the run proceed on an unreviewed baseline.
+        self.assertIn("this sync is paused", guard.split("if ! gh issue reopen", 1)[1][:400])
+        # A reopened review is treated as still open for the rest of the step.
+        self.assertIn("issue_found=true", guard.split("gh issue reopen", 1)[1][:600])
+
+    def test_issue_listings_are_never_left_to_the_tool_default(self):
+        """`gh issue list` returns 30 issues unless told otherwise.
+
+        Both review lookups depend on seeing *the* review issue, whatever else the
+        repository has open. A default cap would silently read as "no review
+        pending" the day the repo grows past it, which is the one failure this
+        safeguard exists to prevent.
+        """
+        guard = self.guard_step()
+        self.assertIn("--state open --limit 500 --json number,title,body", guard)
+        self.assertIn("--state closed --limit 500 --json number,title,body", guard)
+        # Every listing carries the explicit cap; none may rely on the default.
+        listings = [line for line in guard.splitlines() if "gh issue list" in line]
+        self.assertEqual(len(listings), 3, "the guard files, reopens, and re-checks reviews")
+        for line in listings:
+            self.assertIn("--limit 500", line)
+        # Searching is deliberately avoided: a freshly filed issue is not in the
+        # search index for a few seconds, and a miss would un-pause the bot.
+        self.assertNotIn('gh issue list --repo "$REPOSITORY" --search', guard)
+
+    def test_an_unreadable_closed_review_reopens_instead_of_resuming(self):
+        """Not knowing the state must never read as approval.
+
+        The reopen decision used to require reading the closed issue's snapshot,
+        so a hand-edit that broke the hidden marker, or a garbage-collected
+        commit, stopped the reopen and the next scheduled run synced happily
+        over an unreviewed edit. Skipping the reopen now takes positive proof
+        that the review is moot: a recorded outcome, or a readable snapshot
+        that differs from the checked-out one.
+        """
+        guard = self.guard_step()
+        helper = guard.split("review_is_moot() {", 1)[1].split("}", 1)[0]
+        self.assertIn('if [[ -n "$(field "$marked" resolved)" ]]; then', helper)
+        self.assertIn('if [[ -z "$latest" ]]; then', helper)
+        self.assertIn('if ! snapshot_at "$latest" "$dest"; then', helper)
+        self.assertIn('rm -f "$dest"', helper)
+        # cmp exit status 2 must not read as "different", so the comparison is
+        # branched on the status instead of negated.
+        self.assertIn('cmp -s "$dest" "$SNAPSHOT" || status=$?', helper)
+        self.assertIn("1) return 0", helper)
+        self.assertIn("*) return 1", helper)
+        # Moot has to be a conclusion, never the default of a failed read.
+        # Exactly two ways to call a review moot: a recorded outcome, and a
+        # snapshot the bot can read and prove is no longer the current one.
+        self.assertEqual(helper.count("return 0"), 2, "each moot path must be a positive proof")
+        self.assertIn("1) return 0", helper)
+        self.assertEqual(helper.count("return 1"), 4, "unreadable states must not be moot")
+        # The reopen itself must stay gated on that one proof.
+        self.assertIn('! review_is_moot "$closed_marked"', guard)
+        self.assertIn("gh issue reopen", guard)
+
+    def test_approval_does_not_need_the_restore_point(self):
+        """A review with no restore point must still be resolvable.
+
+        The issue body offers /approve when the earlier snapshot cannot be
+        identified. Gating every command on the restore point made such a
+        review unresolvable: the bot stayed paused with no way to accept the
+        file. Approval needs only the version the issue describes, so the
+        restore point is checked where it is used, in the restore branch.
+        """
+        review = self.review_step()
+        gate = review.index("does not record a restore point")
+        self.assertLess(review.index("snapshot_review.py parse-command"), gate)
+        self.assertLess(review.index('decision=$(field "$classified" decision)'), gate)
+        self.assertLess(gate, review.index('git fetch --no-tags --depth=1 origin "$restore_sha"'))
+
+        # The gate sits inside the restore path, which is only entered after
+        # the approve branch has already exited the step.
+        self.assertLess(review.index("restore) ;;"), gate, "the gate belongs to the restore path")
+        self.assertLess(review.index("exit 0"), review.index("restore) ;;"))
+
+        # An unreadable reviewed version still refuses every command, because
+        # that is what keeps an outdated decision from being applied.
+        latest_gate = review.index("does not record the snapshot version it describes")
+        self.assertLess(latest_gate, review.index("snapshot_review.py parse-command"))
+
+    def test_a_clean_event_asks_who_last_changed_the_snapshot(self):
+        """An empty event diff may not settle whether a review is owed.
+
+        The guard used to trust the diff of the arriving commits alone, so a run
+        that died before it could file a review, or one whose read-only checks
+        never reached the sync, left the edit unreviewed for good: every later
+        diff of that file is clean. The guard now asks which commit last changed
+        the file and judges it by the same rules as a push.
+        """
+        guard = self.guard_step()
+        self.assertIn("snapshot_history_state", guard)
+        # The checkout is shallow, so the file's history comes from the API.
+        self.assertIn('-f path="$SNAPSHOT"', guard)
+        self.assertIn('gh api "repos/$REPOSITORY/commits" -X GET', guard)
+        # One lookup answers it: the path filter is itself the proof that this
+        # commit changed the snapshot, so no second request is needed.
+        self.assertEqual(guard.split("snapshot_history_state() {")[1].split("\n          }")[0].count("gh api"), 1)
+        self.assertIn("python3 scripts/snapshot_review.py classify-push", guard)
+        self.assertIn('merged_bot_pull_matches_head "$history_after"', guard)
+        self.assertLess(guard.index("history=$(snapshot_history_state)"), guard.index("The snapshot needs no review."))
+        self.assertIn('pause_run "Could not check who last changed the snapshot; the sync stays paused."', guard)
+        # The answer decides the review, and an unknown answer never syncs.
+        self.assertIn("origin=$history_state", guard)
+
+    def test_the_history_check_proves_the_commit_matches_the_checked_out_file(self):
+        """Judging history only helps if it is the history this run can see.
+
+        The default branch can move while a run waits in the queue, so the
+        commit that last changed the file must still describe the checked-out
+        bytes; and a listing the guard cannot read has to stop the run instead
+        of guessing. A record that simply carries no author is different: the
+        classifier reports that change unverifiable, which files a review a
+        maintainer can settle with /approve rather than failing the run.
+        """
+        helper = self.history_helper()
+        self.assertIn('git fetch --no-tags --depth=1 origin "$history_after"', helper)
+        self.assertIn('snapshot_at "$history_after" "$history"', helper)
+        self.assertIn('cmp -s "$history" "$SNAPSHOT" || status=$?', helper)
+        self.assertIn('if [[ "$status" != 0 ]]; then', helper)
+        self.assertIn('if [[ ! "$history_after" =~ $sha_pattern ]]; then', helper)
+        self.assertIn('((.[0].commit.author // {}) | type) == "object"', helper)
+        self.assertIn('type == "array" and length == 1', helper)
+        self.assertIn("history_before=$(jq -r '(.// [])[0] | ((.parents // [])[0].sha // empty)' \"$commits\")", helper)
+        self.assertIn("modified: [$snap]", helper)
+        self.assertIn("added: [], ", helper)
+        # A failed read must return, never fall through to an answer.
+        self.assertIn('rm -f "$commits"', helper)
+        self.assertGreaterEqual(helper.count("return 1"), 6, "unreadable history must not resume syncing")
+
+    def test_an_approved_snapshot_is_not_reviewed_again(self):
+        """A decision already made on this exact content must hold.
+
+        Approving an edit that matches what upstream produces earns no new bot
+        commit, so the file keeps naming the maintainer as its last author. Without
+        this check the guard would file a fresh review for an already-decided
+        snapshot on every later run, which would train maintainers to close them
+        unread. Only a closed review that recorded an outcome counts, and only
+        while the snapshot still matches what it described.
+        """
+        helper = self.history_helper()
+        # Reuses the closed review listing, and re-lists only when it is missing.
+        self.assertIn('--list-file "$RUNNER_TEMP/closed-issues.json"', helper)
+        self.assertIn("select-issue --newest", helper)
+        self.assertIn('[[ -n "$(field "$marked" resolved)" ]]', helper)
+        self.assertIn('cmp -s "$reviewed" "$SNAPSHOT"', helper)
+        self.assertEqual(helper.count('field "$marked" resolved'), 1)
+
+    def test_history_without_a_restore_point_offers_no_restore(self):
+        """A human change with no readable parent must not invent one.
+
+        The history path can find a commit whose parent cannot be used, such as
+        the commit that first added the file. That review says it cannot verify
+        the change instead of pointing at a baseline that may be wrong.
+        """
+        guard = self.guard_step()
+        block = guard.split("history=$(snapshot_history_state)", 1)[1]
+        block = block.split("          restored_snapshot=", 1)[0]
+        self.assertIn('if [[ "$origin" == "human" ]]; then', block)
+        self.assertIn('if [[ ! "$restore_sha" =~ $sha_pattern ]]; then', block)
+        self.assertIn('origin="unverifiable"', block)
+        self.assertIn('restore_sha=""', block)
+        self.assertIn('if [[ "$history_state" == "accounted" ]]; then', block)
+
+    def test_the_bot_stamps_its_own_resolution_before_closing_the_review(self):
+        """A bot-resolved review must be distinguishable from a hand-closed one.
+
+        The resolution marker is the only record of how the review ended, so every
+        close the bot performs stamps it first; otherwise the next run would reopen
+        an issue that was genuinely decided.
+        """
+        review = self.review_step()
+        self.assertIn("resolve_and_close()", review)
+        self.assertIn("python3 scripts/snapshot_review.py mark-resolved", review)
+        self.assertIn("resolve_and_close approved", review)
+        self.assertEqual(review.count("resolve_and_close restored"), 2, "both restore paths must record it")
+        self.assertEqual(
+            review.count("gh issue close"), 1, "only the helper may close, so no close can skip the marker"
+        )
+        guard = self.guard_step()
+        self.assertIn("--decision undone", guard)
+
+    def test_the_review_commands_arrive_only_through_the_comment_trigger(self):
+        """The workflow must listen for the replies it claims to honor."""
+        self.assertIn("\n  issue_comment:\n", self.workflow)
+        trigger = self.workflow.split("\n  issue_comment:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("types:", trigger)
+        self.assertIn("- created", trigger)
+        step = self.review_step()
+        self.assertIn("github.event.action == 'created'", step)
+        self.assertIn("ISSUE_NUMBER: ${{ github.event.issue.number }}", step)
+        self.assertIn("COMMENT_BODY: ${{ github.event.comment.body }}", step)
+        self.assertIn("COMMENT_ASSOCIATION: ${{ github.event.comment.author_association }}", step)
 
 
 # These tests use Git to verify that temporary files remain unstaged and
@@ -1121,10 +1546,106 @@ _GIT_CHECKOUT = bool(shutil.which("git")) and (Path(__file__).resolve().parents[
 _NEEDS_GIT = "needs a git checkout: this asks git what it would do with the shipped files"
 
 
+def iter_tests(suite: unittest.TestSuite):
+    """Yield every test case in a possibly nested suite."""
+    for item in suite:
+        if isinstance(item, unittest.TestSuite):
+            yield from iter_tests(item)
+        else:
+            yield item
+
+
 class RepositoryDataTests(unittest.TestCase):
     """Check repository data and source-level contracts used by the sync."""
 
     ROOT = Path(__file__).resolve().parents[1]
+
+    def test_every_test_method_written_is_a_test_method_collected(self):
+        """Guard against a test that exists in the file but never runs.
+
+        ``unittest`` only collects ``test_*`` methods on ``TestCase`` subclasses it can
+        see. A class that forgets to inherit ``TestCase``, a base class renamed, or a
+        method defined twice in one class all leave the suite green while that check
+        never executes. Comparing the methods the source declares against the ones the
+        loader collects catches all three, in either direction.
+        """
+        tests_dir = self.ROOT / "tests"
+        declared = 0
+        for path in sorted(tests_dir.glob("test_*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef):
+                    declared += sum(
+                        1 for item in node.body if isinstance(item, ast.FunctionDef) and item.name.startswith("test_")
+                    )
+        collected = 0
+        sys.path.insert(0, str(tests_dir))
+        try:
+            for path in sorted(tests_dir.glob("test_*.py")):
+                suite = unittest.TestLoader().loadTestsFromModule(importlib.import_module(path.stem))
+                collected += sum(1 for _ in iter_tests(suite))
+        finally:
+            sys.path.remove(str(tests_dir))
+        self.assertEqual(
+            collected,
+            declared,
+            "a test method is declared but not collected (or collected twice); check the class "
+            "bases and duplicate method names in tests/test_*.py",
+        )
+
+    def test_the_actions_output_helpers_are_not_forked(self):
+        """Keep the `$GITHUB_OUTPUT` writers in the two CLIs byte-identical.
+
+        ``snapshot_review.py`` and ``sync_vorobey_hackerpolice.py`` each carry a private
+        copy of the same two helpers: the one that opens the output file only if it is a
+        real appendable file, and the one that serializes step outputs. Both guard against
+        writing through a symlink into another runner file, so a hardening applied to one
+        copy and not the other would leave one CLI exposed with nothing failing in CI.
+
+        The copies stay because each CLI is meant to run without importing the other's
+        entry points. This test is what makes that choice safe. If they ever need to differ,
+        move them into ``playerlist.py`` with the other shared file primitives instead.
+        """
+
+        def body(source: str, name: str) -> str:
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.FunctionDef) and node.name == name:
+                    return ast.unparse(node)
+            raise AssertionError(f"{name} is no longer defined")
+
+        first = (self.ROOT / "scripts" / "snapshot_review.py").read_text(encoding="utf-8")
+        second = (self.ROOT / "scripts" / "sync_vorobey_hackerpolice.py").read_text(encoding="utf-8")
+        for name in ("_open_github_output", "_write_github_outputs"):
+            with self.subTest(helper=name):
+                self.assertEqual(
+                    body(first, name),
+                    body(second, name),
+                    f"{name} differs between the two CLIs; fix both or move it to playerlist.py",
+                )
+
+    def test_the_identity_the_bot_commits_as_is_the_identity_the_guard_judges(self):
+        """Keep the published Git author identical to the author ``classify_push`` trusts.
+
+        The review guard treats a snapshot commit as a bot update only when its
+        author name and email equal ``BOT_AUTHOR_NAME`` and ``BOT_AUTHOR_EMAIL``.
+        Each publishing step sets that identity with a literal ``git config`` line
+        in a workflow, which is a second copy of the same fact. Change one side and
+        every future bot sync starts looking like a human edit, so the bot would
+        pause on its own commit and file a review issue nobody asked for.
+        """
+        workflows = [
+            self.ROOT / ".github" / "workflows" / name
+            for name in ("python-version-check.yml", "sync-vorobey-hackerpolice.yml")
+        ]
+        for path in workflows:
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(workflow=path.name):
+                names = re.findall(r'git config user\.name "([^"]*)"', text)
+                emails = re.findall(r'git config user\.email "([^"]*)"', text)
+                self.assertTrue(names, f"{path.name} commits without setting a bot identity")
+                self.assertEqual(len(names), len(emails), f"{path.name} sets a name without an email")
+                self.assertEqual(set(names), {snapshot_review.BOT_AUTHOR_NAME})
+                self.assertEqual(set(emails), {snapshot_review.BOT_AUTHOR_EMAIL})
 
     def test_shipped_auto_racist_proofs_use_the_exact_retention_prefix(self):
         """Require stored auto-racist proof values to use the sync's exact prefix.
@@ -1177,6 +1698,53 @@ class RepositoryDataTests(unittest.TestCase):
         "towards": "toward",
         "upwards": "upward",
         "whilst": "while",
+        "analyse": "analyze",
+        "analyses": "analyzes",
+        "analysed": "analyzed",
+        "analysing": "analyzing",
+        "emphasise": "emphasize",
+        "emphasises": "emphasizes",
+        "emphasised": "emphasized",
+        "emphasising": "emphasizing",
+        "minimise": "minimize",
+        "minimises": "minimizes",
+        "minimised": "minimized",
+        "minimising": "minimizing",
+        "maximise": "maximize",
+        "maximises": "maximizes",
+        "maximised": "maximized",
+        "maximising": "maximizing",
+        "organises": "organizes",
+        "organised": "organized",
+        "organising": "organizing",
+        "prioritise": "prioritize",
+        "prioritises": "prioritizes",
+        "prioritised": "prioritized",
+        "prioritising": "prioritizing",
+        "serialise": "serialize",
+        "serialises": "serializes",
+        "serialising": "serializing",
+        "standardise": "standardize",
+        "standardises": "standardizes",
+        "standardised": "standardized",
+        "standardising": "standardizing",
+        "initialises": "initializes",
+        "initialised": "initialized",
+        "initialising": "initializing",
+        "normalises": "normalizes",
+        "normalised": "normalized",
+        "normalising": "normalizing",
+        "utilise": "utilize",
+        "utilises": "utilizes",
+        "utilised": "utilized",
+        "utilising": "utilizing",
+        "summarised": "summarized",
+        "recognising": "recognizing",
+        "honour": "honor",
+        "honoured": "honored",
+        "colours": "colors",
+        "coloured": "colored",
+        "colouring": "coloring",
     }
 
     #: Python files and bot-owned workflows/action files included in the US-English check.
@@ -1188,6 +1756,29 @@ class RepositoryDataTests(unittest.TestCase):
         (".github/workflows", "sync-vorobey-hackerpolice.yml"),
         (".github/actions/ci-checks", "action.yml"),
     )
+
+    def test_the_british_spelling_table_covers_every_inflection(self):
+        """Keep the US-English guard from matching only one form of a word.
+
+        The scanner compares whole words against ``BRITISH_SPELLINGS``. A table naming one
+        inflection of a verb but not the others lets the unnamed forms through unnoticed, and
+        that is how a British form once reached this file. Every verb family the table names
+        must therefore be complete, so the guard cannot be half-finished.
+        """
+        keys = set(self.BRITISH_SPELLINGS)
+        offenders = []
+        for stem in sorted(key for key in keys if key.endswith(("ise", "our"))):
+            if stem.endswith("ise"):
+                family = [stem, stem + "s", stem + "d", stem[:-1] + "ing"]
+            elif any(key.startswith(stem) and key.endswith(("ed", "ing")) for key in keys):
+                # Only verb families conjugate; a noun has no past or progressive form to check.
+                family = [stem, stem + "s", stem + "ed", stem + "ing"]
+            else:
+                continue
+            missing = [form for form in family if form not in keys]
+            if missing:
+                offenders.append(f"{stem}: missing " + ", ".join(missing))
+        self.assertEqual(offenders, [], "add every inflection to BRITISH_SPELLINGS so no form slips through")
 
     def test_the_project_is_written_in_us_english(self):
         """Check US English spellings in Python and bot-owned action/workflow files.
@@ -1251,6 +1842,7 @@ class RepositoryDataTests(unittest.TestCase):
         ("_MALFORMED_URL", "[malformed URL omitted]"),
         ("_URL_TOO_DEEPLY_ENCODED", "[URL omitted: too deeply encoded to inspect safely]"),
         ("NOT_A_REGULAR_FILE", "not a regular file"),
+        ("DEFAULT_SNAPSHOT_PATH", '"snapshot/playerlist.vorobey-hackerpolice.json"'),
         # Count quotation marks so a duplicated value is detected without matching
         # the identifier used at each substitution site.
         ("REDACTED", '"REDACTED"'),
