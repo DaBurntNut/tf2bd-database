@@ -377,10 +377,27 @@ class ClassifyPushTests(unittest.TestCase):
         self.assertEqual(self.classify(payload), "human")
 
     def test_branch_creation_sha_is_unverifiable(self):
-        self.assertEqual(self.classify(push_payload(), before="0" * 40), "unverifiable")
+        """A creation has no previous commit, so nothing can be attributed to it.
+
+        The zeros must arrive in the payload *and* in the step inputs: a payload
+        that merely disagrees with the step inputs is the mismatch case, tested
+        separately. The default commit list here is a bot snapshot commit, so this
+        also proves the missing bound outranks a list that looks like a bot update.
+        """
+        self.assertEqual(self.classify(push_payload(before="0" * 40), before="0" * 40), "unverifiable")
+        self.assertEqual(
+            self.classify(push_payload(before="0" * 40, commits=[human_commit()]), before="0" * 40), "unverifiable"
+        )
+
+    def test_author_fields_that_are_not_strings_are_unverifiable(self):
+        for author in ({"name": 7, "email": "x@e.invalid"}, {"name": "n", "email": None}, {}):
+            with self.subTest(author=author):
+                commit = human_commit(author=author)
+                self.assertEqual(self.classify(push_payload(commits=[commit])), "unverifiable")
 
     def test_branch_deletion_sha_is_unverifiable(self):
-        self.assertEqual(self.classify(push_payload(), after="0" * 40), "unverifiable")
+        """A deletion removes the snapshot instead of changing it, so it proves nothing."""
+        self.assertEqual(self.classify(push_payload(after="0" * 40), after="0" * 40), "unverifiable")
 
     def test_mismatched_payload_bounds_are_unverifiable(self):
         self.assertEqual(self.classify(push_payload(before=SHA_C)), "unverifiable")
@@ -782,6 +799,84 @@ class RenderIssueBodyTests(unittest.TestCase):
         )
         self.assertNotIn("comparison link", body)
         self.assertIn("`unknown`", body)
+
+    def test_only_the_latest_snapshot_unreadable_blames_the_latest_only(self):
+        body = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=b"{not json",
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertIn("- Previous snapshot: 1 usable SteamID", body)
+        self.assertIn("- Latest snapshot: cannot be read as-is", body)
+        self.assertIn("- Latest snapshot error:", body)
+        self.assertNotIn("Previous snapshot: cannot be safely identified", body)
+        self.assertIn("`/approve` is not available while the latest snapshot cannot be read as-is.", body)
+        self.assertNotIn("Reply `/approve`", body)
+
+    def test_only_the_previous_snapshot_unreadable_blames_the_previous_only(self):
+        body = render_issue_body(
+            previous_bytes=b"[1,2,3]",
+            current_bytes=snapshot_bytes("[U:1:1]"),
+            restore_sha=None,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+        )
+        self.assertIn("- Previous snapshot: cannot be safely identified", body)
+        self.assertIn("- Previous snapshot error:", body)
+        self.assertIn("- Latest snapshot: 1 usable SteamID", body)
+        self.assertNotIn("Latest snapshot: cannot be read as-is", body)
+
+    def test_both_snapshots_unreadable_withholds_approve(self):
+        body = render_issue_body(
+            previous_bytes=b"{not json",
+            current_bytes=b"[1,2,3]",
+            restore_sha=None,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+        )
+        self.assertIn("- Previous snapshot error:", body)
+        self.assertIn("- Latest snapshot error:", body)
+        self.assertIn("Please investigate rather than guessing.", body)
+        self.assertNotIn("Reply `/approve`", body)
+        self.assertNotIn("Reply `/restore`", body)
+        self.assertIn(render_marker(None, SHA_B), body)
+
+    def test_missing_previous_snapshot_is_reported_as_missing(self):
+        """No previous file is a different reason from a corrupt one, and it is named."""
+        body = render_issue_body(
+            previous_bytes=None,
+            current_bytes=snapshot_bytes("[U:1:1]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertIn("- Previous snapshot: cannot be safely identified", body)
+        self.assertIn("- Previous snapshot error: `the previous snapshot is missing`", body)
+        self.assertIn("- Latest snapshot: 1 usable SteamID", body)
+
+    def test_large_change_stays_inside_the_github_issue_body_limit(self):
+        """GitHub rejects an issue body over 65,536 characters, which would strand the run."""
+        previous = snapshot_bytes(*[f"[U:1:{i}]" for i in range(1, 6001)])
+        current = snapshot_bytes(*[f"[U:1:{i}]" for i in range(5001, 11001)])
+        body = render_issue_body(
+            previous_bytes=previous,
+            current_bytes=current,
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertIn("Previous snapshot: 6,000 usable SteamIDs", body)
+        self.assertIn("Added since the previous snapshot: 5,000 SteamIDs", body)
+        self.assertIn("Removed since the previous snapshot: 5,000 SteamIDs", body)
+        self.assertIn(", and 4,980 more (see the comparison link for the full list)", body)
+        self.assertLess(len(body), 65_536)
 
 
 class RenderCommentTests(unittest.TestCase):

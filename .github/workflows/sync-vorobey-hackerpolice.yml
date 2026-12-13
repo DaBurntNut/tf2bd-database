@@ -434,6 +434,13 @@ jobs:
             if [[ ! "$PUSH_BEFORE" =~ $sha_pattern ]] || [[ ! "$PUSH_AFTER" =~ $sha_pattern ]]; then
               pause_run "Could not verify this push's snapshot diff; stopping for maintainer review."
             fi
+            # An all-zero bound means this push created or deleted the branch, so no
+            # previous commit exists to compare against or restore. Without this the
+            # run only stopped because the fetch of 0000...0000 failed, which left the
+            # review unattributed by accident rather than by rule.
+            if [[ "$PUSH_BEFORE" =~ ^0+$ ]] || [[ "$PUSH_AFTER" =~ ^0+$ ]]; then
+              pause_run "This push did not start from an existing commit; stopping for maintainer review."
+            fi
 
             # The remote default branch may advance while this run is queued.
             # Fetch only the event commits so the comparison covers this push.

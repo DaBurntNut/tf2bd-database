@@ -126,6 +126,9 @@ MAX_DIFF_IDS_SHOWN = 20
 MAX_SNAPSHOT_BYTES = MAX_FILE_BYTES
 
 _SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$", re.ASCII)
+# GitHub sends an all-zero SHA as the missing end of a branch creation or
+# deletion. It is well-formed hex, so it passes _SHA_RE; treat it separately.
+_NULL_SHA_RE = re.compile(r"^0+$", re.ASCII)
 _MARKER_RE = re.compile(
     r"<!--\s*snapshot-review:\s*restore-sha=([0-9a-f]*)\s+latest-sha=([0-9a-f]*)"
     r"(?:\s+resolved=([a-z-]*))?\s*-->",
@@ -199,6 +202,16 @@ def _one_line(value: str) -> str:
 def validate_sha(value: str) -> bool:
     """Return whether ``value`` is a full lowercase hex commit SHA."""
     return _SHA_RE.match(value) is not None
+
+
+def is_null_sha(value: str) -> bool:
+    """Return whether ``value`` is the all-zero SHA that stands for a missing commit.
+
+    GitHub reports it as ``before`` when a push creates a branch and as ``after``
+    when a push deletes one. Neither event has a real previous commit to compare
+    against, so no origin can be attributed to it.
+    """
+    return _NULL_SHA_RE.fullmatch(value) is not None
 
 
 def parse_snapshot_bytes(data: bytes | None, label: str) -> SnapshotParse:
@@ -322,6 +335,11 @@ def classify_push(payload: object, *, snapshot_path: str, before: str, after: st
     if not isinstance(payload, Mapping):
         return ORIGIN_UNVERIFIABLE
     if not validate_sha(before) or not validate_sha(after):
+        return ORIGIN_UNVERIFIABLE
+    # A branch creation can carry a commit list that looks exactly like a bot
+    # update, and a deletion carries one that names a snapshot that no longer
+    # exists. Neither has a previous commit to restore, so the push proves nothing.
+    if is_null_sha(before) or is_null_sha(after):
         return ORIGIN_UNVERIFIABLE
     if payload.get("before") != before or payload.get("after") != after:
         return ORIGIN_UNVERIFIABLE
