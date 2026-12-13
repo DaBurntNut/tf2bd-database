@@ -88,7 +88,7 @@ MAX_ATTRIBUTE_CHARS = 40
 MAX_ATTRIBUTE_CELLS = 8
 
 # Percent-encode characters that can break a Markdown link target.
-# Escape pipes because GFM treats them as table separators.
+# Pipes are percent-encoded too, because GFM treats a raw pipe as a table separator.
 _LINK_ESCAPES = str.maketrans(
     {
         "(": "%28",
@@ -1148,8 +1148,8 @@ def _render_body(
 # Row-limit pairs tried in order when the report exceeds its byte budget.
 # First reduce upstream-removal rows to the 100-row floor while keeping the
 # change-row cap at its maximum. Then reduce change rows, followed by the
-# remaining removal-row cap. The initial 50-row steps avoid skipping
-# intermediate removal caps that may fit more rows than a lower limit.
+# remaining removal-row cap. The 250, 200, and 150 removal caps step down by
+# 50 rows so the largest removal table that fits is kept.
 _REMOVED_TABLE_FLOOR = 100
 _SHRINK_STEPS: tuple[tuple[int, int], ...] = (
     (MAX_CHANGE_TABLE_ROWS, 250),
