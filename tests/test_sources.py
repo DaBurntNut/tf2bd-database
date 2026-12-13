@@ -1053,16 +1053,45 @@ class SourceFetchTests(unittest.TestCase):
             "ftps:user:FTP_SECRET@h/x",
             "sftp:user:FTP_SECRET@h",
             "scp:user:FTP_SECRET@h",
+            "ftp::FTP_SECRET@h",
+            "ftp:%3AFTP_SECRET%40h",
+            "ftp:user%3AFTP_SECRET@h",
+            "sftp:user:FTP_SECRET%40h",
         ):
             with self.subTest(text=text):
                 shown = sources.redact_urls_in_text(text)
                 self.assertNotIn("FTP_SECRET", shown)
-                self.assertIn("@h", shown)
+                self.assertIn("REDACTED@h", shown)
 
     def test_file_transfer_prose_without_colon_userinfo_is_unchanged(self):
-        for text in ("ftp:host@x", "xftp:a:b@c", "note: jane doe@example.com"):
+        for text in (
+            "ftp:host@x",
+            "xftp:a:b@c",
+            "note: jane doe@example.com",
+            "ftp:host%40x",
+            "ftp:host%3A8080",
+        ):
             with self.subTest(text=text):
                 self.assertEqual(text, sources.redact_urls_in_text(text))
+
+    def test_a_second_redaction_pass_never_reveals_a_secret(self):
+        # Redaction is not guaranteed to be a fixed point, so a second pass may
+        # rewrite the text. The guarantee is that no pass reveals the secret.
+        for text in (
+            "scp:https:user:SECRET_A@h",
+            "ftp:user:SECRET_A@h",
+            "ftps:https:user:SECRET_A@h",
+            "https://u:SECRET_A@h/x?token=SECRET_A",
+            "to:ken:SECRET_A",
+            "tökén=SECRET_A",
+            "ftps:user:SECRET_A@h/x?token=SECRET_A",
+            "ftp:%3ASECRET_A%40h",
+        ):
+            with self.subTest(text=text):
+                first = sources.redact_urls_in_text(text)
+                second = sources.redact_urls_in_text(first)
+                self.assertNotIn("SECRET_A", first)
+                self.assertNotIn("SECRET_A", second)
 
     def test_redact_url_credentials_inside_prose_without_rewriting_the_prose(self):
         text = "Context: https://user:PROSE_PASSWORD@example.invalid/watch?token=PROSE_TOKEN."

@@ -505,8 +505,10 @@ _SPLIT_USERINFO_IN_TEXT = re.compile(
 )
 # File-transfer schemes written without ``//`` (``ftp:user:SECRET@host``). Only a
 # colon-separated userinfo matches, so ``ftp:host@x`` and ordinary prose stay unchanged.
+# The colon (``:`` or ``%3A``) and the closing ``@`` (or ``%40``) may be percent-encoded.
 _FILE_TRANSFER_USERINFO_IN_TEXT = re.compile(
-    r"(?<![a-z0-9+.-])(?P<prefix>(?:ftps?|sftp|scp):)(?!//)[^\s/?#@<>\"'`:]*:[^\s/?#@<>\"'`]*@",
+    r"(?<![a-z0-9+.-])(?P<prefix>(?:ftps?|sftp|scp):)(?!//)[^\s/?#@<>\"'`]*?"
+    r"(?::|%(?:25)*3A)[^\s/?#@<>\"'`]*(?:@|%(?:25)*40)",
     re.IGNORECASE | re.ASCII,
 )
 
