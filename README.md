@@ -154,6 +154,11 @@ To confirm a pause after changing this automation: edit the snapshot on a
 branch, merge it, then check that the review issue opens, the bot pull request
 closes with its branch deleted, and `/restore` writes the earlier snapshot back.
 
+When the bot cannot attribute a change to a person or to its own update, the issue
+says so and names the proof that was missing. It still offers `/restore` whenever
+the earlier snapshot could be read: an unattributed change is not an unrecoverable
+one, and only who made it is unknown.
+
 Closing the review issue is **not** a decision. If the snapshot still matches the
 version the issue described, the bot reopens the issue on the next run and stays
 paused, because a hand-closed issue would otherwise accept the edit silently and

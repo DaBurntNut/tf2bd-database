@@ -324,6 +324,50 @@ def _commit_touches(commit: object, snapshot_path: str) -> bool | None:
     return touched
 
 
+def classify_push_detail(payload: object, *, snapshot_path: str, before: str, after: str) -> tuple[str, str]:
+    """Return one push's snapshot origin and why it could not be attributed.
+
+    The origin follows ``classify_push`` exactly. The reason is a short sentence
+    naming the check that stopped attribution, and it is empty whenever the
+    origin is not ``unverifiable``. It exists because the workflow has to tell a
+    maintainer which proof was missing: the run log that held the details may
+    never be opened, and the review issue is the only durable record.
+    """
+    if not isinstance(payload, Mapping):
+        return ORIGIN_UNVERIFIABLE, "the push payload is not a JSON object"
+    if not validate_sha(before) or not validate_sha(after):
+        return ORIGIN_UNVERIFIABLE, "either end of the push is not a full commit SHA"
+    # A branch creation can carry a commit list that looks exactly like a bot
+    # update, and a deletion carries one that names a snapshot that no longer
+    # exists. Neither has a previous commit to restore, so the push proves nothing.
+    if is_null_sha(before) or is_null_sha(after):
+        return ORIGIN_UNVERIFIABLE, "the push created or deleted the branch, so there is no previous commit"
+    if payload.get("before") != before or payload.get("after") != after:
+        return ORIGIN_UNVERIFIABLE, "the payload before and after do not match the push bounds"
+    commits = payload.get("commits")
+    if not isinstance(commits, list) or not commits:
+        return ORIGIN_UNVERIFIABLE, "the payload carries no list of commits"
+    head_commit = payload.get("head_commit")
+    if not isinstance(head_commit, Mapping) or head_commit.get("id") != after:
+        return ORIGIN_UNVERIFIABLE, "the payload head commit is not the commit at the end of the push"
+    touching: list[bool] = []
+    for index, commit in enumerate(commits):
+        touched = _commit_touches(commit, snapshot_path)
+        if touched is None:
+            return (
+                ORIGIN_UNVERIFIABLE,
+                f"commit {index + 1} of the push does not list its added, modified, and removed files",
+            )
+        if touched:
+            author = _is_bot_author(commit)
+            if author is None:
+                return ORIGIN_UNVERIFIABLE, f"commit {index + 1} changed the snapshot without an author identity"
+            touching.append(author)
+    if not touching:
+        return ORIGIN_UNVERIFIABLE, "no commit in the payload names the snapshot file"
+    return (ORIGIN_BOT if all(touching) else ORIGIN_HUMAN), ""
+
+
 def classify_push(payload: object, *, snapshot_path: str, before: str, after: str) -> str:
     """Return the origin of one push's snapshot change.
 
@@ -335,37 +379,12 @@ def classify_push(payload: object, *, snapshot_path: str, before: str, after: st
     commits, a truncated commit list, or a snapshot change no commit claims —
     returns ``unverifiable`` so the workflow pauses and says it cannot verify
     the change instead of claiming a human made it.
+
+    ``classify_push_detail`` returns the same value together with the sentence
+    naming the check that could not establish it.
     """
-    if not isinstance(payload, Mapping):
-        return ORIGIN_UNVERIFIABLE
-    if not validate_sha(before) or not validate_sha(after):
-        return ORIGIN_UNVERIFIABLE
-    # A branch creation can carry a commit list that looks exactly like a bot
-    # update, and a deletion carries one that names a snapshot that no longer
-    # exists. Neither has a previous commit to restore, so the push proves nothing.
-    if is_null_sha(before) or is_null_sha(after):
-        return ORIGIN_UNVERIFIABLE
-    if payload.get("before") != before or payload.get("after") != after:
-        return ORIGIN_UNVERIFIABLE
-    commits = payload.get("commits")
-    if not isinstance(commits, list) or not commits:
-        return ORIGIN_UNVERIFIABLE
-    head_commit = payload.get("head_commit")
-    if not isinstance(head_commit, Mapping) or head_commit.get("id") != after:
-        return ORIGIN_UNVERIFIABLE
-    touching: list[bool] = []
-    for commit in commits:
-        touched = _commit_touches(commit, snapshot_path)
-        if touched is None:
-            return ORIGIN_UNVERIFIABLE
-        if touched:
-            author = _is_bot_author(commit)
-            if author is None:
-                return ORIGIN_UNVERIFIABLE
-            touching.append(author)
-    if not touching:
-        return ORIGIN_UNVERIFIABLE
-    return ORIGIN_BOT if all(touching) else ORIGIN_HUMAN
+    origin, _ = classify_push_detail(payload, snapshot_path=snapshot_path, before=before, after=after)
+    return origin
 
 
 def select_issue(
@@ -616,6 +635,24 @@ def _pause_notice(snapshot_path: str) -> str | None:
     )
 
 
+_MAX_ORIGIN_REASON_CHARS = 240
+
+
+def _origin_reason_line(reason: str) -> str | None:
+    """Render why the origin could not be verified, or ``None`` if unusable.
+
+    The text comes from this workflow's own checks, not from a comment, but it
+    can quote a payload error, so it is collapsed to one line, stripped of
+    backticks, and bounded before it reaches the issue body.
+    """
+    collapsed = " ".join(reason.split())
+    if not collapsed:
+        return None
+    if len(collapsed) > _MAX_ORIGIN_REASON_CHARS:
+        collapsed = collapsed[: _MAX_ORIGIN_REASON_CHARS - 1] + "."
+    return f"Why this is unverifiable: {collapsed.replace('`', chr(39))}"
+
+
 def render_issue_body(
     *,
     previous_bytes: bytes | None,
@@ -625,15 +662,24 @@ def render_issue_body(
     repository: str,
     origin: str,
     snapshot_path: str = "",
+    origin_reason: str = "",
 ) -> str:
     """Render the snapshot-review issue body for one snapshot change.
 
     ``origin`` is ``"human"`` when the change is verified as outside a bot
     update, or ``"unverifiable"`` when its origin cannot be verified. The
-    unverifiable variant never claims a human made the change and never
-    offers a restore from a guessed previous snapshot. The third value
+    unverifiable variant never claims a human made the change. The third value
     ``classify_push`` can return, ``bot``, never reaches this renderer: a
     verified bot update opens no review.
+
+    Both variants offer ``/restore`` only when the previous snapshot was read,
+    so a restore is never advertised from a guessed previous state. When that
+    snapshot is readable, an unattributed change still says so: the unknown is
+    who edited the file, not what the file used to contain.
+
+    ``origin_reason`` names the check that could not attribute the change. It
+    is shown only for ``"unverifiable"``, and empty or unusable values add
+    nothing.
 
     ``snapshot_path`` is the configured snapshot file. When it is usable it is
     named in the pause notice, so a maintainer reading a notification knows
@@ -653,7 +699,17 @@ def render_issue_body(
     if unverifiable:
         lines.append("I can't verify this change. The bot is paused.")
         lines.append("")
-        lines.append("The previous snapshot cannot be safely identified. Please investigate rather than guessing.")
+        if previous_ok:
+            lines.append(
+                "The snapshot before this change was read, so this edit can be undone. "
+                "What is unknown is who made the change, not what it replaced."
+            )
+        else:
+            lines.append("The previous snapshot cannot be safely identified. Please investigate rather than guessing.")
+        reason = _origin_reason_line(origin_reason)
+        if reason is not None:
+            lines.append("")
+            lines.append(reason)
     else:
         lines.append("The snapshot changed outside a verified bot update. The bot is paused.")
 
@@ -663,31 +719,22 @@ def render_issue_body(
         lines.append(f"Review what changed: [comparison link]({compare_url})")
 
     lines.append("")
-    if unverifiable:
-        if current_ok:
-            lines.append("Put the command on a line of its own; a comment that only mentions it does nothing.")
-            lines.append("")
-            lines.append("- Reply `/approve` to accept this snapshot and run a fresh sync.")
-        lines.append("")
-        lines.append(
-            "Before approving: If players were removed from the snapshot, the bot may no longer be able to tell "
-            "that they disappeared from the upstream list."
-        )
-    else:
+    if current_ok or previous_ok:
         lines.append("Put one command on a line of its own; a comment that only mentions a command does nothing.")
         lines.append("")
-        if previous_ok:
-            lines.append("- Reply `/restore` to restore the previous snapshot and run a fresh sync.")
-        if current_ok:
-            lines.append("- Reply `/approve` to accept this snapshot and run a fresh sync.")
-        elif previous_ok:
-            lines.append("")
-            lines.append("`/approve` is not available while the latest snapshot cannot be read as-is.")
+    if previous_ok:
+        lines.append("- Reply `/restore` to restore the previous snapshot and run a fresh sync.")
+    if current_ok:
+        lines.append("- Reply `/approve` to accept this snapshot and run a fresh sync.")
+    elif previous_ok:
         lines.append("")
-        lines.append(
-            "Before approving: If players were removed from the snapshot, the bot may no longer be able to tell "
-            "that they disappeared from the upstream list."
-        )
+        lines.append("`/approve` is not available while the latest snapshot cannot be read as-is.")
+    lines.append("")
+    lines.append(
+        "Before approving: If players were removed from the snapshot, the bot may no longer be able to tell "
+        "that they disappeared from the upstream list."
+    )
+    if not unverifiable:
         lines.append("")
         lines.append(
             "If the snapshot changes again, this issue will be updated and you'll need to review the new version. "
@@ -964,6 +1011,12 @@ def build_parser() -> argparse.ArgumentParser:
     compare.add_argument("--repo", required=True, metavar="REPO", help="repository as owner/repo")
     compare.add_argument("--origin", required=True, choices=("human", "unverifiable"), help="change origin")
     compare.add_argument("--snapshot", default="", metavar="PATH", help="snapshot file path to name in the notice")
+    compare.add_argument(
+        "--origin-reason",
+        default="",
+        metavar="TEXT",
+        help="why the origin could not be verified, shown only for an unattributed change",
+    )
     compare.add_argument("--output", required=True, metavar="PATH", help="issue body output file")
 
     marker = subparsers.add_parser("parse-marker", help="extract restore and latest SHAs from an issue body")
@@ -1022,6 +1075,7 @@ def _run_compare(args: argparse.Namespace) -> int:
         repository=args.repo,
         origin=args.origin,
         snapshot_path=args.snapshot,
+        origin_reason=args.origin_reason,
     )
     _write_text_file(Path(args.output), body)
     return 0
@@ -1078,9 +1132,11 @@ def _run_check_manual_restore(args: argparse.Namespace) -> int:
 
 def _run_classify_push(args: argparse.Namespace) -> int:
     payload = _read_json_file(Path(args.event_file))
-    origin = classify_push(payload, snapshot_path=args.snapshot, before=args.before, after=args.after)
+    origin, reason = classify_push_detail(payload, snapshot_path=args.snapshot, before=args.before, after=args.after)
     _write_github_outputs(origin=origin)
     print(f"origin={origin}")
+    if reason:
+        print(f"reason={reason}")
     return 0
 
 
