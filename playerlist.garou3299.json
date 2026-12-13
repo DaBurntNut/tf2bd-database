@@ -3707,7 +3707,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "PrinceLoveTakis",
@@ -4956,7 +4956,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "raaaaaaaaaaaaaaaaaaaa",
@@ -5365,7 +5365,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious",
+				"cheater",
 				"racist"
 			],
 			"last_seen": {
@@ -5472,7 +5472,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "T-S",
@@ -6006,7 +6006,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "*",
@@ -6213,6 +6213,7 @@
 		},
 		{
 			"attributes": [
+				"cheater",
 				"racist"
 			],
 			"last_seen": {
