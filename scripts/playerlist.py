@@ -60,7 +60,8 @@ def not_a_json_object_message(subject: str) -> str:
 CANONICAL_PREFIX = "[U:1:"
 CANONICAL_SUFFIX = "]"
 
-# TF2BD v3 attributes, ordered as written.
+# The attribute names this bot recognizes, in the order ``order_attributes`` sorts them
+# into. An entry carrying anything else is reported as an unknown attribute.
 ATTRIBUTE_ORDER: tuple[str, ...] = ("cheater", "suspicious", "exploiter", "racist")
 KNOWN_ATTRIBUTES = frozenset(ATTRIBUTE_ORDER)
 
