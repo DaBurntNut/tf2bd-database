@@ -1033,6 +1033,37 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotIn("PROSE_COLON_SECRET", shown)
         self.assertIn("REDACTED", shown)
 
+    def test_accented_credential_names_are_redacted_like_ascii_names(self):
+        for text in (
+            "tökén=ACCENT_SECRET",
+            "to\u006b\u0065\u0301n=ACCENT_SECRET",
+            "https://h/x?tökén=ACCENT_SECRET",
+        ):
+            with self.subTest(text=text):
+                shown = sources.redact_urls_in_text(text)
+                self.assertNotIn("ACCENT_SECRET", shown)
+
+    def test_accented_non_credential_names_are_not_redacted(self):
+        text = "https://h/x?tkén=PLAIN_VALUE"
+        self.assertEqual(text, sources.redact_urls_in_text(text))
+
+    def test_file_transfer_userinfo_without_double_slash_is_redacted(self):
+        for text in (
+            "ftp:user:FTP_SECRET@h",
+            "ftps:user:FTP_SECRET@h/x",
+            "sftp:user:FTP_SECRET@h",
+            "scp:user:FTP_SECRET@h",
+        ):
+            with self.subTest(text=text):
+                shown = sources.redact_urls_in_text(text)
+                self.assertNotIn("FTP_SECRET", shown)
+                self.assertIn("@h", shown)
+
+    def test_file_transfer_prose_without_colon_userinfo_is_unchanged(self):
+        for text in ("ftp:host@x", "xftp:a:b@c", "note: jane doe@example.com"):
+            with self.subTest(text=text):
+                self.assertEqual(text, sources.redact_urls_in_text(text))
+
     def test_redact_url_credentials_inside_prose_without_rewriting_the_prose(self):
         text = "Context: https://user:PROSE_PASSWORD@example.invalid/watch?token=PROSE_TOKEN."
         shown = sources.redact_urls_in_text(text)

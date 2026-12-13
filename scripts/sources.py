@@ -493,13 +493,20 @@ _QUERY_PARAM_IN_TEXT = re.compile(
 # may delimit URLs in prose but can also appear inside userinfo; the closing
 # ``@`` may be percent-encoded. Redact the whole span rather than parsing it.
 #
-# The no-``//`` form is restricted to HTTP(S). For example, ``https:user
+# The no-``//`` form here is restricted to HTTP(S); file-transfer schemes have their own
+# rule below. For example, ``https:user
 # name:SECRET@host`` has no authority for ``urlsplit`` to inspect, while
 # treating ``note: jane doe@example.com`` as a URL would redact ordinary prose.
 # The first character class excludes split characters to avoid overlapping
 # backtracking on malformed text with no closing ``@``.
 _SPLIT_USERINFO_IN_TEXT = re.compile(
     r"(?P<prefix>(?:[a-z][a-z0-9+.-]*:)?//|https?:)[^/@?#<>\"'`\s]*[<>\"'`\s][^/@?#]*(?:@|%(?:25)*40)",
+    re.IGNORECASE | re.ASCII,
+)
+# File-transfer schemes written without ``//`` (``ftp:user:SECRET@host``). Only a
+# colon-separated userinfo matches, so ``ftp:host@x`` and ordinary prose stay unchanged.
+_FILE_TRANSFER_USERINFO_IN_TEXT = re.compile(
+    r"(?<![a-z0-9+.-])(?P<prefix>(?:ftps?|sftp|scp):)(?!//)[^\s/?#@<>\"'`:]*:[^\s/?#@<>\"'`]*@",
     re.IGNORECASE | re.ASCII,
 )
 
@@ -899,6 +906,7 @@ def _redact_urls_in_text(
         if from_entities is not None:
             return from_entities
     text = _SPLIT_USERINFO_IN_TEXT.sub(_redact_userinfo_span, text)
+    text = _FILE_TRANSFER_USERINFO_IN_TEXT.sub(_redact_userinfo_span, text)
     # Inspect HTTP strings containing @ even when malformed syntax left userinfo in the path.
     text = _HTTP_URL_WITH_AT_IN_TEXT.sub(lambda match: _redact_url_occurrence(match, depth), text)
     # Do not parse prose colons as schemes; redact standalone queries and embedded URLs separately.
@@ -924,10 +932,6 @@ def redact_urls_in_text(text: str) -> str:
     differently; the result is not necessarily a fixed point. Redaction uses
     recognized patterns and bounded decoding, not a general scan for arbitrary
     unlabeled or deeply encoded secrets.
-
-    Known unredacted forms: a query parameter name containing non-ASCII letters
-    (``tökén=SECRETVAL``) and userinfo after a scheme written without ``//``
-    (``ftp:user:SECRETVAL@h``). Both values pass through unchanged.
     """
     return redact_diagnostic_text(_redact_urls_in_text(text, 0))
 

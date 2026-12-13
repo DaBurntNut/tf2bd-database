@@ -213,14 +213,17 @@ def no_surrogates(value: str) -> str:
 def fold_name_for_matching(name: str) -> str:
     """Normalize a field name before matching credential markers.
 
-    Applies Unicode NFKC normalization, removes characters in Unicode
+    Applies Unicode NFKC normalization, removes combining marks (so an accented
+    spelling such as ``tökén`` matches ``token``), removes characters in Unicode
     categories C and Z, and case-folds the result. This handles compatibility
     forms such as full-width letters and removes control, format, separator,
     surrogate, private-use, and unassigned characters. This module uses it
     for diagnostic field names; ``sources`` also uses it for URL query names.
     """
     folded = unicodedata.normalize("NFKC", name)
-    return "".join(char for char in folded if unicodedata.category(char)[0] not in {"C", "Z"}).casefold()
+    decomposed = unicodedata.normalize("NFKD", folded)
+    without_marks = "".join(char for char in decomposed if unicodedata.category(char) != "Mn")
+    return "".join(char for char in without_marks if unicodedata.category(char)[0] not in {"C", "Z"}).casefold()
 
 
 def _has_credential_name_marker(name: str) -> bool:
