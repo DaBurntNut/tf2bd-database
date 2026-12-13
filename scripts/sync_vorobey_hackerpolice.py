@@ -290,7 +290,8 @@ def _log_validation(result: ValidationResult, context: str) -> None:
     bounded, redacting preview, so these messages carry newlines as the two
     characters ``\\n``. ``display_path`` would redact any credential-like
     ``key=value`` pair these messages report, hiding the value, so they use
-    ``display_raw``, which escapes only control characters for the terminal.
+    ``display_raw``, which escapes every non-printable character (control and
+    format characters such as bidi overrides) for the terminal.
     """
     for warning in result.warnings:
         LOGGER.warning("%s", playerlist.display_raw(warning))
@@ -462,7 +463,10 @@ def _log_outcome(changes: list[Change], path: Path, *, modified: bool, dry_run: 
 
 
 def _same_file(first: Path, second: Path) -> bool:
-    """Compare resolved paths and existing inodes, failing closed on lookup errors."""
+    """Compare resolved paths and existing inodes.
+
+    A missing path is never an alias; any other lookup error raises ``SyncError``.
+    """
     try:
         if first.resolve() == second.resolve():
             return True
