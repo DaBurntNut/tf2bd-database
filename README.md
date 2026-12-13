@@ -96,12 +96,12 @@ snapshot commit, or the new snapshot matches, byte for byte, the snapshot in a
 merged pull request from the bot branch. A scheduled or manually dispatched run
 also pauses while a review issue stays open.
 
-
 An edited issue body can leave the bot unable to read which snapshot version the
 review described. That never reads as approval: the review stays open, syncing
 stays paused, and `/approve` still resolves it because accepting the file present
 on the default branch needs no restore point. `/restore` does, so it refuses and
 asks you to investigate instead of guessing a baseline.
+
 `/restore` writes the snapshot back to the default branch directly when it can.
 Branch protection can refuse that write, so the same change is offered as a
 restoration pull request instead, and the bot stays paused until it is merged.
@@ -138,6 +138,17 @@ until a decision is recorded. A hard block would need branch protection with a
 required status check, which this repository does not enable — and requiring
 pull requests there would also refuse the manual `commit` mode, which pushes to
 the default branch directly.
+
+Two more limits are worth knowing, both of which fail toward pausing rather
+than toward publishing. Both review lookups read at most **500 issues**,
+because `gh` returns 30 by default; if a repository ever accumulated more
+matching issues than that, an older one could be missed, and the run still
+would not sync, because the history check refuses to publish content it cannot
+account for and files a review instead. And the review issue is recognized by
+its **exact title**, so renaming it means the guard no longer sees that review:
+it opens a fresh one and stays paused, while the renamed issue keeps its older
+restore point. Neither case overwrites a snapshot, and both are visible as two
+open review issues rather than a silent sync.
 
 To confirm a pause after changing this automation: edit the snapshot on a
 branch, merge it, then check that the review issue opens, the bot pull request
