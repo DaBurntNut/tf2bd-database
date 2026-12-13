@@ -53,7 +53,7 @@ SOURCE_REPO_URL = "https://github.com/Nocrex/Tom/blob/main/playerlist.vorobey-ha
 
 # Keep a few unusable values as examples; ``skipped`` remains the exact total.
 MAX_SKIPPED_EXAMPLES = 5
-# Longer than any canonical SteamID spelling; overlong unusable values use the escaped preview.
+# Longer than any canonical SteamID spelling; overlong unusable values are shortened by _shown, with a trailing "…".
 MAX_SKIPPED_EXAMPLES_CHARS = 60
 
 
@@ -233,9 +233,10 @@ def _declared_length(response: object) -> int | None:
     # Accept only ASCII digits in Content-Length.
     if isinstance(declared, str) and declared.isascii() and declared.isdigit():
         # Bound digits after leading zeros before int(): a hostile header with
-        # thousands of digits could exceed Python's conversion limit. Ten
-        # significant digits already exceed the 64 MiB cap; more use an
-        # over-limit sentinel. Leading zeros do not count toward this bound.
+        # thousands of digits could exceed Python's int-conversion limit. Values
+        # with more than ten significant digits are at least 10**10 bytes, far
+        # above the 64 MiB cap, so they map to the over-limit sentinel without
+        # conversion. Leading zeros do not count toward this bound.
         significant = declared.lstrip("0") or "0"
         return int(significant) if len(significant) <= 10 else MAX_SOURCE_BYTES + 1
     return None
@@ -515,7 +516,7 @@ def _one_line(value: str) -> str:
     return "".join(pieces)
 
 
-# Bound every URL included in logs or reports.
+# Maximum characters of a redacted URL that redact_url returns before the "…" cut marker.
 MAX_URL_DISPLAY_CHARS = 2048
 
 
@@ -1156,7 +1157,8 @@ def _github_blob_url(source: str, sha: Any) -> str | None:
     """Return the Git Blob API URL for a Contents response, or ``None``.
 
     ``None`` unless the source is an ``api.github.com`` contents URL and ``sha``
-    is a full 40- or 64-character lowercase hex object ID.
+    is a full 40- or 64-character lowercase hex object ID. The source's port is
+    ignored: the returned URL always uses the default ``api.github.com`` origin.
 
     The Contents API may omit inline content for large files. The Git Blob
     endpoint is an API fallback that does not depend on
