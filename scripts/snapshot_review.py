@@ -71,7 +71,6 @@ __all__ = [
     "BOT_AUTHOR_EMAIL",
     "BOT_AUTHOR_NAME",
     "ISSUE_TITLE",
-    "MAX_DIFF_IDS_SHOWN",
     "MAX_SNAPSHOT_BYTES",
     "ORIGIN_BOT",
     "ORIGIN_HUMAN",
@@ -117,10 +116,6 @@ ORIGIN_UNVERIFIABLE = "unverifiable"
 
 # GitHub author associations that count as an authorized maintainer.
 AUTHORIZED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
-
-# Bound the SteamID lists shown in the issue body; the comparison link
-# carries the full diff.
-MAX_DIFF_IDS_SHOWN = 20
 
 # GitHub's push webhook documents its commits array as holding at most 2048
 # commits, and the payload has no total-count field. A list of that length may
@@ -634,16 +629,6 @@ def _compare_url(repository: str, restore_sha: str | None, latest_sha: str | Non
     return f"https://github.com/{repository}/compare/{restore_sha}...{latest_sha}"
 
 
-def _steamid_list(steamids: tuple[str, ...]) -> str:
-    """Render a bounded list of SteamIDs as inline code, with an overflow note."""
-    shown = steamids[:MAX_DIFF_IDS_SHOWN]
-    text = ", ".join(f"`{steamid}`" for steamid in shown)
-    hidden = len(steamids) - len(shown)
-    if hidden > 0:
-        text += f", and {hidden:,} more (see the comparison link for the full list)"
-    return text
-
-
 def _unusable_lines(parsed: SnapshotParse, label: str) -> list[str]:
     """Render the unusable-row summary for one parsed snapshot, if any."""
     if parsed.index is None or parsed.index.skipped == 0:
@@ -731,6 +716,11 @@ def render_issue_body(
     snapshot is readable, an unattributed change still says so: the unknown is
     who edited the file, not what the file used to contain.
 
+    The added and removed SteamIDs are not listed here; the comparison link
+    shows them. Read-state details (an unreadable snapshot, or unusable rows)
+    are listed after the instructions, because they explain why a command is
+    or is not offered.
+
     ``origin_reason`` names the check that could not attribute the change. It
     is shown only for ``"unverifiable"``, and empty or unusable values add
     nothing.
@@ -767,15 +757,20 @@ def render_issue_body(
     else:
         lines.append("The snapshot changed outside a verified bot update. The bot is paused.")
 
+    restore_display = restore_sha if restore_sha is not None and validate_sha(restore_sha) else "unknown"
+    latest_display = latest_sha if latest_sha is not None and validate_sha(latest_sha) else "unknown"
+    lines.append("")
+    lines.append("### Snapshot commits")
+    lines.append("")
+    lines.append(f"- Restore point (before the first edit): `{restore_display}`")
+    lines.append(f"- Latest snapshot: `{latest_display}`")
+
     compare_url = _compare_url(repository, restore_sha, latest_sha)
     if compare_url is not None:
         lines.append("")
         lines.append(f"Review what changed: [comparison link]({compare_url})")
 
     lines.append("")
-    if current_ok or previous_ok:
-        lines.append("Put one command on a line of its own; a comment that only mentions a command does nothing.")
-        lines.append("")
     if previous_ok:
         lines.append("- Reply `/restore` to restore the previous snapshot and run a fresh sync.")
     if current_ok:
@@ -795,36 +790,44 @@ def render_issue_body(
             "If you manually restore the exact previous snapshot, the bot can resume and close this issue."
         )
 
+    details = _read_state_lines(diff)
+    if details:
+        lines.append("")
+        lines.extend(details)
+
     lines.append("")
-    lines.append("### What changed")
+    lines.append(
+        "The bot tries to close every open bot pull request and delete its branch. If that fails, the workflow "
+        "run shows a warning and says not to merge the affected bot pull request. Do not merge an old bot pull "
+        "request while this issue is open: restoring that branch is deliberate, and the check that closes it runs "
+        "about 45 to 50 seconds after an edit reaches the default branch."
+    )
     lines.append("")
+    lines.append(render_marker(restore_sha, latest_sha))
+    return "\n".join(lines) + "\n"
+
+
+def _read_state_lines(diff: SnapshotDiff) -> list[str]:
+    """Render the read-state details that explain a missing or partial comparison.
+
+    A readable pair adds nothing except any unusable-row notes. Otherwise the
+    lines say which snapshot could not be read and why, so the maintainer can
+    see why a command is or is not offered.
+    """
     previous_index = diff.previous.index
     current_index = diff.current.index
-    if previous_index is not None and current_index is not None:
-        lines.append(_usable_line("Previous snapshot", previous_index))
-        lines.append(_usable_line("Latest snapshot", current_index))
-        lines.append(
-            f"- Added since the previous snapshot: {len(diff.added):,} {plural(len(diff.added), 'SteamID', 'SteamIDs')}"
-        )
-        lines.append(
-            f"- Removed since the previous snapshot: {len(diff.removed):,} "
-            f"{plural(len(diff.removed), 'SteamID', 'SteamIDs')}"
-        )
-        if diff.added:
-            lines.append(f"- Added IDs: {_steamid_list(diff.added)}")
-        if diff.removed:
-            lines.append(f"- Removed IDs: {_steamid_list(diff.removed)}")
-    elif previous_index is not None:
+    lines: list[str] = []
+    if previous_index is not None and current_index is None:
         lines.append(_usable_line("Previous snapshot", previous_index))
         lines.append("- Latest snapshot: cannot be read as-is")
         if diff.current.error is not None:
             lines.append(f"- Latest snapshot error: {diagnostic_code(diff.current.error)}")
-    elif current_index is not None:
+    elif current_index is not None and previous_index is None:
         lines.append("- Previous snapshot: cannot be safely identified")
         if diff.previous.error is not None:
             lines.append(f"- Previous snapshot error: {diagnostic_code(diff.previous.error)}")
         lines.append(_usable_line("Latest snapshot", current_index))
-    else:
+    elif previous_index is None and current_index is None:
         lines.append("- Previous snapshot: cannot be safely identified")
         if diff.previous.error is not None:
             lines.append(f"- Previous snapshot error: {diagnostic_code(diff.previous.error)}")
@@ -834,24 +837,7 @@ def render_issue_body(
 
     lines.extend(_unusable_lines(diff.previous, "the previous snapshot"))
     lines.extend(_unusable_lines(diff.current, "the latest snapshot"))
-
-    lines.append("")
-    lines.append("### Snapshot commits")
-    lines.append("")
-    restore_display = restore_sha if restore_sha is not None and validate_sha(restore_sha) else "unknown"
-    latest_display = latest_sha if latest_sha is not None and validate_sha(latest_sha) else "unknown"
-    lines.append(f"- Restore point (before the first edit): `{restore_display}`")
-    lines.append(f"- Latest snapshot: `{latest_display}`")
-    lines.append("")
-    lines.append(
-        "The bot tries to close every open bot pull request and delete its branch. If that fails, the workflow "
-        "run shows a warning and says not to merge the affected bot pull request. Do not merge an old bot pull request "
-        "while this issue is open: restoring that branch is deliberate, and the check that closes it runs about "
-        "45 to 50 seconds after an edit reaches the default branch."
-    )
-    lines.append("")
-    lines.append(render_marker(restore_sha, latest_sha))
-    return "\n".join(lines) + "\n"
+    return lines
 
 
 def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = None) -> str:

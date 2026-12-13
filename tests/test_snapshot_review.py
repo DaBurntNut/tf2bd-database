@@ -796,15 +796,16 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertIn("Before approving: If players were removed", body)
         self.assertIn("If the snapshot changes again, this issue will be updated", body)
         self.assertIn("If you manually restore the exact previous snapshot", body)
-        self.assertIn("Added since the previous snapshot: 1 SteamID", body)
-        self.assertIn("Removed since the previous snapshot: 1 SteamID", body)
-        self.assertIn("`[U:1:3]`", body)
-        self.assertIn("`[U:1:1]`", body)
+        self.assertIn("- Reply `/restore`", body)
+        self.assertIn("- Reply `/approve`", body)
+        self.assertNotIn("Added since the previous snapshot", body)
+        self.assertNotIn("`[U:1:3]`", body)
+        self.assertNotIn("`[U:1:1]`", body)
         self.assertIn(render_marker(SHA_A, SHA_B), body)
         self.assertIn("tries to close every open bot pull request and delete its branch", body)
         self.assertNotIn("was closed", body)
 
-    def test_issue_tells_the_maintainer_to_put_the_command_alone_on_its_line(self):
+    def test_issue_offers_each_command_as_its_own_bullet(self):
         human = render_issue_body(
             previous_bytes=snapshot_bytes("[U:1:1]"),
             current_bytes=snapshot_bytes("[U:1:2]"),
@@ -813,7 +814,7 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("on a line of its own", human)
+        self.assertIn("- Reply `/approve`", human)
         unverifiable = render_issue_body(
             previous_bytes=None,
             current_bytes=snapshot_bytes("[U:1:2]"),
@@ -822,7 +823,7 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="unverifiable",
         )
-        self.assertIn("on a line of its own", unverifiable)
+        self.assertIn("- Reply `/approve`", unverifiable)
         self.assertIn("Please choose one", render_comment("both"))
         self.assertIn("line of its own", render_comment("both"))
 
@@ -1018,7 +1019,7 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertIn("does not assume an unusable ID was a manual mistake", body)
         self.assertIn("upstream itself may have supplied it", body)
 
-    def test_long_id_lists_are_bounded_with_overflow_note(self):
+    def test_long_id_lists_are_not_copied_into_the_body(self):
         previous = snapshot_bytes(*[f"[U:1:{number}]" for number in range(1, 30)])
         current = snapshot_bytes("[U:1:1]")
         body = render_issue_body(
@@ -1029,7 +1030,8 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("more (see the comparison link for the full list)", body)
+        self.assertNotIn("`[U:1:", body)
+        self.assertIn("comparison link", body)
 
     def test_invalid_repository_omits_comparison_link(self):
         body = render_issue_body(
@@ -1126,10 +1128,8 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("Previous snapshot: 6,000 usable SteamIDs", body)
-        self.assertIn("Added since the previous snapshot: 5,000 SteamIDs", body)
-        self.assertIn("Removed since the previous snapshot: 5,000 SteamIDs", body)
-        self.assertIn(", and 4,980 more (see the comparison link for the full list)", body)
+        self.assertNotIn("usable SteamIDs", body)
+        self.assertNotIn("Added since the previous snapshot", body)
         self.assertLess(len(body), 65_536)
 
 
