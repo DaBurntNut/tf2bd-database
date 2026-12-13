@@ -183,7 +183,8 @@ def _text(value: str, *, allow_autolinks: bool = False) -> str:
 
     ``<``/``>`` become entities, so they render identically but cannot open a
     tag. ASCII and C1 controls and Unicode line separators become spaces;
-    bidirectional controls and most format characters become U+FFFD.
+    bidirectional controls and all other format characters (category Cf) become
+    U+FFFD, except U+200C and U+200D, which are kept.
     ``[``/``]`` are escaped as well: this line carries a URL, and a URL holding
     ``[click](https://elsewhere.example)`` would otherwise render as a live
     link inside a bot-authored pull request. ``@`` becomes an entity for the
@@ -987,8 +988,9 @@ def _removed_proof_lines(demotions: Sequence[Change], limit: int, *, database: s
     The row limit may be lower than the usual cap of 100 when shrinking the body;
     an overflow note counts values omitted by the table cap. Only visible rows
     are rendered; hidden values contribute to counts without a temporary row
-    list. Demoting cheater+racist retains only single-line values matching the
-    exact prefix rule. Removed values may be links, notes or other records; their
+    list. Demoting a cheater+racist entry keeps only single-line values that match
+    the exact prefix rule, so every other proof value it held is listed here as
+    removed. Removed values may be links, notes or other records; their
     authorship and meaning are not inferred. Each preview is paired with its
     SteamID to give reviewers context about the data being removed.
     """

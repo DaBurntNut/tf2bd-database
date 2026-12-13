@@ -17,8 +17,8 @@ is created and an existing one is replaced only when its bytes differ from
 the selected source bytes. The loader decodes a separate UTF-8 view for parsing
 but passes the resolved file-content bytes through unchanged; it does not
 independently verify them against another upstream copy. The workflow can
-propose the resulting file changes in a pull request or, on manual dispatch,
-commit them directly to the default branch. A held-back snapshot remains
+propose the resulting file changes in a pull request or, when a manual dispatch
+selects the ``commit`` mode, commit them directly to the default branch. A held-back snapshot remains
 unchanged even if other safe database changes are published.
 
 The snapshot is not advanced when the run cannot apply removals it found:
