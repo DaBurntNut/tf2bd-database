@@ -6,8 +6,8 @@ name: Sync Vorobey hackerpolice
 # Read-only checks gate the write-capable sync job.
 # A snapshot edit that reaches the default branch pauses syncing until a
 # maintainer replies `/restore` or `/approve` on the review issue it opens.
-# Comment runs use the default branch's workflow file and head; only an
-# only the repository OWNER may act, comment text stays in env vars, and
+# Comment runs use the default branch's workflow file and head; only the
+# repository OWNER may act, comment text stays in env vars, and
 # comments on pull requests are ignored, so a fork's review comment never
 # reaches the snapshot writer.
 # To create PRs with GITHUB_TOKEN, enable the repository setting; otherwise,
