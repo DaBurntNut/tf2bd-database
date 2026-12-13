@@ -129,8 +129,9 @@ def _shown_proof(value: Any) -> str:
     """Bound a proof preview before the report redacts it for display.
 
     Keep short strings verbatim; summarize non-string values with ``_shown``.
-    If clipping could expose a credential, or inspection cannot establish that
-    the prefix is safe, use an omission marker.
+    Long strings go through ``_shorten_preview``, which replaces a cut that could
+    expose a credential with an omission marker. The result is at most
+    ``MAX_REMOVED_PROOF_CHARS`` characters, plus one for the ellipsis.
     """
     text = value if isinstance(value, str) else _shown(value)
     return _shorten_preview(text, MAX_REMOVED_PROOF_CHARS)
