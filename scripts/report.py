@@ -508,7 +508,8 @@ def _overflow_note(total: int, limit: int, singular: str, plural_form: str) -> s
     """Return an omission note when a table exceeds ``limit`` rows.
 
     Table builders render only the requested prefix, then use this helper to
-    describe omitted rows. Hidden rows therefore do not need report-row text.
+    describe omitted rows. The note is the only text that describes them; no
+    table row stands in for an omitted row.
     """
     if total <= limit:
         return None
@@ -527,8 +528,8 @@ def _row(cells: Sequence[str]) -> str:
 def _table(header: Sequence[str], rows: Sequence[str], overflow_note: str | None) -> list[str]:
     """Render a Markdown table and an optional overflow note.
 
-    Callers pass ``None`` when no rows were omitted, so table completeness is
-    decided alongside the row limit rather than inferred here.
+    Callers pass the note from ``_overflow_note``, which is ``None`` when every
+    row fits. ``_table`` does not compare row counts with limits.
     """
     lines = [
         "| " + " | ".join(header) + " |",
@@ -653,9 +654,10 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     Clauses appear in that order, with SteamIDs sorted numerically. An entry
     carrying both ``cheater`` and ``racist`` may survive demotion and appear in
     both the attribute and proof clauses if the run removes both its tag and
-    some proof values. The proof clause uses their count for singular or plural
-    wording and lists affected SteamIDs; the separate proof table shows previews,
-    subject to its row cap and the report byte limit. A non-empty ``database``
+    some proof values. The proof clause takes its verb from the number of proof
+    values and its "this SteamID" or "these SteamIDs" wording from the number of
+    affected SteamIDs, then lists those SteamIDs. The separate proof table shows
+    previews, subject to its row cap and the report byte limit. A non-empty ``database``
     label prefixes the sentence once; otherwise, the clauses stand alone.
     With no changes, it returns ``Nothing has changed.`` or the prefixed
     equivalent for a non-empty label.
@@ -804,7 +806,7 @@ def _header_lines(info: RunInfo) -> list[str]:
         source_note += f", {_count(info.source_skipped)} unusable"
     skipped_note = ""
     if info.source_skipped_examples:
-        # Use code spans so URI-like SteamID strings remain intact and searchable.
+        # Code spans stop URI-like skipped values from auto-linking; redaction still applies.
         shown = [_code(value) for value in info.source_skipped_examples]
         hidden = info.source_skipped - len(shown)
         label = plural(info.source_skipped, "Unusable ID", "Unusable IDs")
@@ -905,8 +907,8 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
         ),
         ">",
     ]
-    # Use code spans to keep SteamID-like text intact; their fences grow to
-    # accommodate embedded backticks in warning messages.
+    # Code spans stop URI-like text in warning messages from auto-linking; redaction
+    # still applies, and each fence grows past any backticks in the message.
     lines += [f"> - {_code(warning)}" for warning in shown]
     if hidden:
         lines.append(f"> - ...and {_count(hidden)} more")
@@ -1007,7 +1009,7 @@ def _removed_proof_lines(demotions: Sequence[Change], limit: int, *, database: s
         f"**{_count(count)} proof {plural(count, 'value', 'values')} removed from "
         f"{_count(entries)} demoted {plural(entries, 'entry', 'entries')} in the {_text(database)} database.** "
         "Only single-line values matching the exact racist-prefix rule are kept; "
-        "the table below lists values removed by that rule:"
+        "the table below lists the other values removed:"
     )
     return [
         headline,
@@ -1201,6 +1203,6 @@ def render_report(info: RunInfo) -> str:
                 removed_prefix=removed_prefix,
             )
     finally:
-        # Clear cached proof text whether rendering succeeds or raises.
+        # Clear the proof-link status cache whether rendering succeeds or raises.
         _EVIDENCE_STATUS_CACHE.clear()
     return no_surrogates(_fit_body(text))
