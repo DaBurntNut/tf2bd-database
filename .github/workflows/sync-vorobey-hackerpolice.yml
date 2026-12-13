@@ -64,10 +64,11 @@ on:
       - "rules.garou3299.json"
       - "snapshot/playerlist.vorobey-hackerpolice.json"
       # rules.garou3299.json and the Dependabot config are not read by tests,
-      # but changes to data or dependency tooling still run the checks. The
-      # pins file is also read by one optional integration test in
-      # tests/test_python_version_check.py and by the dependency install; that
-      # test skips when the file is absent. README.md is intentionally not listed.
+      # but changes to data or dependency tooling still run the checks.
+      # pyproject.toml, which pins the CI tools, is also read by the dependency
+      # install and by two optional tests, one in tests/test_python_version_check.py
+      # and one in tests/test_workflow.py; each skips when the file is absent.
+      # README.md is intentionally not listed.
       - ".github/dependabot.yml"
       # The ownership check scans workflows for references to our entry-point
       # scripts, and the CI suite is shared from a local composite action. Keep
