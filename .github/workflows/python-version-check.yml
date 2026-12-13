@@ -116,8 +116,8 @@ jobs:
             --write
 
       - name: Publish the result to the run summary
-        # Mirrors the sync workflow: hashFiles() cannot see RUNNER_TEMP, so the
-        # existence check belongs in the shell.
+        # hashFiles() only matches files inside GITHUB_WORKSPACE, so it cannot test
+        # $RUNNER_TEMP; the existence check belongs in the shell.
         if: always()
         run: |
           if [ -f "$RUNNER_TEMP/python-version-check.md" ]; then
@@ -203,7 +203,8 @@ jobs:
         id: sync_proposed
         if: steps.check.outputs.upgrade == 'true'
         # Reuse the same input bytes, relative paths, and flags as the current
-        # version; the interpreter is the only intended difference.
+        # version. The interpreter and the separate working directory are the only
+        # differences; the directory name does not appear in the report.
         #
         # Continue after a failure so the proposal body can record it. The
         # comparison step detects a failed sync or missing report, and the
