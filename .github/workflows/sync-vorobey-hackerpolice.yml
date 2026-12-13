@@ -35,7 +35,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "What should happen when entries need updating?"
+        description: "How to apply changes: pull-request opens a pull request with them (default); commit pushes them directly to the default branch"
         type: choice
         options:
           - pull-request
