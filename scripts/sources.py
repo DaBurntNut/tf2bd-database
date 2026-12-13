@@ -165,7 +165,9 @@ def _same_host(first: str, second: str) -> bool:
     """Return whether two URLs have the same hostname and effective port.
 
     A missing port counts as 443. A malformed port makes the URLs unequal.
-    The redirect handler calls this only after restricting both URLs to HTTPS.
+    The redirect handler calls this only for HTTPS URLs: it rejects a non-HTTPS
+    redirect target before the call, and ``_fetch_bytes`` rejects a non-HTTPS
+    original URL before the handler sees it.
     """
     one, two = urllib.parse.urlparse(first), urllib.parse.urlparse(second)
     try:
