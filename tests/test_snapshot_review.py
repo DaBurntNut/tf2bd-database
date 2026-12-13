@@ -338,6 +338,24 @@ class ClassifyPushTests(unittest.TestCase):
         named = human_commit(modified=[SNAPSHOT_PATH])
         self.assertEqual(self.classify(push_payload(commits=[named])), "human")
 
+    def test_a_commit_list_at_github_maximum_is_unverifiable(self):
+        """A full commit array may hide a human commit, so it cannot prove a bot update.
+
+        GitHub's push webhook holds at most 2048 commits and carries no total count.
+        At that length the list may have been cut short, so visible bot commits
+        say nothing about commits that were left out. Below the maximum, the same
+        list is judged on its own commits.
+        """
+        cap = snapshot_review.MAX_PUSH_COMMITS
+        full_of_bot_commits = push_payload(commits=[bot_commit()] * cap)
+        origin, reason = snapshot_review.classify_push_detail(
+            full_of_bot_commits, snapshot_path=SNAPSHOT_PATH, before=SHA_A, after=SHA_B
+        )
+        self.assertEqual(origin, "unverifiable")
+        self.assertIn(f"{cap:,}", reason)
+        below_maximum = push_payload(commits=[bot_commit()] * (cap - 2) + [human_commit()])
+        self.assertEqual(self.classify(below_maximum), "human")
+
     def test_payload_that_disagrees_with_the_step_inputs_is_unverifiable(self):
         """The event file and the step inputs must describe the same push.
 

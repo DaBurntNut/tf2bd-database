@@ -122,6 +122,11 @@ AUTHORIZED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 # carries the full diff.
 MAX_DIFF_IDS_SHOWN = 20
 
+# GitHub's push webhook documents its commits array as holding at most 2048
+# commits, and the payload has no total-count field. A list of that length may
+# be cut short, so it cannot prove who made the commits it leaves out.
+MAX_PUSH_COMMITS = 2048
+
 # Bound the snapshot bytes this helper will parse. Kept as a module alias so a
 # test can exercise the oversized path without writing a 64 MiB file.
 MAX_SNAPSHOT_BYTES = MAX_FILE_BYTES
@@ -363,6 +368,11 @@ def classify_push_detail(
     commits = payload.get("commits")
     if not isinstance(commits, list) or not commits:
         return ORIGIN_UNVERIFIABLE, "the payload carries no list of commits"
+    if len(commits) >= MAX_PUSH_COMMITS:
+        return (
+            ORIGIN_UNVERIFIABLE,
+            f"the payload holds GitHub's maximum of {MAX_PUSH_COMMITS:,} commits, so the list may be truncated",
+        )
     head_commit = payload.get("head_commit")
     if not isinstance(head_commit, Mapping) or head_commit.get("id") != after:
         return ORIGIN_UNVERIFIABLE, "the payload head commit is not the commit at the end of the push"
@@ -412,10 +422,10 @@ def classify_push(
     commit that names the snapshot carries the bot identity, so a verified bot
     update can continue syncing without review. It is ``human`` when at least
     one snapshot commit carries a different author. Anything the payload
-    cannot establish — a branch creation or deletion, a force push that omits
-    commits, a truncated commit list, or a snapshot change no commit claims —
-    returns ``unverifiable`` so the workflow pauses and says it cannot verify
-    the change instead of claiming a human made it.
+    cannot establish — a branch creation or deletion, a commit list at GitHub's
+    2048-commit maximum (which may be truncated), or a snapshot change no commit
+    claims — returns ``unverifiable`` so the workflow pauses and says it cannot
+    verify the change instead of claiming a human made it.
 
     ``classify_push_detail`` returns the same value together with the sentence
     naming the check that could not establish it.
