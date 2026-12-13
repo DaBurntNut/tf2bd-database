@@ -353,12 +353,13 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
 def demote(database: PlayerList, removed_ids: Collection[str]) -> list[Change]:
     """Remove ``cheater`` (or the whole entry) for IDs removed upstream.
 
-    ``removed_ids`` must contain only canonical SteamIDs in the previous
-    snapshot but absent from the current usable-ID index, computed by the
-    caller -- deliberately not every cheater missing from the current index.
-    The caller may pass a subset or an empty collection when demotions are
-    deferred. An ID outside the snapshot baseline is not a candidate,
-    regardless of how its local entry was created.
+        ``removed_ids`` must contain only canonical SteamIDs that are in the previous
+        snapshot but absent from the current usable-ID index. The caller computes
+        this set; it is deliberately not every cheater missing from the current
+        index. The caller may pass a subset or an empty collection when demotions are
+        deferred. The function does not check the snapshot: any ID passed here is
+        demoted, so callers must not pass an ID outside the snapshot baseline,
+        regardless of how its local entry was created.
 
     * ``cheater`` + ``racist`` -> remove ``cheater``, retain the other
       attributes, and filter proof values using :func:`is_racist_proof`.
