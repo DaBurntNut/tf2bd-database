@@ -1163,12 +1163,14 @@ class FailureToWriteTests(_support.TempDirTestCase):
             path.write_bytes(b"abcx")
             with self.assertRaisesRegex(SyncError, "3-byte safety limit"):
                 checker._read_report(path)
-            path.write_bytes(b"abc\nx")
-            with self.assertRaisesRegex(SyncError, "4-byte safety limit"):
-                checker._read_report(path)
-            path.write_bytes(b"abcx\n")
-            with self.assertRaisesRegex(SyncError, "4-byte safety limit"):
-                checker._read_report(path)
+            # Two or more bytes over the limit must name the real limit, not the internal read cap (4).
+            for oversize in (b"abc\nx", b"abcx\n", b"abcxy"):
+                with self.subTest(oversize=oversize):
+                    path.write_bytes(oversize)
+                    with self.assertRaises(SyncError) as caught:
+                        checker._read_report(path)
+                    self.assertIn("3-byte safety limit", str(caught.exception))
+                    self.assertNotIn("4-byte", str(caught.exception))
 
     def test_a_non_utf8_comparison_report_is_a_clean_input_error(self):
         path = self.root / "proposed.md"
