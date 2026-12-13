@@ -784,8 +784,7 @@ def display_path(path: Any) -> str:
     credential-like fields are redacted; a recognized URL-userinfo span or
     percent-encoded URL extending beyond the inspection window is omitted
     rather than shown partially. Use ``display_raw`` for finished messages
-    whose untrusted inputs were already redacted; applying the redactor again
-    could misclassify quoted text.
+    whose untrusted inputs were already redacted, so the redactor runs once.
     """
     return display_raw(_redact_diagnostic_preview(str(path), MAX_SHOWN_PATH_CHARS))
 
