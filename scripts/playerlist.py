@@ -751,8 +751,8 @@ MAX_SHOWN_PATH_CHARS = 200
 def display_raw(value: Any) -> str:
     """Return a printable, one-line preview without redacting credentials.
 
-    Control characters are escaped so they cannot add log lines or terminal
-    control sequences. The preview is escaped incrementally and bounded to
+    Every non-printable character is escaped, so none can add a log line or a
+    terminal control sequence. The preview is escaped incrementally and bounded to
     ``MAX_SHOWN_PATH_CHARS`` characters plus a clipping ellipsis, avoiding a
     second string proportional to an unbounded input. Use ``display_path`` for
     untrusted paths that may contain credentials.
