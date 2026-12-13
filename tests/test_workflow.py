@@ -1598,7 +1598,7 @@ class RepositoryDataTests(unittest.TestCase):
 
         ``snapshot_review.py`` and ``sync_vorobey_hackerpolice.py`` each carry a private
         copy of the same two helpers: the one that opens the output file only if it is a
-        real appendable file, and the one that serialises step outputs. Both guard against
+        real appendable file, and the one that serializes step outputs. Both guard against
         writing through a symlink into another runner file, so a hardening applied to one
         copy and not the other would leave one CLI exposed with nothing failing in CI.
 
@@ -1698,6 +1698,53 @@ class RepositoryDataTests(unittest.TestCase):
         "towards": "toward",
         "upwards": "upward",
         "whilst": "while",
+        "analyse": "analyze",
+        "analyses": "analyzes",
+        "analysed": "analyzed",
+        "analysing": "analyzing",
+        "emphasise": "emphasize",
+        "emphasises": "emphasizes",
+        "emphasised": "emphasized",
+        "emphasising": "emphasizing",
+        "minimise": "minimize",
+        "minimises": "minimizes",
+        "minimised": "minimized",
+        "minimising": "minimizing",
+        "maximise": "maximize",
+        "maximises": "maximizes",
+        "maximised": "maximized",
+        "maximising": "maximizing",
+        "organises": "organizes",
+        "organised": "organized",
+        "organising": "organizing",
+        "prioritise": "prioritize",
+        "prioritises": "prioritizes",
+        "prioritised": "prioritized",
+        "prioritising": "prioritizing",
+        "serialise": "serialize",
+        "serialises": "serializes",
+        "serialising": "serializing",
+        "standardise": "standardize",
+        "standardises": "standardizes",
+        "standardised": "standardized",
+        "standardising": "standardizing",
+        "initialises": "initializes",
+        "initialised": "initialized",
+        "initialising": "initializing",
+        "normalises": "normalizes",
+        "normalised": "normalized",
+        "normalising": "normalizing",
+        "utilise": "utilize",
+        "utilises": "utilizes",
+        "utilised": "utilized",
+        "utilising": "utilizing",
+        "summarised": "summarized",
+        "recognising": "recognizing",
+        "honour": "honor",
+        "honoured": "honored",
+        "colours": "colors",
+        "coloured": "colored",
+        "colouring": "coloring",
     }
 
     #: Python files and bot-owned workflows/action files included in the US-English check.
@@ -1709,6 +1756,29 @@ class RepositoryDataTests(unittest.TestCase):
         (".github/workflows", "sync-vorobey-hackerpolice.yml"),
         (".github/actions/ci-checks", "action.yml"),
     )
+
+    def test_the_british_spelling_table_covers_every_inflection(self):
+        """Keep the US-English guard from matching only one form of a word.
+
+        The scanner compares whole words against ``BRITISH_SPELLINGS``. A table naming one
+        inflection of a verb but not the others lets the unnamed forms through unnoticed, and
+        that is how a British form once reached this file. Every verb family the table names
+        must therefore be complete, so the guard cannot be half-finished.
+        """
+        keys = set(self.BRITISH_SPELLINGS)
+        offenders = []
+        for stem in sorted(key for key in keys if key.endswith(("ise", "our"))):
+            if stem.endswith("ise"):
+                family = [stem, stem + "s", stem + "d", stem[:-1] + "ing"]
+            elif any(key.startswith(stem) and key.endswith(("ed", "ing")) for key in keys):
+                # Only verb families conjugate; a noun has no past or progressive form to check.
+                family = [stem, stem + "s", stem + "ed", stem + "ing"]
+            else:
+                continue
+            missing = [form for form in family if form not in keys]
+            if missing:
+                offenders.append(f"{stem}: missing " + ", ".join(missing))
+        self.assertEqual(offenders, [], "add every inflection to BRITISH_SPELLINGS so no form slips through")
 
     def test_the_project_is_written_in_us_english(self):
         """Check US English spellings in Python and bot-owned action/workflow files.
