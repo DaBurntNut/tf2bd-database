@@ -757,14 +757,6 @@ def render_issue_body(
     else:
         lines.append("The snapshot changed outside a verified bot update. The bot is paused.")
 
-    restore_display = restore_sha if restore_sha is not None and validate_sha(restore_sha) else "unknown"
-    latest_display = latest_sha if latest_sha is not None and validate_sha(latest_sha) else "unknown"
-    lines.append("")
-    lines.append("### Snapshot commits")
-    lines.append("")
-    lines.append(f"- Restore point (before the first edit): `{restore_display}`")
-    lines.append(f"- Latest snapshot: `{latest_display}`")
-
     compare_url = _compare_url(repository, restore_sha, latest_sha)
     if compare_url is not None:
         lines.append("")

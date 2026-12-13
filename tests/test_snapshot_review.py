@@ -1057,7 +1057,7 @@ class RenderIssueBodyTests(unittest.TestCase):
             origin="human",
         )
         self.assertNotIn("comparison link", body)
-        self.assertIn("`unknown`", body)
+        self.assertNotIn("`bad`", body)
 
     def test_only_the_latest_snapshot_unreadable_blames_the_latest_only(self):
         body = render_issue_body(
