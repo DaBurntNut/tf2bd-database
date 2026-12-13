@@ -67,6 +67,7 @@ from typing import TextIO
 
 import playerlist
 from playerlist import (
+    DEFAULT_SNAPSHOT_PATH,
     NOT_A_REGULAR_FILE,
     PlayerList,
     PlayerListError,
@@ -99,7 +100,7 @@ __all__ = ["DEFAULT_SNAPSHOT", "build_parser", "load_database", "main", "run", "
 LOGGER = logging.getLogger("sync_vorobey_hackerpolice")
 
 DEFAULT_DATABASE = "playerlist.garou3299.json"
-DEFAULT_SNAPSHOT = "snapshot/playerlist.vorobey-hackerpolice.json"
+DEFAULT_SNAPSHOT = DEFAULT_SNAPSHOT_PATH
 
 # Limit failure details appended to the job summary. Validation caps retained
 # messages separately; this also bounds other detail sequences.

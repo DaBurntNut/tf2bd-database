@@ -1593,6 +1593,36 @@ class RepositoryDataTests(unittest.TestCase):
             "bases and duplicate method names in tests/test_*.py",
         )
 
+    def test_the_actions_output_helpers_are_not_forked(self):
+        """Keep the `$GITHUB_OUTPUT` writers in the two CLIs byte-identical.
+
+        ``snapshot_review.py`` and ``sync_vorobey_hackerpolice.py`` each carry a private
+        copy of the same two helpers: the one that opens the output file only if it is a
+        real appendable file, and the one that serialises step outputs. Both guard against
+        writing through a symlink into another runner file, so a hardening applied to one
+        copy and not the other would leave one CLI exposed with nothing failing in CI.
+
+        The copies stay because each CLI is meant to run without importing the other's
+        entry points. This test is what makes that choice safe. If they ever need to differ,
+        move them into ``playerlist.py`` with the other shared file primitives instead.
+        """
+
+        def body(source: str, name: str) -> str:
+            for node in ast.walk(ast.parse(source)):
+                if isinstance(node, ast.FunctionDef) and node.name == name:
+                    return ast.unparse(node)
+            raise AssertionError(f"{name} is no longer defined")
+
+        first = (self.ROOT / "scripts" / "snapshot_review.py").read_text(encoding="utf-8")
+        second = (self.ROOT / "scripts" / "sync_vorobey_hackerpolice.py").read_text(encoding="utf-8")
+        for name in ("_open_github_output", "_write_github_outputs"):
+            with self.subTest(helper=name):
+                self.assertEqual(
+                    body(first, name),
+                    body(second, name),
+                    f"{name} differs between the two CLIs; fix both or move it to playerlist.py",
+                )
+
     def test_the_identity_the_bot_commits_as_is_the_identity_the_guard_judges(self):
         """Keep the published Git author identical to the author ``classify_push`` trusts.
 
@@ -1742,6 +1772,7 @@ class RepositoryDataTests(unittest.TestCase):
         ("_MALFORMED_URL", "[malformed URL omitted]"),
         ("_URL_TOO_DEEPLY_ENCODED", "[URL omitted: too deeply encoded to inspect safely]"),
         ("NOT_A_REGULAR_FILE", "not a regular file"),
+        ("DEFAULT_SNAPSHOT_PATH", '"snapshot/playerlist.vorobey-hackerpolice.json"'),
         # Count quotation marks so a duplicated value is detected without matching
         # the identifier used at each substitution site.
         ("REDACTED", '"REDACTED"'),

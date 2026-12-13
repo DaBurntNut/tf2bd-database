@@ -28,6 +28,12 @@ MAX_STEAMID_INSTANCE = 2**20
 
 # Bound local reads; the fetch path uses the same limit.
 MAX_FILE_BYTES = 64 * 1024 * 1024
+
+# Where the bot keeps the previous hackerpolice snapshot in this repository. The
+# workflow passes the path as an argument, but the report's fallback label and the
+# CLI default are the same file, so the value lives once here instead of in two
+# modules that can drift apart and describe two different baselines.
+DEFAULT_SNAPSHOT_PATH = "snapshot/playerlist.vorobey-hackerpolice.json"
 _BYTES_PER_MIB = 1024 * 1024
 
 
