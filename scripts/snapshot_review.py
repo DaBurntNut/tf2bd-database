@@ -58,7 +58,7 @@ from playerlist import (
     strict_json_loads,
     write_error_message,
 )
-from report import diagnostic_code, plural
+from report import diagnostic_code
 from sources import (
     HackerpoliceIndex,
     SyncError,
@@ -647,21 +647,6 @@ def _compare_url(repository: str, restore_sha: str | None, latest_sha: str | Non
     return f"https://github.com/{repository}/compare/{restore_sha}...{latest_sha}"
 
 
-def _unusable_lines(parsed: SnapshotParse, label: str) -> list[str]:
-    """Render the unusable-row summary for one parsed snapshot, if any."""
-    if parsed.index is None or parsed.index.skipped == 0:
-        return []
-    count = parsed.index.skipped
-    lines = [f"- Unusable {plural(count, 'ID', 'IDs')} in {label}: {count:,}"]
-    if parsed.index.skipped_examples:
-        examples = ", ".join(diagnostic_code(example) for example in parsed.index.skipped_examples)
-        lines.append(f"  - Examples: {examples}")
-    lines.append(
-        "  - The bot does not assume an unusable ID was a manual mistake; upstream itself may have supplied it."
-    )
-    return lines
-
-
 _PATH_BREAK_CHARS = ("`", chr(13), chr(10), chr(9), chr(92))
 _MAX_SNAPSHOT_PATH_CHARS = 200
 
@@ -730,8 +715,7 @@ def render_issue_body(
 
     The added and removed SteamIDs are not listed here; the comparison link
     shows them. A command that is not offered gets one sentence after the
-    commands, saying which snapshot could not be read and why. Unusable IDs are
-    listed near the end, after the instructions.
+    commands, saying which snapshot could not be read and why.
 
     ``origin_reason`` names the check that could not attribute the change. It
     is shown only for ``"unverifiable"``, and empty or unusable values add
@@ -795,13 +779,6 @@ def render_issue_body(
             "If the snapshot changes again, this issue will be updated and you'll need to review the new version. "
             "If you manually restore the exact previous snapshot, the bot can resume and close this issue."
         )
-
-    unusable = _unusable_lines(diff.previous, "the previous snapshot") + _unusable_lines(
-        diff.current, "the latest snapshot"
-    )
-    if unusable:
-        lines.append("")
-        lines.extend(unusable)
 
     lines.append("")
     lines.append(

@@ -1007,7 +1007,7 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertIn("Neither command is offered: the previous snapshot ", body)
         self.assertIn("and the latest snapshot ", body)
 
-    def test_unusable_rows_are_reported_without_claiming_manual_mistake(self):
+    def test_unusable_rows_are_not_listed_in_the_issue_body(self):
         body = render_issue_body(
             previous_bytes=b'{"players": [{"steamid": "bogus"}, {"steamid": "[U:1:1]"}]}',
             current_bytes=snapshot_bytes("[U:1:1]"),
@@ -1016,9 +1016,9 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("Unusable ID in the previous snapshot: 1", body)
-        self.assertIn("does not assume an unusable ID was a manual mistake", body)
-        self.assertIn("upstream itself may have supplied it", body)
+        self.assertNotIn("Unusable", body)
+        self.assertNotIn("bogus", body)
+        self.assertNotIn("upstream itself may have supplied it", body)
 
     def test_long_id_lists_are_not_copied_into_the_body(self):
         previous = snapshot_bytes(*[f"[U:1:{number}]" for number in range(1, 30)])
