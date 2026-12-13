@@ -85,8 +85,7 @@ Approving accepts the edited snapshot as the starting point. If the edit removed
 players who also disappeared upstream, the bot may no longer be able to tell that
 they disappeared, so those earlier removals can be missed. A snapshot that cannot
 be read, such as broken JSON, cannot be approved as-is; the issue reports the
-parse error and offers only `/restore`. An unusable SteamID is reported without
-assuming a human typed it: upstream itself may have supplied it.
+parse error and offers only `/restore`.
 
 When the origin of a change cannot be established, the issue says **I can't verify
 this change** instead of claiming a maintainer edited it, and it does not offer a
