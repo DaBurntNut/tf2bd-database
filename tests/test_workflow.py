@@ -1551,6 +1551,30 @@ class RepositoryDataTests(unittest.TestCase):
 
     ROOT = Path(__file__).resolve().parents[1]
 
+    def test_the_identity_the_bot_commits_as_is_the_identity_the_guard_judges(self):
+        """Keep the published Git author identical to the author ``classify_push`` trusts.
+
+        The review guard treats a snapshot commit as a bot update only when its
+        author name and email equal ``BOT_AUTHOR_NAME`` and ``BOT_AUTHOR_EMAIL``.
+        Each publishing step sets that identity with a literal ``git config`` line
+        in a workflow, which is a second copy of the same fact. Change one side and
+        every future bot sync starts looking like a human edit, so the bot would
+        pause on its own commit and file a review issue nobody asked for.
+        """
+        workflows = [
+            self.ROOT / ".github" / "workflows" / name
+            for name in ("python-version-check.yml", "sync-vorobey-hackerpolice.yml")
+        ]
+        for path in workflows:
+            text = path.read_text(encoding="utf-8")
+            with self.subTest(workflow=path.name):
+                names = re.findall(r'git config user\.name "([^"]*)"', text)
+                emails = re.findall(r'git config user\.email "([^"]*)"', text)
+                self.assertTrue(names, f"{path.name} commits without setting a bot identity")
+                self.assertEqual(len(names), len(emails), f"{path.name} sets a name without an email")
+                self.assertEqual(set(names), {snapshot_review.BOT_AUTHOR_NAME})
+                self.assertEqual(set(emails), {snapshot_review.BOT_AUTHOR_EMAIL})
+
     def test_shipped_auto_racist_proofs_use_the_exact_retention_prefix(self):
         """Require stored auto-racist proof values to use the sync's exact prefix.
 
