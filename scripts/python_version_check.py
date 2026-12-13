@@ -18,7 +18,8 @@ Usage:
 
 Exit codes: 0 = the check ran, whether or not an upgrade was proposed;
 1 = ``--compare`` found different reports; 2 = the check could not run;
-130 = interrupted (Ctrl-C).
+130 = interrupted (Ctrl-C). Any other uncaught exception exits with Python's
+status 1.
 """
 
 from __future__ import annotations
@@ -574,7 +575,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="compare two sync reports instead of checking versions; differences exit 1",
     )
     parser.add_argument(
-        "-q", "--quiet", action="store_true", help="suppress informational logs; errors and diffs still print"
+        "-q",
+        "--quiet",
+        action="store_true",
+        help="suppress informational logs and warnings; errors and diffs still print",
     )
     return parser
 
@@ -698,8 +702,8 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
 
     if args.write and decision.target is not None:
         updated = rewrite_version(workflow_text, decision.target)
-        # Atomic rename, the same way the sync writes the workflow's other
-        # files: a crash must not leave the repo's runtime pin truncated.
+        # Atomic rename, the same way the sync writes its database and snapshot:
+        # a crash must not leave the repo's runtime pin truncated.
         sync._write_atomically(args.workflow, updated.encode("utf-8"))
         LOGGER.info("Pinned %s in %s.", decision.target, display_path(args.workflow))
 
