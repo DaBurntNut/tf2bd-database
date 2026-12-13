@@ -463,9 +463,12 @@ def _log_outcome(changes: list[Change], path: Path, *, modified: bool, dry_run: 
 
 
 def _same_file(first: Path, second: Path) -> bool:
-    """Compare resolved paths and existing inodes.
+    """Return whether two paths name the same file.
 
-    A missing path is never an alias; any other lookup error raises ``SyncError``.
+    Paths that resolve to the same location are aliases, even when neither
+    exists yet. Otherwise, two existing paths are aliases only when they share
+    an inode. A missing path is never an alias of a different path. Any other
+    lookup error raises ``SyncError``.
     """
     try:
         if first.resolve() == second.resolve():
