@@ -844,9 +844,10 @@ def render_issue_body(
     lines.append(f"- Latest snapshot: `{latest_display}`")
     lines.append("")
     lines.append(
-        "Any open bot pull request was closed and its branch deleted, so it has no merge button. Do not merge an "
-        "old bot pull request while this issue is open: restoring that branch is deliberate, and the check that "
-        "closes it runs about 45 to 50 seconds after an edit reaches the default branch."
+        "The bot tries to close every open bot pull request and delete its branch. If that fails, the workflow "
+        "run shows a warning and says not to merge the affected bot pull request. Do not merge an old bot pull request "
+        "while this issue is open: restoring that branch is deliberate, and the check that closes it runs about "
+        "45 to 50 seconds after an edit reaches the default branch."
     )
     lines.append("")
     lines.append(render_marker(restore_sha, latest_sha))

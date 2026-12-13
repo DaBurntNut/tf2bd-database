@@ -801,9 +801,10 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertIn("`[U:1:3]`", body)
         self.assertIn("`[U:1:1]`", body)
         self.assertIn(render_marker(SHA_A, SHA_B), body)
-        self.assertIn("closed and its branch deleted", body)
+        self.assertIn("tries to close every open bot pull request and delete its branch", body)
+        self.assertNotIn("was closed", body)
 
-    def test_issue_tells_the_maintainer_the_command_starts_a_line(self):
+    def test_issue_tells_the_maintainer_to_put_the_command_alone_on_its_line(self):
         human = render_issue_body(
             previous_bytes=snapshot_bytes("[U:1:1]"),
             current_bytes=snapshot_bytes("[U:1:2]"),
