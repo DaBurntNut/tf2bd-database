@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import ast
 import contextlib
+import inspect
 import io
 import json
 import os
+import re
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from _support import TempDirTestCase
@@ -1025,6 +1029,53 @@ class ClassifyCommandTests(unittest.TestCase):
             latest_bytes=self.latest,
         )
         self.assertEqual(decision.decision, "restore")
+
+
+SOURCE = Path(snapshot_review.__file__).read_text(encoding="utf-8")
+
+
+class DocstringAccuracyTests(unittest.TestCase):
+    """Keep the module's descriptions true to its behavior.
+
+    Both checks compare a documented list against the code that implements it. Each once
+    held a stale entry: the module docstring listed exit codes 0 and 2 while ``main`` also
+    returns 130 on interrupt, and ``render_comment`` documented seven comment kinds while it
+    accepts eight. A reader trusting either would have coded against a contract the module
+    never had.
+    """
+
+    def test_documented_exit_codes_are_the_exit_codes_the_cli_returns(self):
+        documented = {int(value) for value in re.findall(r"(\d+) = ", snapshot_review.__doc__)}
+        main = next(
+            node for node in ast.walk(ast.parse(SOURCE)) if isinstance(node, ast.FunctionDef) and node.name == "main"
+        )
+        returned = {
+            node.value.value
+            for node in ast.walk(main)
+            if isinstance(node, ast.Return)
+            and isinstance(node.value, ast.Constant)
+            and isinstance(node.value.value, int)
+        }
+        self.assertTrue(documented, "the module docstring no longer lists its exit codes")
+        self.assertEqual(returned, documented, "the documented exit codes differ from the ones main() returns")
+
+    def test_documented_comment_kinds_are_the_kinds_the_renderer_accepts(self):
+        source = inspect.getsource(snapshot_review.render_comment)
+        accepted = set(re.findall(r'kind == "([a-z_]+)"', source))
+        documented = set(re.findall(r"``([a-z_]+)``", snapshot_review.render_comment.__doc__))
+        decisions = {
+            value
+            for name in dir(snapshot_review)
+            if name.startswith("DECISION_")
+            for value in (getattr(snapshot_review, name),)
+            if isinstance(value, str)
+        }
+        self.assertTrue(accepted, "render_comment no longer matches kinds by literal")
+        self.assertEqual(
+            accepted,
+            documented - decisions - {"kind"},
+            "the documented comment kinds differ from the ones render_comment accepts",
+        )
 
 
 class CliTests(TempDirTestCase):

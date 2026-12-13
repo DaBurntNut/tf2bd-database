@@ -27,7 +27,8 @@ Usage:
     python3 scripts/snapshot_review.py check-manual-restore --current cur.json --restore prev.json
     python3 scripts/snapshot_review.py issue-title
 
-Exit codes: 0 = success; 2 = handled failure (bad input or I/O error).
+Exit codes: 0 = success; 2 = handled failure (bad input or I/O error);
+   130 = interrupted before the work finished.
 """
 
 from __future__ import annotations
@@ -225,7 +226,10 @@ def parse_snapshot_bytes(data: bytes | None, label: str) -> SnapshotParse:
         return SnapshotParse(index=None, error=f"{label} is missing")
     if len(data) > MAX_SNAPSHOT_BYTES:
         # Report it as an unreadable snapshot instead of failing the step that
-        # renders the review, so the maintainer still gets an issue and `/restore`.
+        # renders the review, so the maintainer still gets a review issue. Which
+        # commands that issue offers depends on which side is unreadable: a
+        # unreadable latest snapshot withholds `/approve`, and an unreadable
+        # previous snapshot withholds `/restore`.
         return SnapshotParse(index=None, error=size_limit_message(label, MAX_SNAPSHOT_BYTES))
     try:
         text = data.decode("utf-8-sig")
@@ -627,7 +631,9 @@ def render_issue_body(
     ``origin`` is ``"human"`` when the change is verified as outside a bot
     update, or ``"unverifiable"`` when its origin cannot be verified. The
     unverifiable variant never claims a human made the change and never
-    offers a restore from a guessed previous snapshot.
+    offers a restore from a guessed previous snapshot. The third value
+    ``classify_push`` can return, ``bot``, never reaches this renderer: a
+    verified bot update opens no review.
 
     ``snapshot_path`` is the configured snapshot file. When it is usable it is
     named in the pause notice, so a maintainer reading a notification knows
@@ -751,8 +757,8 @@ def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = 
 
     ``kind`` is one of the decision strings plus the resolution outcomes
     (``manual_restore``, ``approved``, ``restored``, ``restore_pr``,
-    ``stale_pr``, ``restore_body``, ``investigate``). Unknown kinds raise
-    ``SyncError``.
+    ``stale_pr``, ``restore_body``, ``reopened``, ``investigate``). Unknown
+    kinds raise ``SyncError``.
     """
     if kind == DECISION_UNAUTHORIZED:
         return "Only an authorized maintainer can use `/restore` or `/approve`.\n"
