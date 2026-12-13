@@ -463,6 +463,82 @@ class ClassifyPushTests(unittest.TestCase):
         commit = bot_commit(author={"name": BOT_AUTHOR_NAME, "email": "other@example.invalid"})
         self.assertEqual(self.classify(push_payload(commits=[commit])), "human")
 
+    def git_evidence_cases(self) -> tuple[str, str, dict[str, object]]:
+        """Return the snapshot path and a commit record with no file lists.
+
+        The live runner produced exactly this shape on 2026-12-13: the push payload
+        named its commits and their authors but carried no added, modified, or
+        removed arrays, so no per-commit proof of the snapshot change existed.
+        """
+        snapshot_path = "snapshot/playerlist.vorobey-hackerpolice.json"
+        bare_commit = {"id": SHA_B, "author": {"name": "Someone", "email": "someone@example.com"}}
+        return snapshot_path, SHA_B, bare_commit
+
+    def test_git_answers_for_a_single_commit_push_that_has_no_file_lists(self):
+        snapshot_path, head_sha, bare_commit = self.git_evidence_cases()
+        payload = {"before": SHA_A, "after": head_sha, "commits": [bare_commit], "head_commit": bare_commit}
+        for label, author, expected in (
+            ("person", {"name": "Someone", "email": "someone@example.com"}, "human"),
+            (
+                "bot",
+                {"name": snapshot_review.BOT_AUTHOR_NAME, "email": snapshot_review.BOT_AUTHOR_EMAIL},
+                "bot",
+            ),
+        ):
+            with self.subTest(author=label):
+                origin, reason = snapshot_review.classify_push_detail(
+                    {**payload, "commits": [{**bare_commit, "author": author}]},
+                    snapshot_path=snapshot_path,
+                    before=SHA_A,
+                    after=head_sha,
+                    snapshot_in_push=True,
+                )
+                self.assertEqual(origin, expected)
+                self.assertEqual(reason, "")
+
+    def test_git_saying_no_change_leaves_the_push_unattributed(self):
+        snapshot_path, head_sha, bare_commit = self.git_evidence_cases()
+        origin, reason = snapshot_review.classify_push_detail(
+            {"before": SHA_A, "after": head_sha, "commits": [bare_commit], "head_commit": bare_commit},
+            snapshot_path=snapshot_path,
+            before=SHA_A,
+            after=head_sha,
+            snapshot_in_push=False,
+        )
+        self.assertEqual(origin, "unverifiable")
+        self.assertIn("git reports that this push did not change the snapshot file", reason)
+
+    def test_several_commits_still_need_the_per_commit_file_lists(self):
+        """Only the payload can show which commit of a multi-commit push made the change."""
+        snapshot_path, head_sha, bare_commit = self.git_evidence_cases()
+        first = {**bare_commit, "id": SHA_A}
+        origin, reason = snapshot_review.classify_push_detail(
+            {"before": SHA_A, "after": head_sha, "commits": [first, bare_commit], "head_commit": bare_commit},
+            snapshot_path=snapshot_path,
+            before=SHA_A,
+            after=head_sha,
+            snapshot_in_push=True,
+        )
+        self.assertEqual(origin, "unverifiable")
+        self.assertIn("does not list its added, modified, and removed files", reason)
+
+    def test_single_commit_without_an_author_stays_unattributed(self):
+        snapshot_path, head_sha, bare_commit = self.git_evidence_cases()
+        origin, reason = snapshot_review.classify_push_detail(
+            {
+                "before": SHA_A,
+                "after": head_sha,
+                "commits": [{"id": bare_commit["id"]}],
+                "head_commit": {"id": bare_commit["id"]},
+            },
+            snapshot_path=snapshot_path,
+            before=SHA_A,
+            after=head_sha,
+            snapshot_in_push=True,
+        )
+        self.assertEqual(origin, "unverifiable")
+        self.assertIn("has no author identity in the payload", reason)
+
     def test_every_unverifiable_push_names_the_proof_that_was_missing(self):
         snapshot_path = "snapshot/playerlist.vorobey-hackerpolice.json"
         commit = {
@@ -1229,6 +1305,38 @@ class CliTests(TempDirTestCase):
         ):
             code = main(argv)
         return code, stdout.getvalue(), stderr.getvalue()
+
+    def test_classify_push_accepts_the_git_file_list_answer(self):
+        event_file = self.root / "push-event.json"
+        event_file.write_text(
+            json.dumps(
+                {
+                    "before": SHA_A,
+                    "after": SHA_B,
+                    "commits": [{"id": SHA_B, "author": {"name": "Someone", "email": "someone@example.com"}}],
+                    "head_commit": {"id": SHA_B, "author": {"name": "Someone", "email": "someone@example.com"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        code, out, _ = self.run_cli(
+            [
+                "classify-push",
+                "--event-file",
+                str(event_file),
+                "--snapshot",
+                "snapshot/playerlist.vorobey-hackerpolice.json",
+                "--before",
+                SHA_A,
+                "--after",
+                SHA_B,
+                "--snapshot-in-push",
+                "yes",
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("origin=human", out)
+        self.assertNotIn("reason=", out)
 
     def test_classify_push_prints_the_missing_proof(self):
         event_file = self.root / "push-event.json"

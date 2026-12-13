@@ -2053,6 +2053,22 @@ class RepositoryDataTests(unittest.TestCase):
                 self.assertTrue(wrote_reason, f"unverifiable answer without a recorded reason: {stripped}")
         self.assertGreaterEqual(answers, 4)
 
+    def test_the_push_diff_answers_for_missing_payload_file_lists(self):
+        """The classifier must be told what git already proved about the push.
+
+        A live run showed the push payload can omit every commit's file lists, which
+        left the guard unable to say who changed the snapshot. The step computes the
+        push-level diff for its own pause decision anyway, so that answer has to reach
+        ``classify-push``. If the flag is dropped, human edits go back to being reported
+        as unverifiable with no extra cost anywhere else in CI.
+        """
+        workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
+        self.assertIn('--snapshot-in-push "$snapshot_in_push" ' + chr(92), workflow)
+        self.assertIn("snapshot_in_push=yes", workflow)
+        self.assertIn("snapshot_in_push=no", workflow)
+        # The answer comes from the diff the step already runs, not a new git call.
+        self.assertNotIn("git diff-tree", workflow)
+
     def test_the_origin_reason_reaches_the_issue_body(self):
         """``push_origin`` runs in a command substitution, so a variable it sets is lost.
 
