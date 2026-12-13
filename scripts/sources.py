@@ -389,7 +389,9 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
         # Resolve without requiring a target to exist. Some pathlib versions report
         # loops here; stat() below also catches them where resolve() defers to the OS.
         path.resolve(strict=False)
-        # Unencodable paths cannot name a snapshot; preserve the missing-file behavior.
+        # A path that cannot be encoded for the OS (UnicodeError) cannot name a snapshot,
+        # so it is treated as missing. An embedded NUL raises ValueError instead; the
+        # OSError/ValueError handler below reports it as SyncError.
         # Use stat(), not exists(): exists() reports a symlink loop or a non-directory
         # path component as missing and re-raises permission and I/O errors.
         path.stat()
@@ -922,6 +924,10 @@ def redact_urls_in_text(text: str) -> str:
     differently; the result is not necessarily a fixed point. Redaction uses
     recognized patterns and bounded decoding, not a general scan for arbitrary
     unlabeled or deeply encoded secrets.
+
+    Known unredacted forms: a query parameter name containing non-ASCII letters
+    (``tökén=SECRETVAL``) and userinfo after a scheme written without ``//``
+    (``ftp:user:SECRETVAL@h``). Both values pass through unchanged.
     """
     return redact_diagnostic_text(_redact_urls_in_text(text, 0))
 
