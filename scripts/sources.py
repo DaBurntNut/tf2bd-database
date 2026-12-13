@@ -837,7 +837,8 @@ def _is_one_bare_url(text: str) -> bool:
     """Return whether unspaced text is one bare URL, so it is not read as prose.
 
     Such text starts with ``http:`` or ``https:``, contains ``?``, or contains
-    ``#`` outside an HTML character reference.
+    ``#`` only when the text has no HTML character reference at all. So
+    ``x#y&amp;`` is not treated as a bare URL, though ``x#y`` is.
     """
     stripped = text.strip()
     if any(char.isspace() for char in stripped):
