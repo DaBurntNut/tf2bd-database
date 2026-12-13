@@ -79,8 +79,9 @@ _SERIES = re.compile(_VERSION_SERIES_PATTERN, re.ASCII)
 _RELEASE = re.compile(
     rf"{_VERSION_COMPONENT_PATTERN}\.{_VERSION_COMPONENT_PATTERN}\.{_VERSION_COMPONENT_PATTERN}", re.ASCII
 )
-# The pinned version lives in exactly one line of the workflow; capture its
-# halves so a rewrite cannot disturb the quoting or indentation around it.
+# The pinned version lives in exactly one line of the workflow. The head and
+# tail groups capture the text on either side of the series, so a rewrite
+# replaces only the series and leaves the quoting and indentation intact.
 _PINNED_VERSION_KEY = re.compile(r"^  PYTHON_VERSION[ \t]*:", re.MULTILINE | re.ASCII)
 _PINNED_VERSION_LINE = rf'(?P<head>  PYTHON_VERSION: ")(?P<series>{_VERSION_SERIES_PATTERN})(?P<tail>")'
 _PINNED_VERSION = re.compile(rf"^{_PINNED_VERSION_LINE}$", re.MULTILINE)

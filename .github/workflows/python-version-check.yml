@@ -105,8 +105,8 @@ jobs:
 
       # Let failures propagate so the workflow cannot mistake a failed check
       # for a result with no available upgrade. --write applies this invocation's
-      # exact decision to the temporary checkout; a second fetch could choose a
-      # different target from the one written to the step outputs.
+      # exact decision to the workflow file in this job's checkout; a second fetch
+      # could choose a different target from the one written to the step outputs.
       - name: Check each pinned tool's declared Python support
         id: check
         run: |

@@ -366,9 +366,9 @@ jobs:
               rm -f "$commits"
               return 1
             fi
-            # Exactly one commit: an empty list would mean the file has no history
-            # here, and several would mean the API ignored the path filter. Either
-            # way the origin is unknown and the caller must pause. A record that
+            # Exactly one commit: an empty list means the file has no history here,
+            # and any other length means the response is not the single record
+            # requested. Either way the origin is unknown and the caller must pause. A record that
             # carries no author is passed on instead, so the classifier reports the
             # change unverifiable rather than the run failing without a review.
             if ! jq -e '
@@ -544,9 +544,8 @@ jobs:
           # The limit is explicit because gh's own default is 30 issues. Without
           # it, a repo that accumulates open issues would hide an older review
           # from this listing, and the bot would resume on a snapshot nobody
-          # approved. Listing beats searching here: GitHub's search index lags a
-          # few seconds behind a newly filed issue, and a miss would read as "no
-          # review pending".
+          # approved. Listing beats searching here: GitHub's search index can lag
+          # behind a newly filed issue, and a miss would read as "no review pending".
           if ! gh issue list --repo "$REPOSITORY" --state open --limit 500 --json number,title,body \
             > "$RUNNER_TEMP/review-issues.json"; then
             pause_run "Could not list the open issues; the snapshot review state is unknown, so this sync is paused."

@@ -55,7 +55,7 @@ That check is not limited to the commits arriving with the run. When a run's own
 diff does not touch the snapshot, the guard still asks which commit last changed
 the file, and accepts the content only if that commit was the bot's own write, the
 merge of a bot pull request, or a snapshot a closed review already decided on. An
-edit whose run never finished -- cancelled, or stopped by a failing check -- is
+edit whose run never finished -- canceled, or stopped by a failing check -- is
 caught by the next run instead of being synced over in silence, because every
 later diff of that file looks clean.
 
