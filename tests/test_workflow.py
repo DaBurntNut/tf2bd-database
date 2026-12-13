@@ -2028,6 +2028,42 @@ class RepositoryDataTests(unittest.TestCase):
         # Require a positive job-level timeout, not a step setting or comment.
         self.assertRegex(sync_settings, r"(?m)^    timeout-minutes: [1-9][0-9]*$")
 
+    def test_every_unverifiable_push_answer_names_its_reason(self):
+        """An unattributed change must say which proof was missing.
+
+        The guard used to answer ``unverifiable`` and leave the reason in the run
+        log, which a maintainer reading the review issue never sees. Every exit
+        from ``push_origin`` that prints ``unverifiable`` must first write a
+        sentence to the reason file.
+        """
+        workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
+        start = workflow.index("          push_origin() {")
+        end = workflow.index("\n          }\n", start)
+        body = workflow[start:end].splitlines()
+        wrote_reason = False
+        answers = 0
+        for line in body:
+            stripped = line.strip()
+            if stripped.startswith("printf") and '"$push_reason_file"' in stripped and ">" in stripped:
+                wrote_reason = True
+            if stripped == "return":
+                wrote_reason = False
+            if "printf 'unverifiable" in stripped:
+                answers += 1
+                self.assertTrue(wrote_reason, f"unverifiable answer without a recorded reason: {stripped}")
+        self.assertGreaterEqual(answers, 4)
+
+    def test_the_origin_reason_reaches_the_issue_body(self):
+        """``push_origin`` runs in a command substitution, so a variable it sets is lost.
+
+        The reason must travel through the file the function writes and be read
+        back by the caller, then passed to the body renderer. A refactor that
+        switches back to an assignment would silently drop every reason.
+        """
+        workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
+        self.assertIn('origin=$(push_origin)\n            origin_reason=$(<"$push_reason_file")', workflow)
+        self.assertIn('--origin-reason "$origin_reason" ' + "\\", workflow)
+
     def test_publishing_steps_stage_only_the_two_data_files(self):
         """Broad adds could publish unrelated files left in the worktree.
 

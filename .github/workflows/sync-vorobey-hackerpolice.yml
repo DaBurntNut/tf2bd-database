@@ -291,9 +291,22 @@ jobs:
           # bot only when the payload or a merged bot pull request proves it;
           # unverifiable whenever neither can, so the issue never claims a human
           # made a change the bot cannot account for.
+          # push_origin runs in a command substitution, so an assignment inside it
+          # cannot reach the caller. The reason travels in a file instead, and each
+          # call starts by clearing it: an empty file means nothing failed. The issue
+          # body carries this text because a maintainer reads the issue, while the run
+          # log that held the original error may never be opened.
+          push_reason_file="$RUNNER_TEMP/push-origin-reason"
           push_origin() {
-            local classified
-            if [[ "$push_verified" != "true" || ! -f "$EVENT_PATH" ]]; then
+            local classified classified_origin
+            : >"$push_reason_file"
+            if [[ "$push_verified" != "true" ]]; then
+              printf 'a later commit changed the default branch while this run was queued' >"$push_reason_file"
+              printf 'unverifiable\n'
+              return
+            fi
+            if [[ ! -f "$EVENT_PATH" ]]; then
+              printf 'the push event payload file was not readable' >"$push_reason_file"
               printf 'unverifiable\n'
               return
             fi
@@ -304,11 +317,29 @@ jobs:
               return
             fi
             if ! classified=$(python3 scripts/snapshot_review.py classify-push \
-              --event-file "$EVENT_PATH" --snapshot "$SNAPSHOT" --before "$PUSH_BEFORE" --after "$PUSH_AFTER"); then
+              --event-file "$EVENT_PATH" --snapshot "$SNAPSHOT" --before "$PUSH_BEFORE" --after "$PUSH_AFTER" \
+              2>"$RUNNER_TEMP/classify-push.err"); then
+              detail=$(tr -d '\n' <"$RUNNER_TEMP/classify-push.err")
+              printf 'the push payload could not be classified: %s' "$detail" >"$push_reason_file"
               printf 'unverifiable\n'
               return
             fi
-            printf '%s\n' "$(field "$classified" origin)"
+            classified_origin=$(field "$classified" origin)
+            if [[ -z "$classified_origin" ]]; then
+              printf 'the push payload classifier returned no origin' >"$push_reason_file"
+              printf 'unverifiable\n'
+              return
+            fi
+            if [[ "$classified_origin" == "unverifiable" ]]; then
+              # Every payload the classifier rejects names the proof that was
+              # missing, so the review issue can say what to go and look at.
+              reason_detail=$(field "$classified" reason)
+              if [[ -z "$reason_detail" ]]; then
+                reason_detail="the classifier gave no detail"
+              fi
+              printf 'the push payload does not prove who changed the snapshot: %s' "$reason_detail" >"$push_reason_file"
+            fi
+            printf '%s\n' "$classified_origin"
           }
 
           # Answer what the snapshot content on the default branch is owed. An event
@@ -546,6 +577,7 @@ jobs:
 
           restore_sha=""
           origin=""
+          origin_reason=""
           if [[ "$issue_found" == "true" ]]; then
             if ! marked=$(python3 scripts/snapshot_review.py parse-marker --body-file "$RUNNER_TEMP/review-issue-body.md"); then
               pause_run "Could not read the snapshot review issue; this sync is paused."
@@ -553,6 +585,7 @@ jobs:
             restore_sha=$(field "$marked" restore_sha)
           elif [[ "$changed" == "true" && "$GITHUB_EVENT_NAME" == "push" ]]; then
             origin=$(push_origin)
+            origin_reason=$(<"$push_reason_file")
             if [[ "$origin" == "bot" ]]; then
               echo "The snapshot changed in a verified bot update; no review needed."
               exit 0
@@ -648,6 +681,7 @@ jobs:
             --latest-sha "$latest_sha" \
             --repo "$REPOSITORY" \
             --origin "$origin" \
+            --origin-reason "$origin_reason" \
             --snapshot "$SNAPSHOT" \
             --output "$RUNNER_TEMP/review-issue.md"; then
             pause_run "Could not build the snapshot review message; this sync is paused."

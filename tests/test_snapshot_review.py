@@ -463,6 +463,72 @@ class ClassifyPushTests(unittest.TestCase):
         commit = bot_commit(author={"name": BOT_AUTHOR_NAME, "email": "other@example.invalid"})
         self.assertEqual(self.classify(push_payload(commits=[commit])), "human")
 
+    def test_every_unverifiable_push_names_the_proof_that_was_missing(self):
+        snapshot_path = "snapshot/playerlist.vorobey-hackerpolice.json"
+        commit = {
+            "id": SHA_B,
+            "author": {"name": "Someone", "email": "someone@example.com"},
+            "added": [],
+            "modified": [snapshot_path],
+            "removed": [],
+        }
+        bot_commit = {
+            **commit,
+            "author": {"name": snapshot_review.BOT_AUTHOR_NAME, "email": snapshot_review.BOT_AUTHOR_EMAIL},
+        }
+
+        def payload(**overrides: object) -> dict[str, object]:
+            base: dict[str, object] = {
+                "before": SHA_A,
+                "after": SHA_B,
+                "commits": [commit],
+                "head_commit": commit,
+            }
+            base.update(overrides)
+            return base
+
+        cases: list[tuple[str, object, str, str]] = [
+            ("not a mapping", None, SHA_A, SHA_B),
+            ("bounds are not SHAs", payload(), "abc", SHA_B),
+            ("branch creation", payload(before="0" * 40), "0" * 40, SHA_B),
+            ("bounds disagree", payload(before=SHA_B), SHA_A, SHA_B),
+            ("no commit list", payload(commits=[]), SHA_A, SHA_B),
+            ("head commit differs", payload(head_commit={**commit, "id": SHA_A}), SHA_A, SHA_B),
+            ("no file lists", payload(commits=[{"id": SHA_B, "author": commit["author"]}]), SHA_A, SHA_B),
+            (
+                "commit without an author",
+                payload(commits=[{"id": SHA_B, "added": [], "modified": [snapshot_path], "removed": []}]),
+                SHA_A,
+                SHA_B,
+            ),
+            (
+                "snapshot not claimed",
+                payload(
+                    commits=[{"id": SHA_B, "author": commit["author"], "added": [], "modified": [], "removed": []}]
+                ),
+                SHA_A,
+                SHA_B,
+            ),
+        ]
+        reasons: list[str] = []
+        for label, value, bound_before, bound_after in cases:
+            with self.subTest(case=label):
+                origin, reason = snapshot_review.classify_push_detail(
+                    value, snapshot_path=snapshot_path, before=bound_before, after=bound_after
+                )
+                self.assertEqual(origin, "unverifiable")
+                self.assertTrue(reason, "an unverifiable answer must explain itself")
+                reasons.append(reason)
+        self.assertEqual(len(set(reasons)), len(reasons), "each guard should say something different")
+
+        for label, commits, expected in (("bot", [bot_commit], "bot"), ("human", [commit], "human")):
+            with self.subTest(attributed=label):
+                origin, reason = snapshot_review.classify_push_detail(
+                    payload(commits=commits), snapshot_path=snapshot_path, before=SHA_A, after=SHA_B
+                )
+                self.assertEqual(origin, expected)
+                self.assertEqual(reason, "")
+
 
 class SelectIssueTests(unittest.TestCase):
     def test_finds_the_review_issue(self):
@@ -724,6 +790,77 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertNotIn("Reply `/restore`", body)
         self.assertIn("Reply `/approve`", body)
         self.assertNotIn("If you manually restore the exact previous snapshot", body)
+
+    def test_unverifiable_with_a_readable_previous_still_offers_restore(self):
+        # Live defect (master, 2026-12-13): issues #28 and #30 both said the
+        # previous snapshot could not be identified while the body listed a
+        # restore point whose snapshot had been read, and /restore then worked.
+        body = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=snapshot_bytes("[U:1:2]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+        )
+        self.assertIn("- Reply `/restore` to restore the previous snapshot and run a fresh sync.", body)
+        self.assertIn("Reply `/approve`", body)
+        self.assertIn("What is unknown is who made the change", body)
+        self.assertNotIn("cannot be safely identified. Please investigate", body)
+        self.assertNotIn("changed outside a verified bot update", body)
+        self.assertNotIn("If you manually restore the exact previous snapshot", body)
+
+    def test_origin_reason_appears_only_for_an_unattributed_change(self):
+        for origin in ("unverifiable", "human"):
+            with self.subTest(origin=origin):
+                body = render_issue_body(
+                    previous_bytes=snapshot_bytes("[U:1:1]"),
+                    current_bytes=snapshot_bytes("[U:1:2]"),
+                    restore_sha=SHA_A,
+                    latest_sha=SHA_B,
+                    repository="owner/repo",
+                    origin=origin,
+                    origin_reason="the push event payload file was not readable",
+                )
+                if origin == "unverifiable":
+                    self.assertIn(
+                        "Why this is unverifiable: the push event payload file was not readable",
+                        body,
+                    )
+                else:
+                    self.assertNotIn("Why this is unverifiable", body)
+
+    def test_origin_reason_is_one_bounded_line_without_markup(self):
+        body = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=snapshot_bytes("[U:1:2]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+            origin_reason="line one\nline `two` " + "x" * 400,
+        )
+        reasons = [line for line in body.splitlines() if line.startswith("Why this is unverifiable:")]
+        self.assertEqual(len(reasons), 1)
+        self.assertLessEqual(
+            len(reasons[0]), len("Why this is unverifiable: ") + snapshot_review._MAX_ORIGIN_REASON_CHARS
+        )
+        self.assertNotIn("`", reasons[0])
+        self.assertIn("line one line 'two'", reasons[0])
+
+    def test_blank_origin_reason_adds_no_line(self):
+        for reason in ("", "   ", "\n\t"):
+            with self.subTest(reason=reason):
+                body = render_issue_body(
+                    previous_bytes=snapshot_bytes("[U:1:1]"),
+                    current_bytes=snapshot_bytes("[U:1:2]"),
+                    restore_sha=SHA_A,
+                    latest_sha=SHA_B,
+                    repository="owner/repo",
+                    origin="unverifiable",
+                    origin_reason=reason,
+                )
+                self.assertNotIn("Why this is unverifiable", body)
 
     def test_unverifiable_unreadable_current_offers_neither(self):
         body = render_issue_body(
@@ -1093,6 +1230,29 @@ class CliTests(TempDirTestCase):
             code = main(argv)
         return code, stdout.getvalue(), stderr.getvalue()
 
+    def test_classify_push_prints_the_missing_proof(self):
+        event_file = self.root / "push-event.json"
+        event_file.write_text(
+            json.dumps({"before": SHA_A, "after": SHA_B, "commits": [], "head_commit": {}}),
+            encoding="utf-8",
+        )
+        code, out, _ = self.run_cli(
+            [
+                "classify-push",
+                "--event-file",
+                str(event_file),
+                "--snapshot",
+                "snapshot/playerlist.vorobey-hackerpolice.json",
+                "--before",
+                SHA_A,
+                "--after",
+                SHA_B,
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("origin=unverifiable", out)
+        self.assertIn("reason=the payload carries no list of commits", out)
+
     def test_issue_title(self):
         code, out, _ = self.run_cli(["issue-title"])
         self.assertEqual(code, 0)
@@ -1125,6 +1285,38 @@ class CliTests(TempDirTestCase):
         )
         self.assertEqual(code, 0)
         self.assertIn("Snapshot changed", output.read_text(encoding="utf-8"))
+
+    def test_compare_accepts_the_origin_reason_flag(self):
+        previous = self.root / "prev.json"
+        current = self.root / "cur.json"
+        output = self.root / "body.md"
+        previous.write_bytes(snapshot_bytes("[U:1:1]"))
+        current.write_bytes(snapshot_bytes("[U:1:2]"))
+        code, _, _ = self.run_cli(
+            [
+                "compare",
+                "--previous",
+                str(previous),
+                "--current",
+                str(current),
+                "--restore-sha",
+                SHA_A,
+                "--latest-sha",
+                SHA_B,
+                "--repo",
+                "owner/repo",
+                "--origin",
+                "unverifiable",
+                "--origin-reason",
+                "the push event payload file was not readable",
+                "--output",
+                str(output),
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn(
+            "Why this is unverifiable: the push event payload file was not readable", output.read_text("utf-8")
+        )
 
     def test_compare_with_missing_previous_renders_error_not_failure(self):
         current = self.root / "cur.json"
