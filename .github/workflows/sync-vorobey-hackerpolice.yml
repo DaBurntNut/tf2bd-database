@@ -186,8 +186,9 @@ jobs:
         # The saved snapshot is the demotion baseline. A snapshot edit the bot
         # cannot attribute to its own update must not drive demotions, so this
         # step runs before the sync: it opens (or updates) one review issue,
-        # closes any bot pull request built on the old baseline, and stops the
-        # run. An exact manual restore resolves the review without a command.
+        # closes every open bot pull request (any of them may be built on the old
+        # baseline), and stops the run. An exact manual restore resolves the
+        # review without a command.
         # Scheduled and dispatched runs pause while the review issue stays open.
         if: github.event_name != 'issue_comment'
         env:
@@ -350,8 +351,8 @@ jobs:
           # died part way, or one whose read-only checks never reached the sync, can
           # leave a maintainer's edit that no later push ever mentions: every later
           # diff of this file is clean. This asks the API which commit last changed
-          # the file -- the checkout is shallow, so git log cannot answer -- and
-          # judges that commit by the same rules as a push. It prints
+          # the file, because the checkout is shallow and git log cannot answer. It
+          # then judges that commit by the same rules as a push. It prints
           # "accounted|human|unverifiable<TAB>commit<TAB>parent" and exits non-zero
           # when it cannot answer, which the caller treats as a pause.
           snapshot_history_state() {
