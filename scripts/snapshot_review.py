@@ -228,7 +228,7 @@ def parse_snapshot_bytes(data: bytes | None, label: str) -> SnapshotParse:
         # Report it as an unreadable snapshot instead of failing the step that
         # renders the review, so the maintainer still gets a review issue. Which
         # commands that issue offers depends on which side is unreadable: a
-        # unreadable latest snapshot withholds `/approve`, and an unreadable
+        # an unreadable latest snapshot withholds `/approve`, and an unreadable
         # previous snapshot withholds `/restore`.
         return SnapshotParse(index=None, error=size_limit_message(label, MAX_SNAPSHOT_BYTES))
     try:
