@@ -146,20 +146,21 @@ _MARKER_RE = re.compile(
 RESOLUTIONS = frozenset({"approved", "restored", "undone"})
 # Commands are read two ways. A *mention* may appear anywhere on an unquoted
 # line and is only used to notice ambiguity, so `/restore and /approve` in one
-# sentence still asks for a single choice. An *instruction* must open its line,
-# so prose like "let's not /restore yet" can never rewrite the default branch.
-# Markdown emphasis and list markers are allowed in front of an instruction
-# because they wrap it; a `>` quote is ignored entirely, since quoting the bot's
-# own "reply /restore" text back is not a decision. The patterns also use re.ASCII,
-# so a look-alike command that swaps a Latin letter for a Cyrillic one matches
-# neither a mention nor an instruction.
+# sentence still asks for a single choice. An *instruction* is a command that is
+# the only text on its line, apart from surrounding whitespace, so prose like
+# "let's not /restore yet" can never rewrite the default branch. Markdown
+# emphasis, list markers, and quote marks are not stripped: "**/restore**",
+# "- /restore", and "> /restore" are not instructions. A `>` line is ignored
+# entirely for mentions too, since quoting the bot's own "reply /restore" text
+# back is not a decision. The patterns also use re.ASCII, so a look-alike command
+# that swaps a Latin letter for a Cyrillic one matches neither a mention nor an
+# instruction.
 _COMMAND_PATTERNS: dict[str, re.Pattern[str]] = {
     # The lookbehind keeps a path or word from naming a command: a comment about
     # "docs/restore.md" must not be read as mentioning `/restore`.
     "restore": re.compile(r"(?<![A-Za-z0-9_./-])/restore\b", re.IGNORECASE | re.ASCII),
     "approve": re.compile(r"(?<![A-Za-z0-9_./-])/approve\b", re.IGNORECASE | re.ASCII),
 }
-_PREFIX_RE = re.compile(r"[ \t*>+-]*")
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", re.ASCII)
 
 # Command decisions written to GITHUB_OUTPUT by the parse-command subcommand.
@@ -491,9 +492,9 @@ def _command_scan(body: str) -> tuple[set[str], set[str]]:
     """Return ``(mentions, instructions)`` for one comment body.
 
     ``mentions`` holds every command named anywhere on an unquoted line.
-    ``instructions`` holds only commands that open their line. Both are case-
-    insensitive and require a word boundary after the command, so ``/restores``
-    counts as neither.
+    ``instructions`` holds only commands that are the entire line, ignoring
+    surrounding whitespace. Both are case-insensitive and require a word
+    boundary after the command, so ``/restores`` counts as neither.
     """
     mentions: set[str] = set()
     instructions: set[str] = set()
@@ -502,11 +503,11 @@ def _command_scan(body: str) -> tuple[set[str], set[str]]:
         # A quoted line repeats someone else's words; it is never an instruction.
         if line.startswith(">"):
             continue
-        rest = _PREFIX_RE.sub("", line, count=1)
+        alone = raw_line.strip()
         for name, pattern in _COMMAND_PATTERNS.items():
             if pattern.search(line):
                 mentions.add(name)
-            if pattern.match(rest):
+            if pattern.fullmatch(alone):
                 instructions.add(name)
     return mentions, instructions
 
@@ -522,7 +523,7 @@ def parse_commands(body: str) -> tuple[bool, bool]:
 
 
 def parse_instructions(body: str) -> tuple[bool, bool]:
-    """Return ``(issued_restore, issued_approve)`` for commands that start a line.
+    """Return ``(issued_restore, issued_approve)`` for commands alone on a line.
 
     Prose that mentions a command without issuing it returns ``(False, False)``.
     """
@@ -931,8 +932,9 @@ def classify_command(
     Checks run in order: authorization, ambiguity, no instruction, stale
     snapshot, then readability for ``/approve``. Naming both commands anywhere
     in an authorized comment is ambiguous and never acts, even when only one of
-    them opens a line. A command must open a line to count as an instruction, so
-    prose that mentions ``/restore`` does not move the snapshot. A stale
+    them stands alone on a line. A command must be the only text on its line to
+    count as an instruction, so prose that mentions ``/restore`` does not move
+    the snapshot. A stale
     snapshot (current bytes differ from the bytes shown in the issue) never
     yields an action, so an outdated version is not acted on.
     """

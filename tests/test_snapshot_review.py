@@ -230,12 +230,22 @@ class ParseCommandsTests(unittest.TestCase):
 
     def test_command_after_prose_on_its_own_line_is_an_instruction(self):
         self.assertEqual(parse_instructions("Checked the diff with the uploader.\n/restore"), (True, False))
-        self.assertEqual(parse_instructions("ok\n/approve, run it"), (False, True))
+        self.assertEqual(parse_instructions("ok\n/approve"), (False, True))
 
-    def test_emphasis_and_list_markers_still_count(self):
-        self.assertEqual(parse_instructions("**/restore**"), (True, False))
-        self.assertEqual(parse_instructions("- /approve"), (False, True))
-        self.assertEqual(parse_instructions("  /restore"), (True, False))
+    def test_a_command_must_be_the_only_text_on_its_line(self):
+        self.assertEqual(parse_instructions("/approve, run it"), (False, False))
+        self.assertEqual(parse_instructions("/restore please"), (False, False))
+        self.assertEqual(parse_commands("/restore please"), (True, False))
+
+    def test_surrounding_whitespace_is_allowed(self):
+        self.assertEqual(parse_instructions("  /restore  "), (True, False))
+        self.assertEqual(parse_instructions("\t/approve\r\n"), (False, True))
+
+    def test_emphasis_list_markers_and_quotes_do_not_make_an_instruction(self):
+        self.assertEqual(parse_instructions("**/restore**"), (False, False))
+        self.assertEqual(parse_instructions("- /approve"), (False, False))
+        self.assertEqual(parse_instructions("- > /restore"), (False, False))
+        self.assertEqual(parse_instructions("> /restore"), (False, False))
 
     def test_quoted_lines_are_never_instructions_or_mentions(self):
         # GitHub's "quote reply" inserts the bot's own text; answering below it
