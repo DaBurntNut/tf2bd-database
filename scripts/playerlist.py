@@ -218,7 +218,8 @@ def fold_name_for_matching(name: str) -> str:
     categories C and Z, and case-folds the result. This handles compatibility
     forms such as full-width letters and removes control, format, separator,
     surrogate, private-use, and unassigned characters. This module uses it
-    for diagnostic field names; ``sources`` also uses it for URL query names.
+    for diagnostic field names, both whole and one character at a time for the
+    rolling credential-marker scan. ``sources`` also uses it for URL query names.
     """
     folded = unicodedata.normalize("NFKC", name)
     decomposed = unicodedata.normalize("NFKD", folded)
