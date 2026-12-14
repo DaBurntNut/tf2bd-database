@@ -898,6 +898,27 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertIn("Reply `/approve`", body)
         self.assertNotIn("If you manually restore the exact previous snapshot", body)
 
+    def test_before_approving_needs_an_approvable_latest_snapshot(self):
+        # /approve is offered only when the latest snapshot can be read.
+        cases = {
+            "latest unreadable": (snapshot_bytes("[U:1:1]"), b"not json", False),
+            "both unreadable": (None, b"not json", False),
+            "previous unreadable": (None, snapshot_bytes("[U:1:2]"), True),
+        }
+        for name, (previous, current, approvable) in cases.items():
+            with self.subTest(case=name):
+                body = render_issue_body(
+                    previous_bytes=previous,
+                    current_bytes=current,
+                    restore_sha=SHA_A,
+                    latest_sha=SHA_B,
+                    repository="owner/repo",
+                    origin="human",
+                )
+                self.assertEqual("Before approving:" in body, approvable)
+                self.assertIn("If the snapshot changes again, this issue will be updated", body)
+                self.assertEqual("manually restore the exact previous snapshot" in body, previous is not None)
+
     def test_unverifiable_with_a_readable_previous_still_offers_restore(self):
         # Live defect (master, 2026-12-13): issues #28 and #30 both said the
         # previous snapshot could not be identified while the body listed a

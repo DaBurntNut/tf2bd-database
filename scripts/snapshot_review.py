@@ -768,25 +768,26 @@ def render_issue_body(
         if previous_ok or current_ok:
             lines.append("")
         lines.extend(command_reasons)
-    lines.append("")
-    lines.append(
-        "Before approving: If players were removed from the snapshot, the bot may no longer be able to tell "
-        "that they disappeared from the upstream list."
-    )
-    if not unverifiable:
-        lines.append("")
-        lines.append(
-            "If the snapshot changes again, this issue will be updated and you'll need to review the new version. "
-            "If you manually restore the exact previous snapshot, the bot can resume and close this issue."
+    paragraphs: list[str] = []
+    if current_ok:
+        paragraphs.append(
+            "Before approving: If players were removed from the snapshot, the bot may no longer be able to tell "
+            "that they disappeared from the upstream list."
         )
-
-    lines.append("")
-    lines.append(
+    if not unverifiable:
+        again = "If the snapshot changes again, this issue will be updated and you'll need to review the new version."
+        if previous_ok:
+            again += " If you manually restore the exact previous snapshot, the bot can resume and close this issue."
+        paragraphs.append(again)
+    paragraphs.append(
         "The bot tries to close every open bot pull request and delete its branch. If that fails, the workflow "
         "run shows a warning and says not to merge the affected bot pull request. Do not merge an old bot pull "
         "request while this issue is open: restoring that branch is deliberate, and the check that closes it runs "
         "about 45 to 50 seconds after an edit reaches the default branch."
     )
+    for paragraph in paragraphs:
+        lines.append("")
+        lines.append(paragraph)
     lines.append("")
     lines.append(render_marker(restore_sha, latest_sha))
     return "\n".join(lines) + "\n"
