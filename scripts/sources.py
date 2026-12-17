@@ -53,7 +53,8 @@ SOURCE_REPO_URL = "https://github.com/Nocrex/Tom/blob/main/playerlist.vorobey-ha
 
 # Keep a few unusable values as examples; ``skipped`` remains the exact total.
 MAX_SKIPPED_EXAMPLES = 5
-# Longer than any canonical SteamID spelling; overlong unusable values are shortened by _shown, with a trailing "…".
+# Values up to this length are kept as written. Longer unusable values go through
+# ``_shown``, which bounds them at the playerlist display limit and marks a cut with "…".
 MAX_SKIPPED_EXAMPLES_CHARS = 60
 
 

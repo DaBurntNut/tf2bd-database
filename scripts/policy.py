@@ -288,8 +288,8 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
     are not a list of strings are left untouched. The CLI validator rejects
     these shapes and duplicate attributes before applying policy; unknown
     attribute strings produce warnings. On a surviving
-    racist entry, a non-list proof is discarded; a list retains only string
-    values that pass the retention rule, even if it also contains non-strings.
+    racist entry, a non-list proof is discarded; a list keeps only the string
+    values that pass the retention rule and drops any non-string values.
     The CLI validator rejects both malformed proof shapes before this function.
     """
     if not isinstance(player, dict):

@@ -233,8 +233,8 @@ def parse_snapshot_bytes(data: bytes | None, label: str) -> SnapshotParse:
     if len(data) > MAX_SNAPSHOT_BYTES:
         # Report it as an unreadable snapshot instead of failing the step that
         # renders the review, so the maintainer still gets a review issue. Which
-        # commands that issue offers depends on which side is unreadable: a
-        # an unreadable latest snapshot withholds `/approve`, and an unreadable
+        # commands that issue offers depends on which side is unreadable: an
+        # unreadable latest snapshot withholds `/approve`, and an unreadable
         # previous snapshot withholds `/restore`.
         return SnapshotParse(
             index=None,
@@ -902,9 +902,8 @@ def classify_command(
     in an authorized comment is ambiguous and never acts, even when only one of
     them stands alone on a line. A command must be the only text on its line to
     count as an instruction, so prose that mentions ``/restore`` does not move
-    the snapshot. A stale
-    snapshot (current bytes differ from the bytes shown in the issue) never
-    yields an action, so an outdated version is not acted on.
+    the snapshot. A stale snapshot (current bytes differ from the bytes shown in
+    the issue) never yields an action, so an outdated version is not acted on.
     """
     has_restore, has_approve = parse_commands(body)
     issued_restore, issued_approve = parse_instructions(body)

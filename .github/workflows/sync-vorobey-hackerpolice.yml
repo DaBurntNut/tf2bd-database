@@ -66,8 +66,9 @@ on:
       # rules.garou3299.json and the Dependabot config are not read by tests,
       # but changes to data or dependency tooling still run the checks.
       # pyproject.toml, which pins the CI tools, is also read by the dependency
-      # install and by two optional tests, one in tests/test_python_version_check.py
-      # and one in tests/test_workflow.py; each skips when the file is absent.
+      # install. Two tests read it when it is present: one in
+      # tests/test_python_version_check.py, which skips when it is absent, and one
+      # in tests/test_workflow.py, which checks it only when it exists.
       # README.md is intentionally not listed.
       - ".github/dependabot.yml"
       # The ownership check scans workflows for references to our entry-point
@@ -290,10 +291,11 @@ jobs:
             [[ "$(git rev-parse "$head_sha:$SNAPSHOT" 2>/dev/null)" == "$(git rev-parse "$sha:$SNAPSHOT" 2>/dev/null)" ]]
           }
 
-          # Attribute a push to the bot only when the payload or a merged bot
-          # pull request proves it; leave it unverifiable whenever neither can,
-          # so the issue never claims a human
-          # made a change the bot cannot account for.
+          # Attribute a push to the bot when the payload or a merged bot pull
+          # request proves it. A single commit that changed the snapshot is
+          # attributed by its author: bot or human. Leave every other push
+          # unverifiable, so the issue never claims a human made a change the
+          # bot cannot account for.
           # push_origin runs in a command substitution, so an assignment inside it
           # cannot reach the caller. The reason travels in a file instead, and each
           # call starts by clearing it: an empty file means nothing failed. The issue
@@ -368,9 +370,10 @@ jobs:
             fi
             # Exactly one commit: an empty list means the file has no history here,
             # and any other length means the response is not the single record
-            # requested. Either way the origin is unknown and the caller must pause. A record that
-            # carries no author is passed on instead, so the classifier reports the
-            # change unverifiable rather than the run failing without a review.
+            # requested. Either way the origin is unknown and the caller must
+            # pause. A record that carries no author is passed on instead, so the
+            # classifier reports the change unverifiable rather than the run
+            # failing without a review.
             if ! jq -e '
               type == "array" and length == 1 and
               ((.[0].sha // "") | type) == "string" and

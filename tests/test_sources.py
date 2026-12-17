@@ -483,7 +483,8 @@ class SourceFetchTests(unittest.TestCase):
 
         ``parse_qsl`` counts separators, so a string of L characters has at most
         L + 1 fields. ``_query_pairs`` sets its field limit to the length guard
-        plus one, so an input at the guard parses and one character longer
+        plus one. The test uses a string of ``&`` separators, which produces the
+        most fields, so an input at the guard parses and one character longer
         raises. Unlike the mocked test above, this uses the real parser: if the
         field limit changes so that this boundary moves, the test fails.
         """
