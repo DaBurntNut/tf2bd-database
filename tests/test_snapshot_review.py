@@ -1236,11 +1236,22 @@ class RenderCommentTests(unittest.TestCase):
             "stale_pr",
             "restore_body",
             "investigate",
+            "investigate_latest",
         ):
             with self.subTest(kind=kind):
                 text = render_comment(kind, error="broken", pr_url="https://example.invalid/pr/1")
                 self.assertTrue(text.endswith("\n"))
                 self.assertGreater(len(text), 10)
+
+    def test_investigate_names_the_snapshot_whose_identifier_is_bad(self):
+        previous = render_comment("investigate")
+        latest = render_comment("investigate_latest")
+        self.assertIn("The previous snapshot cannot be safely identified.", previous)
+        self.assertNotIn("latest", previous)
+        self.assertIn("The latest snapshot cannot be safely identified.", latest)
+        self.assertNotIn("previous", latest)
+        for text in (previous, latest):
+            self.assertIn("Please investigate rather than guessing; the bot stays paused.", text)
 
     def test_unauthorized_and_both_wording(self):
         self.assertIn("Only an authorized maintainer", render_comment("unauthorized"))

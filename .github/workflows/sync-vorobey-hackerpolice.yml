@@ -855,7 +855,7 @@ jobs:
           # every command over a missing restore point would deadlock a review
           # whose body was edited, since that issue offers /approve.
           if [[ ! "$latest_sha" =~ $sha_pattern ]]; then
-            reply investigate "" "" || true
+            reply investigate_latest "" "" || true
             pause_review "The review issue does not record the snapshot version it describes."
           fi
 

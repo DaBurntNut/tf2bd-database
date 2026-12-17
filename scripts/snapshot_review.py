@@ -841,7 +841,8 @@ def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = 
 
     ``kind`` is one of the decision strings plus the resolution outcomes
     (``manual_restore``, ``approved``, ``restored``, ``restore_pr``,
-    ``stale_pr``, ``restore_body``, ``reopened``, ``investigate``). Unknown
+    ``stale_pr``, ``restore_body``, ``reopened``, ``investigate``,
+    ``investigate_latest``). Unknown
     kinds raise ``SyncError``.
     """
     if kind == DECISION_UNAUTHORIZED:
@@ -897,6 +898,11 @@ def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = 
     if kind == "investigate":
         return (
             "The previous snapshot cannot be safely identified. "
+            "Please investigate rather than guessing; the bot stays paused.\n"
+        )
+    if kind == "investigate_latest":
+        return (
+            "The latest snapshot cannot be safely identified. "
             "Please investigate rather than guessing; the bot stays paused.\n"
         )
     raise SyncError(f"unknown comment kind: {kind}")
