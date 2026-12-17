@@ -1157,6 +1157,30 @@ class RenderIssueBodyTests(unittest.TestCase):
         )
         self.assertIn("`/restore` is not offered because the previous snapshot could not be found.", body)
 
+    def test_unverifiable_names_the_real_state_of_a_known_restore_point(self):
+        """With a restore point, the sentence says whether the file is missing or unreadable there."""
+        unreadable = render_issue_body(
+            previous_bytes=b"not json",
+            current_bytes=snapshot_bytes("[U:1:1]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+        )
+        self.assertIn("The previous snapshot at the restore point cannot be read.", unreadable)
+        self.assertNotIn("cannot be safely identified", unreadable)
+
+        missing = render_issue_body(
+            previous_bytes=None,
+            current_bytes=snapshot_bytes("[U:1:1]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+        )
+        self.assertIn("The previous snapshot does not exist at the restore point.", missing)
+        self.assertNotIn("cannot be safely identified", missing)
+
     def test_no_restore_point_is_named_as_unknown_not_as_a_missing_file(self):
         """Without a restore point the previous file was never looked up, so it is not called missing."""
         body = render_issue_body(

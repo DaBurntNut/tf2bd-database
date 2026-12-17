@@ -729,6 +729,7 @@ def render_issue_body(
     previous_ok = diff.previous.index is not None
     current_ok = diff.current.index is not None
     unverifiable = origin == "unverifiable"
+    restore_known = restore_sha is not None and validate_sha(restore_sha)
     lines: list[str] = ["## Snapshot changed — review required", ""]
 
     pause_notice = _pause_notice(snapshot_path)
@@ -744,8 +745,16 @@ def render_issue_body(
                 "The snapshot before this change was read, so this edit can be undone. "
                 "What is unknown is who made the change, not what it replaced."
             )
-        else:
+        elif not restore_known:
             lines.append("The previous snapshot cannot be safely identified. Please investigate rather than guessing.")
+        elif previous_bytes is None:
+            lines.append(
+                "The previous snapshot does not exist at the restore point. Please investigate rather than guessing."
+            )
+        else:
+            lines.append(
+                "The previous snapshot at the restore point cannot be read. Please investigate rather than guessing."
+            )
         reason = _origin_reason_line(origin_reason)
         if reason is not None:
             lines.append("")
@@ -763,7 +772,6 @@ def render_issue_body(
         lines.append("- Reply `/restore` to restore the previous snapshot and run a fresh sync.")
     if current_ok:
         lines.append("- Reply `/approve` to accept this snapshot and run a fresh sync.")
-    restore_known = restore_sha is not None and validate_sha(restore_sha)
     command_reasons = _command_reason_lines(diff, previous_looked_up=previous_bytes is not None or restore_known)
     if command_reasons:
         if previous_ok or current_ok:
