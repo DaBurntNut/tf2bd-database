@@ -1094,6 +1094,22 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertNotIn("SECRET_A", first)
                 self.assertNotIn("SECRET_A", second)
 
+    def test_a_second_at_sign_in_prose_userinfo_cannot_expose_the_password(self):
+        # The final pass lives in playerlist, whose userinfo pattern must read
+        # past an extra "@" or "%40" in the authority. Checking the public
+        # function here guards the whole prose path, not just the diagnostic one.
+        secret = "PROSE_SECOND_AT_SECRET"
+        for text in (
+            f"see https:user%40{secret}%40host/x now",
+            f"https://user@{secret}@host/x",
+            f"https://a@b@{secret}@host/x",
+        ):
+            with self.subTest(text=text):
+                first = sources.redact_urls_in_text(text)
+                second = sources.redact_urls_in_text(first)
+                self.assertNotIn(secret, first)
+                self.assertNotIn(secret, second)
+
     def test_redact_url_credentials_inside_prose_without_rewriting_the_prose(self):
         text = "Context: https://user:PROSE_PASSWORD@example.invalid/watch?token=PROSE_TOKEN."
         shown = sources.redact_urls_in_text(text)
