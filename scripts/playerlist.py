@@ -173,8 +173,10 @@ _BEARER_CREDENTIAL = re.compile(
 _CREDENTIAL_CHARS = re.compile(r"[0-9_\-./+=:~]", re.ASCII)
 # Also sanitize URL userinfo when the generic path formatter is used directly.
 _URL_USERINFO_PREFIX = re.compile(r"(?:https?:/{0,4}|//)", re.IGNORECASE | re.ASCII)
+# The run may contain ``@``, so the match extends to the last delimiter before the
+# authority ends (``/``, ``?``, ``#``, or a break), as ``urlsplit`` reads it.
 _URL_USERINFO_IN_TEXT = re.compile(
-    r"(?P<prefix>(?:https?:/{0,4}|//))[^/\s?#<>\"'`@]*(?:@|%(?:25)*40)",
+    r"(?P<prefix>(?:https?:/{0,4}|//))[^/\s?#<>\"'`]*(?:@|%(?:25)*40)",
     re.IGNORECASE | re.ASCII,
 )
 # HTML-encoded ampersands can wrap a credential delimiter or percent escape
@@ -190,7 +192,7 @@ _HTML_PERCENT_REFERENCE = re.compile(rf"&{_HTML_ENTITY_PREFIX}(?:percnt;?|#0*37;
 # blank may match all three adjacent repetitions, and a long run without a
 # closing ``@`` can trigger cubic backtracking.
 _SPLIT_USERINFO_IN_DIAGNOSTIC = re.compile(
-    r"(?P<prefix>(?:https?:/{0,4}|//))[^/@?#<>\"'`\s]*[<>\"'`\s][^/@?#]*(?:@|%(?:25)*40)",
+    r"(?P<prefix>(?:https?:/{0,4}|//))[^/@?#<>\"'`\s]*[<>\"'`\s][^/?#]*(?:@|%(?:25)*40)",
     re.IGNORECASE | re.ASCII,
 )
 # Identify nested percent-encoded URL schemes before they are clipped out of view.
