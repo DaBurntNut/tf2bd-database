@@ -898,6 +898,32 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertIn("Reply `/approve`", body)
         self.assertNotIn("If you manually restore the exact previous snapshot", body)
 
+    def test_next_step_is_shown_only_when_neither_command_is_offered(self):
+        sentence = (
+            "Next step: edit the snapshot file so it can be read again. Each change to the file updates this issue."
+        )
+        cases = {
+            "both readable": (snapshot_bytes("[U:1:1]"), snapshot_bytes("[U:1:2]"), False),
+            "latest unreadable": (snapshot_bytes("[U:1:1]"), b"not json", False),
+            "previous unreadable": (None, snapshot_bytes("[U:1:2]"), False),
+            "both unreadable": (None, b"not json", True),
+        }
+        for origin in ("human", "unverifiable"):
+            for name, (previous, current, expected) in cases.items():
+                with self.subTest(origin=origin, case=name):
+                    body = render_issue_body(
+                        previous_bytes=previous,
+                        current_bytes=current,
+                        restore_sha=SHA_A,
+                        latest_sha=SHA_B,
+                        repository="owner/repo",
+                        origin=origin,
+                    )
+                    self.assertEqual(sentence in body, expected)
+                    if expected:
+                        self.assertIn("Neither command is offered:", body)
+                        self.assertIn(sentence + "\n\n", body)
+
     def test_before_approving_needs_an_approvable_latest_snapshot(self):
         # /approve is offered only when the latest snapshot can be read.
         cases = {

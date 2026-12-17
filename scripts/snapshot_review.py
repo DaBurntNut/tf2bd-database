@@ -769,6 +769,10 @@ def render_issue_body(
             lines.append("")
         lines.extend(command_reasons)
     paragraphs: list[str] = []
+    if not previous_ok and not current_ok:
+        paragraphs.append(
+            "Next step: edit the snapshot file so it can be read again. Each change to the file updates this issue."
+        )
     if current_ok:
         paragraphs.append(
             "Before approving: If players were removed from the snapshot, the bot may no longer be able to tell "
