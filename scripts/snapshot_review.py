@@ -795,8 +795,9 @@ def render_issue_body(
     paragraphs.append(
         "The bot tries to close every open bot pull request and delete its branch. If that fails, the workflow "
         "run shows a warning and says not to merge the affected bot pull request. Do not merge an old bot pull "
-        "request while this issue is open: restoring that branch is deliberate, and the check that closes it runs "
-        "about 45 to 50 seconds after an edit reaches the default branch."
+        "request while this issue is open. The bot closes those pull requests about 45 to 50 seconds after an "
+        "edit reaches the default branch. A merge or a deliberate branch restore clicked before then still "
+        "succeeds, so wait for the close before merging."
     )
     for paragraph in paragraphs:
         lines.append("")

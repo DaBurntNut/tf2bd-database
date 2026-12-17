@@ -805,6 +805,12 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertNotIn("`[U:1:1]`", body)
         self.assertIn(render_marker(SHA_A, SHA_B), body)
         self.assertIn("tries to close every open bot pull request and delete its branch", body)
+        self.assertIn(
+            "The bot closes those pull requests about 45 to 50 seconds after an edit reaches the default branch. "
+            "A merge or a deliberate branch restore clicked before then still succeeds, so wait for the close "
+            "before merging.",
+            body,
+        )
         self.assertNotIn("was closed", body)
 
     def test_issue_offers_each_command_as_its_own_bullet(self):
