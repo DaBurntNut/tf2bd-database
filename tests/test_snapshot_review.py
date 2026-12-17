@@ -1157,6 +1157,29 @@ class RenderIssueBodyTests(unittest.TestCase):
         )
         self.assertIn("`/restore` is not offered because the previous snapshot could not be found.", body)
 
+    def test_no_restore_point_is_named_as_unknown_not_as_a_missing_file(self):
+        """Without a restore point the previous file was never looked up, so it is not called missing."""
+        body = render_issue_body(
+            previous_bytes=None,
+            current_bytes=snapshot_bytes("[U:1:1]"),
+            restore_sha=None,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+        )
+        self.assertIn("`/restore` is not offered because the restore point is unknown.", body)
+        self.assertNotIn("could not be found", body)
+
+        body = render_issue_body(
+            previous_bytes=None,
+            current_bytes=b"not json",
+            restore_sha=None,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+        )
+        self.assertIn("Neither command is offered: the restore point is unknown, and the latest snapshot ", body)
+
     def test_large_change_stays_inside_the_github_issue_body_limit(self):
         """GitHub rejects an issue body over 65,536 characters, which would strand the run."""
         previous = snapshot_bytes(*[f"[U:1:{i}]" for i in range(1, 6001)])

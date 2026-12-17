@@ -763,7 +763,8 @@ def render_issue_body(
         lines.append("- Reply `/restore` to restore the previous snapshot and run a fresh sync.")
     if current_ok:
         lines.append("- Reply `/approve` to accept this snapshot and run a fresh sync.")
-    command_reasons = _command_reason_lines(diff)
+    restore_known = restore_sha is not None and validate_sha(restore_sha)
+    command_reasons = _command_reason_lines(diff, previous_looked_up=previous_bytes is not None or restore_known)
     if command_reasons:
         if previous_ok or current_ok:
             lines.append("")
@@ -797,17 +798,23 @@ def render_issue_body(
     return "\n".join(lines) + "\n"
 
 
-def _command_reason_lines(diff: SnapshotDiff) -> list[str]:
+def _command_reason_lines(diff: SnapshotDiff, *, previous_looked_up: bool) -> list[str]:
     """Render one sentence saying why ``/restore`` or ``/approve`` is not offered.
 
     Nothing is rendered when both snapshots can be read. Otherwise the sentence
-    names each unreadable side and the reason it could not be read.
+    names each unreadable side and the reason it could not be read. When no
+    restore point is known and no previous snapshot was provided, the previous
+    snapshot was never looked up, so the sentence says the restore point is
+    unknown instead of that the file was not found.
     """
     previous_ok = diff.previous.index is not None
     current_ok = diff.current.index is not None
     if previous_ok and current_ok:
         return []
-    previous = f"the previous snapshot {_read_reason(diff.previous)}"
+    if previous_ok or previous_looked_up:
+        previous = f"the previous snapshot {_read_reason(diff.previous)}"
+    else:
+        previous = "the restore point is unknown"
     latest = f"the latest snapshot {_read_reason(diff.current)}"
     if not previous_ok and not current_ok:
         return [f"Neither command is offered: {previous}, and {latest}."]
