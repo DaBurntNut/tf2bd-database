@@ -1540,8 +1540,7 @@ class WorkflowContractTests(unittest.TestCase):
 # only when the Git executable or checkout metadata is unavailable.
 #
 # Check for Git and ``.git`` before starting a subprocess. This skip does not
-# cover older Python versions; the project targets Python 3.14 and uses PEP 758
-# exception syntax.
+# cover older Python versions; the project targets Python 3.14.
 _GIT_CHECKOUT = bool(shutil.which("git")) and (Path(__file__).resolve().parents[1] / ".git").exists()
 _NEEDS_GIT = "needs a git checkout: this asks git what it would do with the shipped files"
 
