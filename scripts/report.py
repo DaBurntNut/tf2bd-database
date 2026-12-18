@@ -68,7 +68,7 @@ __all__ = [
 # Initial row caps; the renderer can shrink tables further to meet the byte budget.
 MAX_CHANGE_TABLE_ROWS = 150
 MAX_REMOVED_TABLE_ROWS = 300
-# Bound closing-sentence SteamID lists to keep the summary readable.
+# Limit the SteamIDs the closing sentence names in each of its clauses.
 MAX_CLOSING_STEAMIDS = 150
 # Limit validation-warning messages shown in the report; additional messages
 # are represented by the overflow count.
@@ -856,7 +856,7 @@ def _header_lines(info: RunInfo) -> list[str]:
             "**0 SteamIDs removed** (no previous snapshot; initial snapshot)"
         )
     if info.demotion_note:
-        # Escape data-derived paths included in the demotion note.
+        # Escape the demotion note, which can name the snapshot path.
         lines.append(f"- Demotion: **{_text(info.demotion_note)}**")
     if info.snapshot_note:
         # Preserve the Markdown in notes built from fixed wording, counts, and
@@ -990,9 +990,10 @@ def _removed_proof_lines(demotions: Sequence[Change], limit: int, *, database: s
     an overflow note counts values omitted by the table cap. Only visible rows
     are rendered; hidden values contribute to counts without a temporary row
     list. Demoting a cheater+racist entry keeps only single-line values that match
-    the exact prefix rule. Every other proof value it held is removed. Each entry
-    keeps at most ``MAX_REMOVED_PROOF_EXAMPLES`` of them (see policy.py). This
-    table shows rows up to its row limit, and the overflow note counts the rest.
+    the exact prefix rule. Every other proof value it held is removed. Each change
+    record keeps at most ``MAX_REMOVED_PROOF_EXAMPLES`` of the removed values (see
+    policy.py). This table shows rows up to its row limit, and the overflow note
+    counts the rest.
     Removed values may be links, notes or other records; their authorship and
     meaning are not inferred. Each preview is paired with its SteamID to give
     reviewers context about the data being removed.
@@ -1152,10 +1153,11 @@ def _render_body(
 
 # Row-limit pairs tried in order when the report exceeds its byte budget.
 # First lower the upstream-removal cap to 100 (_REMOVED_TABLE_FLOOR) while keeping
-# the change-row cap at its maximum. Then reduce change rows at that cap, and
-# finally lower the removal cap below 100. The 250, 200, and 150 removal caps
-# step down by 50 rows so the largest removal table that fits is kept.
-# _REMOVED_TABLE_FLOOR is a step value, not a minimum: later steps go below it.
+# the change-row cap at its maximum. The 250, 200, and 150 removal caps step down
+# by 50 rows so the largest removal table that fits is kept. Then reduce change
+# rows at that cap until it reaches 1, and finally lower the removal cap below 100
+# with change rows at 1. _REMOVED_TABLE_FLOOR is a step value, not a minimum: later
+# steps go below it.
 _REMOVED_TABLE_FLOOR = 100
 _SHRINK_STEPS: tuple[tuple[int, int], ...] = (
     (MAX_CHANGE_TABLE_ROWS, 250),
