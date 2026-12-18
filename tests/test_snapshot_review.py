@@ -899,7 +899,7 @@ class RenderIssueBodyTests(unittest.TestCase):
         )
         self.assertIn("I can't verify this change. The bot is paused.", body)
         self.assertNotIn("changed outside a verified bot update", body)
-        self.assertIn("cannot be safely identified. Please investigate rather than guessing.", body)
+        self.assertIn("cannot be identified. Please investigate rather than guessing.", body)
         self.assertNotIn("Reply `/restore`", body)
         self.assertIn("Reply `/approve`", body)
         self.assertNotIn("If you manually restore the exact previous snapshot", body)
@@ -967,7 +967,7 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertIn("- Reply `/restore` to restore the previous snapshot and run a fresh sync.", body)
         self.assertIn("Reply `/approve`", body)
         self.assertIn("What is unknown is who made the change", body)
-        self.assertNotIn("cannot be safely identified. Please investigate", body)
+        self.assertNotIn("cannot be identified. Please investigate", body)
         self.assertNotIn("changed outside a verified bot update", body)
         self.assertNotIn("If you manually restore the exact previous snapshot", body)
 
@@ -1192,7 +1192,7 @@ class RenderIssueBodyTests(unittest.TestCase):
             origin="unverifiable",
         )
         self.assertIn("The previous snapshot at the restore point cannot be read.", unreadable)
-        self.assertNotIn("cannot be safely identified", unreadable)
+        self.assertNotIn("cannot be identified", unreadable)
 
         missing = render_issue_body(
             previous_bytes=None,
@@ -1209,7 +1209,7 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertLess(
             missing.index("`/restore` is not offered"), missing.index("Please investigate rather than guessing.")
         )
-        self.assertNotIn("cannot be safely identified", missing)
+        self.assertNotIn("cannot be identified", missing)
 
     def test_a_failed_restore_read_is_not_reported_as_a_missing_file(self):
         """A failed fetch proves nothing about the file, so the issue must not say it is absent."""
@@ -1363,9 +1363,9 @@ class RenderCommentTests(unittest.TestCase):
     def test_investigate_names_the_snapshot_whose_identifier_is_bad(self):
         previous = render_comment("investigate")
         latest = render_comment("investigate_latest")
-        self.assertIn("The previous snapshot cannot be safely identified.", previous)
+        self.assertIn("The previous snapshot cannot be identified.", previous)
         self.assertNotIn("latest", previous)
-        self.assertIn("The latest snapshot cannot be safely identified.", latest)
+        self.assertIn("The latest snapshot cannot be identified.", latest)
         self.assertNotIn("previous", latest)
         for text in (previous, latest):
             self.assertIn("Please investigate rather than guessing; the bot stays paused.", text)

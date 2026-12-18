@@ -760,7 +760,7 @@ def render_issue_body(
             )
         elif not restore_known:
             lines.append("")
-            lines.append("The previous snapshot cannot be safely identified. Please investigate rather than guessing.")
+            lines.append("The previous snapshot cannot be identified. Please investigate rather than guessing.")
         elif previous_bytes is None and not previous_unavailable:
             # The command sentence below already says the file does not exist at the restore point,
             # so the investigate sentence follows it instead of coming first.
@@ -931,13 +931,12 @@ def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = 
         )
     if kind == "investigate":
         return (
-            "The previous snapshot cannot be safely identified. "
+            "The previous snapshot cannot be identified. "
             "Please investigate rather than guessing; the bot stays paused.\n"
         )
     if kind == "investigate_latest":
         return (
-            "The latest snapshot cannot be safely identified. "
-            "Please investigate rather than guessing; the bot stays paused.\n"
+            "The latest snapshot cannot be identified. Please investigate rather than guessing; the bot stays paused.\n"
         )
     raise SyncError(f"unknown comment kind: {kind}")
 
