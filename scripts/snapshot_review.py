@@ -790,7 +790,8 @@ def render_issue_body(
     command_reasons = _command_reason_lines(
         diff,
         previous_looked_up=previous_bytes is not None or restore_known,
-        previous_unavailable=previous_unavailable,
+        # Without a valid restore point nothing was read, so "cannot be read" would be wrong.
+        previous_unavailable=previous_unavailable and restore_known,
     )
     if command_reasons:
         if previous_ok or current_ok:

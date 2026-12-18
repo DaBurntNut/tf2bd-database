@@ -1258,6 +1258,22 @@ class RenderIssueBodyTests(unittest.TestCase):
             )
             self.assertNotIn("\n\n\n", body, kwargs)
 
+    def test_an_unknown_restore_point_is_not_reported_as_unreadable(self):
+        """Without a valid restore SHA nothing was read, so the flag must not say "cannot be read"."""
+        for restore_sha in (None, "abc123"):
+            body = render_issue_body(
+                previous_bytes=None,
+                current_bytes=snapshot_bytes("[U:1:1]"),
+                restore_sha=restore_sha,
+                latest_sha=SHA_B,
+                repository="owner/repo",
+                origin="unverifiable",
+                previous_unavailable=True,
+            )
+            self.assertIn("because the restore point is unknown.", body, restore_sha)
+            self.assertNotIn("cannot be read", body, restore_sha)
+            self.assertNotIn("does not exist", body, restore_sha)
+
     def test_previous_unavailable_flag_reaches_the_parser(self):
         """The workflow passes the flag through an array, so the parser must accept it by name."""
         args = snapshot_review.build_parser().parse_args(

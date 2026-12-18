@@ -654,8 +654,9 @@ jobs:
             rm -f "$restored_snapshot"
             # A commit that is present but has no snapshot file is a verified absence.
             # Anything else, such as a failed fetch, leaves the state unknown, and the
-            # issue must not say the file is missing.
-            if [[ -n "$restore_sha" ]] && ! restore_snapshot_absent "$restore_sha"; then
+            # issue must not say the file is missing. A malformed SHA is not a restore
+            # point at all, so it stays "unknown" rather than "cannot be read".
+            if [[ "$restore_sha" =~ $sha_pattern ]] && ! restore_snapshot_absent "$restore_sha"; then
               restore_unavailable=true
             fi
           fi

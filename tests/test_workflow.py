@@ -1425,7 +1425,7 @@ class WorkflowContractTests(unittest.TestCase):
         helper = step.split("restore_snapshot_absent() {", 1)[1].split(chr(10) + "          }", 1)[0]
         self.assertIn('git cat-file -e "$sha^{commit}" 2>/dev/null || return 1', helper)
         self.assertIn('! git cat-file -e "$sha:$SNAPSHOT" 2>/dev/null', helper)
-        self.assertIn('if [[ -n "$restore_sha" ]] && ! restore_snapshot_absent "$restore_sha"; then', step)
+        self.assertIn('if [[ "$restore_sha" =~ $sha_pattern ]] && ! restore_snapshot_absent "$restore_sha"; then', step)
         self.assertIn("compare_extra+=(--previous-unavailable)", step)
         self.assertIn('"${compare_extra[@]}"', step)
 
