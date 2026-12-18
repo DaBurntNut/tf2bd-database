@@ -853,13 +853,15 @@ def run(args: argparse.Namespace) -> int:
         snapshot_added=added_count,
         snapshot_removed=removed_count,
         # Publish only a mass-demotion veto as "blocked": the workflow uses
-        # this output to add its warning. The veto is the only branch that
-        # clears nonempty removal candidates; the first-run "no snapshot yet"
-        # note also begins with "skipped" but has no removals to prove. This is
-        # an expected refusal, not a failure, so the sync exits 0 and promotion
-        # processing still runs. If there are no other publishable changes,
-        # no PR opens, though the report still records the pause; this output
-        # lets the workflow make it conspicuous above the detailed report.
+        # this output to add its warning. It is set only when demotion is on,
+        # a snapshot exists, removal candidates exist, and none were applied.
+        # Runs with demotion off and the first-run "no snapshot yet" note (which
+        # also begins with "skipped") are excluded, because neither vetoes
+        # candidates. This is an expected refusal, not a failure, so the sync
+        # exits 0 and promotion processing still runs. If there are no other
+        # publishable changes, no PR opens, though the report still records the
+        # pause; this output lets the workflow make it conspicuous above the
+        # detailed report.
         demotion_blocked=(bool(args.demote) and previous_index is not None and bool(removed_upstream) and not removed),
     )
 
