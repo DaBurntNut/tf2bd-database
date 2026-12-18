@@ -905,14 +905,14 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertNotIn("If you manually restore the exact previous snapshot", body)
 
     def test_next_step_is_shown_only_when_neither_command_is_offered(self):
-        sentence = (
-            "Next step: edit the latest snapshot file so it can be read. Each change to the file updates this issue."
-        )
+        edit = "Next step: edit the latest snapshot file so it can be read. Each change to the file updates this issue."
+        add_back = "Next step: add the latest snapshot file back so it can be read. Each change to the file updates this issue."
         cases = {
-            "both readable": (snapshot_bytes("[U:1:1]"), snapshot_bytes("[U:1:2]"), False),
-            "latest unreadable": (snapshot_bytes("[U:1:1]"), b"not json", False),
-            "previous unreadable": (None, snapshot_bytes("[U:1:2]"), False),
-            "both unreadable": (None, b"not json", True),
+            "both readable": (snapshot_bytes("[U:1:1]"), snapshot_bytes("[U:1:2]"), None),
+            "latest unreadable": (snapshot_bytes("[U:1:1]"), b"not json", None),
+            "previous unreadable": (None, snapshot_bytes("[U:1:2]"), None),
+            "previous missing, latest unreadable": (None, b"not json", edit),
+            "previous missing, latest missing": (None, None, add_back),
         }
         for origin in ("human", "unverifiable"):
             for name, (previous, current, expected) in cases.items():
@@ -925,10 +925,13 @@ class RenderIssueBodyTests(unittest.TestCase):
                         repository="owner/repo",
                         origin=origin,
                     )
-                    self.assertEqual(sentence in body, expected)
-                    if expected:
+                    if expected is None:
+                        self.assertNotIn("Next step:", body)
+                    else:
                         self.assertIn("Neither command is offered:", body)
-                        self.assertIn(sentence + "\n\n", body)
+                        self.assertIn(expected + "\n\n", body)
+                        other = add_back if expected == edit else edit
+                        self.assertNotIn(other, body)
 
     def test_before_approving_needs_an_approvable_latest_snapshot(self):
         # /approve is offered only when the latest snapshot can be read.

@@ -803,9 +803,12 @@ def render_issue_body(
     if investigate_after_commands:
         paragraphs.append("Please investigate rather than guessing.")
     if not previous_ok and not current_ok:
-        paragraphs.append(
-            "Next step: edit the latest snapshot file so it can be read. Each change to the file updates this issue."
-        )
+        # A missing latest file has nothing to edit, so the step is to add it back.
+        if current_bytes is None:
+            step = "Next step: add the latest snapshot file back so it can be read."
+        else:
+            step = "Next step: edit the latest snapshot file so it can be read."
+        paragraphs.append(f"{step} Each change to the file updates this issue.")
     if current_ok:
         paragraphs.append(
             "Before approving: If players were removed from the snapshot, the bot may no longer be able to tell "
