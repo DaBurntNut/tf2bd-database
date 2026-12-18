@@ -1419,6 +1419,16 @@ class WorkflowContractTests(unittest.TestCase):
         latest_gate = review.index("does not record the snapshot version it describes")
         self.assertLess(latest_gate, review.index("snapshot_review.py parse-command"))
 
+    def test_a_failed_restore_read_is_told_apart_from_a_missing_file(self):
+        """A restore commit that cannot be fetched is not proof that its snapshot file is absent."""
+        step = self.guard_step()
+        helper = step.split("restore_snapshot_absent() {", 1)[1].split(chr(10) + "          }", 1)[0]
+        self.assertIn('git cat-file -e "$sha^{commit}" 2>/dev/null || return 1', helper)
+        self.assertIn('! git cat-file -e "$sha:$SNAPSHOT" 2>/dev/null', helper)
+        self.assertIn('if [[ -n "$restore_sha" ]] && ! restore_snapshot_absent "$restore_sha"; then', step)
+        self.assertIn("compare_extra+=(--previous-unavailable)", step)
+        self.assertIn('"${compare_extra[@]}"', step)
+
     def test_a_clean_event_asks_who_last_changed_the_snapshot(self):
         """An empty event diff may not settle whether a review is owed.
 

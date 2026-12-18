@@ -704,6 +704,7 @@ def render_issue_body(
     origin: str,
     snapshot_path: str = "",
     origin_reason: str = "",
+    previous_unavailable: bool = False,
 ) -> str:
     """Render the snapshot-review issue body for one snapshot change.
 
@@ -729,6 +730,11 @@ def render_issue_body(
     ``snapshot_path`` is the configured snapshot file. When it is usable it is
     named in the pause notice, so a maintainer reading a notification knows
     which file is waiting without opening the run.
+
+    ``previous_unavailable`` is set when the restore point could not be read
+    for a reason other than a verified absence, such as a failed fetch. The
+    previous snapshot is then reported as unreadable, never as missing, because
+    the bot did not establish that the file is absent.
     """
     diff = compare_snapshots(previous_bytes, current_bytes)
     previous_ok = diff.previous.index is not None
@@ -746,19 +752,21 @@ def render_issue_body(
 
     if unverifiable:
         lines.append("I can't verify this change. The bot is paused.")
-        lines.append("")
         if previous_ok:
+            lines.append("")
             lines.append(
                 "The snapshot before this change was read, so this edit can be undone. "
                 "What is unknown is who made the change, not what it replaced."
             )
         elif not restore_known:
+            lines.append("")
             lines.append("The previous snapshot cannot be safely identified. Please investigate rather than guessing.")
-        elif previous_bytes is None:
+        elif previous_bytes is None and not previous_unavailable:
             # The command sentence below already says the file does not exist at the restore point,
             # so the investigate sentence follows it instead of coming first.
             investigate_after_commands = True
         else:
+            lines.append("")
             lines.append(
                 "The previous snapshot at the restore point cannot be read. Please investigate rather than guessing."
             )
@@ -779,7 +787,11 @@ def render_issue_body(
         lines.append("- Reply `/restore` to restore the previous snapshot and run a fresh sync.")
     if current_ok:
         lines.append("- Reply `/approve` to accept this snapshot and run a fresh sync.")
-    command_reasons = _command_reason_lines(diff, previous_looked_up=previous_bytes is not None or restore_known)
+    command_reasons = _command_reason_lines(
+        diff,
+        previous_looked_up=previous_bytes is not None or restore_known,
+        previous_unavailable=previous_unavailable,
+    )
     if command_reasons:
         if previous_ok or current_ok:
             lines.append("")
@@ -818,20 +830,26 @@ def render_issue_body(
     return "\n".join(lines) + "\n"
 
 
-def _command_reason_lines(diff: SnapshotDiff, *, previous_looked_up: bool) -> list[str]:
+def _command_reason_lines(
+    diff: SnapshotDiff, *, previous_looked_up: bool, previous_unavailable: bool = False
+) -> list[str]:
     """Render one sentence saying why ``/restore`` or ``/approve`` is not offered.
 
     Nothing is rendered when both snapshots can be read. Otherwise the sentence
     names each unreadable side and the reason it could not be read. When no
     restore point is known and no previous snapshot was provided, the previous
     snapshot was never looked up, so the sentence says the restore point is
-    unknown instead of that the file was not found.
+    unknown instead of that the file was not found. When the restore point could
+    not be read (``previous_unavailable``), the previous snapshot is described as
+    unreadable, not missing.
     """
     previous_ok = diff.previous.index is not None
     current_ok = diff.current.index is not None
     if previous_ok and current_ok:
         return []
-    if previous_ok or previous_looked_up:
+    if not previous_ok and previous_unavailable:
+        previous = "the previous snapshot at the restore point cannot be read"
+    elif previous_ok or previous_looked_up:
         if diff.previous.reason == MISSING_SNAPSHOT_REASON:
             previous = "the previous snapshot does not exist at the restore point"
         else:
@@ -1075,6 +1093,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="TEXT",
         help="why the origin could not be verified, shown only for an unattributed change",
     )
+    compare.add_argument(
+        "--previous-unavailable",
+        action="store_true",
+        help="the restore point could not be read for a reason other than a verified absence",
+    )
     compare.add_argument("--output", required=True, metavar="PATH", help="issue body output file")
 
     marker = subparsers.add_parser("parse-marker", help="extract restore and latest SHAs from an issue body")
@@ -1141,6 +1164,7 @@ def _run_compare(args: argparse.Namespace) -> int:
         origin=args.origin,
         snapshot_path=args.snapshot,
         origin_reason=args.origin_reason,
+        previous_unavailable=args.previous_unavailable,
     )
     _write_text_file(Path(args.output), body)
     return 0

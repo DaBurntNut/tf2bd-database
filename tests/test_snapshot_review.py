@@ -1211,6 +1211,77 @@ class RenderIssueBodyTests(unittest.TestCase):
         )
         self.assertNotIn("cannot be safely identified", missing)
 
+    def test_a_failed_restore_read_is_not_reported_as_a_missing_file(self):
+        """A failed fetch proves nothing about the file, so the issue must not say it is absent."""
+        for origin in ("human", "unverifiable"):
+            body = render_issue_body(
+                previous_bytes=None,
+                current_bytes=snapshot_bytes("[U:1:1]"),
+                restore_sha=SHA_A,
+                latest_sha=SHA_B,
+                repository="owner/repo",
+                origin=origin,
+                previous_unavailable=True,
+            )
+            self.assertNotIn("does not exist", body, origin)
+            self.assertIn(
+                "`/restore` is not offered because the previous snapshot at the restore point cannot be read.",
+                body,
+                origin,
+            )
+        unverifiable = render_issue_body(
+            previous_bytes=None,
+            current_bytes=snapshot_bytes("[U:1:1]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+            previous_unavailable=True,
+        )
+        self.assertIn("The previous snapshot at the restore point cannot be read. Please investigate", unverifiable)
+
+    def test_unverifiable_body_has_no_double_blank_line(self):
+        """Each opening sentence adds its own separator, so no branch leaves two blank lines behind."""
+        for kwargs in (
+            {"previous_bytes": None},
+            {"previous_bytes": None, "origin_reason": "the fetch failed"},
+            {"previous_bytes": None, "previous_unavailable": True},
+            {"previous_bytes": b"not json"},
+        ):
+            body = render_issue_body(
+                current_bytes=snapshot_bytes("[U:1:1]"),
+                restore_sha=SHA_A,
+                latest_sha=SHA_B,
+                repository="owner/repo",
+                origin="unverifiable",
+                **kwargs,
+            )
+            self.assertNotIn("\n\n\n", body, kwargs)
+
+    def test_previous_unavailable_flag_reaches_the_parser(self):
+        """The workflow passes the flag through an array, so the parser must accept it by name."""
+        args = snapshot_review.build_parser().parse_args(
+            [
+                "compare",
+                "--previous",
+                "previous.json",
+                "--current",
+                "current.json",
+                "--restore-sha",
+                SHA_A,
+                "--latest-sha",
+                SHA_B,
+                "--repo",
+                "owner/repo",
+                "--origin",
+                "human",
+                "--output",
+                "body.md",
+                "--previous-unavailable",
+            ]
+        )
+        self.assertTrue(args.previous_unavailable)
+
     def test_no_restore_point_is_named_as_unknown_not_as_a_missing_file(self):
         """Without a restore point the previous file was never looked up, so it is not called missing."""
         body = render_issue_body(

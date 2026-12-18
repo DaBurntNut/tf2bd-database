@@ -237,6 +237,14 @@ jobs:
             git show "$sha:$SNAPSHOT" > "$dest" 2>/dev/null
           }
 
+          # True only when the restore commit is present and has no snapshot file: a
+          # verified absence. A commit that cannot be fetched is not proof of absence.
+          restore_snapshot_absent() {
+            local sha="$1"
+            git cat-file -e "$sha^{commit}" 2>/dev/null || return 1
+            ! git cat-file -e "$sha:$SNAPSHOT" 2>/dev/null
+          }
+
           # Decide whether a closed review is moot. It is moot only when the
           # marker records an outcome, or when the snapshot the issue described
           # can be read and differs from the checked-out one. Anything less than
@@ -638,11 +646,18 @@ jobs:
 
           restored_snapshot="$RUNNER_TEMP/restore-snapshot.json"
           rm -f "$restored_snapshot"
+          restore_unavailable=false
           if [[ -n "$restore_sha" ]] && snapshot_at "$restore_sha" "$restored_snapshot"; then
             restore_known=true
           else
             restore_known=false
             rm -f "$restored_snapshot"
+            # A commit that is present but has no snapshot file is a verified absence.
+            # Anything else, such as a failed fetch, leaves the state unknown, and the
+            # issue must not say the file is missing.
+            if [[ -n "$restore_sha" ]] && ! restore_snapshot_absent "$restore_sha"; then
+              restore_unavailable=true
+            fi
           fi
 
           # An exact manual restore undoes the edit: resolve the review instead
@@ -690,6 +705,10 @@ jobs:
             fi
           fi
 
+          compare_extra=()
+          if [[ "$restore_unavailable" == "true" ]]; then
+            compare_extra+=(--previous-unavailable)
+          fi
           if ! python3 scripts/snapshot_review.py compare \
             --previous "$restored_snapshot" \
             --current "$SNAPSHOT" \
@@ -699,6 +718,7 @@ jobs:
             --origin "$origin" \
             --origin-reason "$origin_reason" \
             --snapshot "$SNAPSHOT" \
+            "${compare_extra[@]}" \
             --output "$RUNNER_TEMP/review-issue.md"; then
             pause_run "Could not build the snapshot review message; this sync is paused."
           fi
