@@ -53,8 +53,9 @@ SOURCE_REPO_URL = "https://github.com/Nocrex/Tom/blob/main/playerlist.vorobey-ha
 
 # Keep a few unusable values as examples; ``skipped`` remains the exact total.
 MAX_SKIPPED_EXAMPLES = 5
-# Values up to this length are kept as written. Longer unusable values go through
-# ``_shown``, which bounds them at the playerlist display limit and marks a cut with "…".
+# Printable values up to this length are kept as written. Longer or non-printable
+# values go through ``_shown``, which bounds the preview to the playerlist display
+# limit of 120 characters and marks a cut with "…".
 MAX_SKIPPED_EXAMPLES_CHARS = 60
 
 
@@ -414,8 +415,9 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
     return HackerpoliceIndex.build(document, what=f"the previous snapshot {display_path(path)}"), raw
 
 
-# Keep query-key display restricted to simple ASCII identifiers. Credential
-# marker matching uses the shared vocabulary in playerlist.py.
+# A sensitive query key is shown only when it is a simple ASCII identifier;
+# otherwise it is hidden. Credential marker matching uses the shared vocabulary
+# in playerlist.py.
 _SAFE_QUERY_NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 
 # Stable omission messages for malformed URLs, excessive encoding, and
@@ -496,8 +498,8 @@ _QUERY_PARAM_IN_TEXT = re.compile(
 #
 # The no-``//`` form here is restricted to HTTP(S); file-transfer schemes have their own
 # rule below. For example, ``https:user
-# name:SECRET@host`` has no authority for ``urlsplit`` to inspect, while
-# treating ``note: jane doe@example.com`` as a URL would redact ordinary prose.
+# name:SECRET@host`` has no authority for ``urlsplit`` to inspect. A generic scheme in
+# this form would also match ordinary prose such as ``note: jane doe@example.com``.
 # The first character class excludes split characters to avoid overlapping
 # backtracking on malformed text with no closing ``@``.
 _SPLIT_USERINFO_IN_TEXT = re.compile(
@@ -645,8 +647,9 @@ def _path_hides_userinfo(parts: urllib.parse.SplitResult) -> bool:
 def _netloc_without_encoded_userinfo(netloc: str) -> str | None:
     """Strip userinfo whose ``@`` is percent-encoded, or ``None`` if unsafe to show.
 
-    Encoded reserved characters are not delimiters to ``urlsplit``, so it
-    reports no username, but a later consumer may decode them and find one.
+    When the netloc has no literal ``@``, ``urlsplit`` reports no username,
+    because encoded reserved characters are not delimiters to it. A later consumer
+    may decode them and find one.
     """
     candidate = netloc
     for _ in range(_MAX_NESTED_URL_DEPTH):
@@ -777,8 +780,9 @@ def _prose_tail_start(value: str, punctuation: str) -> int:
 
     Trailing sentence punctuation, and closing brackets that were never opened
     inside the match, belong to the surrounding sentence rather than the URL.
-    ``punctuation`` differs by caller: a semicolon ends a sentence in prose but
-    separates parameters inside a query string, so only the prose caller trims it.
+    ``punctuation`` differs by caller: ``_redact_url_occurrence`` trims a semicolon
+    because it can end a sentence, while ``_redact_text_query_parameter`` does not,
+    because a semicolon separates parameters there.
     """
     end = len(value)
     while end and value[end - 1] in punctuation:
@@ -801,9 +805,11 @@ def _redact_url_occurrence(match: re.Match[str], depth: int) -> str:
 def _redact_userinfo_span(match: re.Match[str]) -> str:
     """Replace a userinfo span the URL patterns cannot match as one token.
 
-    Serves both the line-break and quote/bracket cases. It replaces everything
-    after the matched URL prefix through the first ``@`` or percent-encoded
-    ``%40`` delimiter, rather than trying to parse malformed userinfo.
+    Serves both the line-break and quote/bracket cases. It replaces the text
+    after the matched URL prefix, up to the first ``@`` or percent-encoded
+    ``%40`` (optionally with extra ``%25`` layers), with ``REDACTED@``. It does
+    not parse malformed userinfo. The span cannot cross a ``/``, ``?``, or ``#``:
+    when one of those comes first, this pattern replaces nothing.
     """
     return f"{match.group('prefix')}{REDACTED}@"
 
@@ -821,7 +827,7 @@ def _redact_text_query_parameter(match: re.Match[str], depth: int) -> str:
     safe_name = raw_name if _SAFE_QUERY_NAME.fullmatch(raw_name) else REDACTED
     # A semicolon separates parameters here, so it is not trimmed: the value
     # pattern already stops at ';', so a trailing one never reaches this
-    # point. The URL caller trims ';' from prose, so the two trim sets differ.
+    # point. ``_redact_url_occurrence`` trims ';', so the two trim sets differ.
     end = _prose_tail_start(value, ".,:!?")
     return f"{match.group('separator')}{safe_name}={REDACTED}{value[end:]}"
 
@@ -829,8 +835,8 @@ def _redact_text_query_parameter(match: re.Match[str], depth: int) -> str:
 def _redacted_entity_view(text: str, depth: int) -> str | None:
     """Redact an HTML-decoded view of prose.
 
-    Return ``None`` to keep the original, or the omission marker when the entity
-    layers exceed the inspection bound.
+    Return ``None`` to keep the original. Return the omission marker when the entity
+    layers exceed the inspection bound. Otherwise return the redacted decoded view.
 
     Entities can hide a delimiter (``&#64;`` for ``@``), so the decoded view is
     inspected too -- but prose that decodes to itself, or whose decoded view
@@ -867,8 +873,9 @@ def _is_one_bare_url(text: str) -> bool:
 def _redacted_encoded_urls(text: str, depth: int) -> str | None:
     """Redact URLs whose scheme is percent-encoded.
 
-    Return ``None`` if no rewrite is needed, or the omission marker when the
-    encoding or URL nesting exceeds the inspection bounds.
+    Return ``None`` if no rewrite is needed. Return the omission marker when the
+    encoding or URL nesting exceeds the inspection bounds. Otherwise return the
+    text with its encoded URLs redacted.
     """
     if depth >= _MAX_NESTED_URL_DEPTH:
         return NESTED_URL_TOO_DEEP
@@ -1042,7 +1049,7 @@ def _fetch_bytes(url: str) -> bytes:
         LOGGER.debug("Fetching %s (attempt %d of %d).", redact_url(url), attempt, FETCH_ATTEMPTS)
         try:
             headers = {"User-Agent": USER_AGENT}
-            # Compare hostnames exactly to reject lookalike API domains.
+            # Match the hostname exactly: only the real API host gets the GitHub Accept header.
             parsed = urllib.parse.urlparse(url)
             if parsed.hostname == "api.github.com":
                 # Request raw Git Blob bytes; keep Contents API JSON for its large-file fallback.
