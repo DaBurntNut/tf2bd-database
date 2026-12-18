@@ -85,7 +85,7 @@ def is_racist_proof(proof: str) -> bool:
     The value must contain no recognized line separator and must start at
     character zero with the case-sensitive ``RACIST_PROOF_PREFIX``. Padding
     is not stripped, and the text after the prefix is not otherwise validated.
-    The prefix alone qualifies because it includes the required trailing space.
+    The prefix alone qualifies: the rule requires only the full prefix, which already ends with a space.
 
     This checks format only. It does not verify authorship, evidence quality,
     or the meaning of the text after the prefix.
@@ -359,7 +359,7 @@ def demote(database: PlayerList, removed_ids: Collection[str]) -> list[Change]:
     index. The caller may pass a subset or an empty collection when demotions are
     deferred. The function does not check the snapshot: any ID passed here is
     demoted, so callers must not pass an ID outside the snapshot baseline,
-    regardless of how its local entry was created.
+    even when the local entry was added by hand.
 
     * ``cheater`` + ``racist`` -> remove ``cheater``, retain the other
       attributes, and filter proof values using :func:`is_racist_proof`.
