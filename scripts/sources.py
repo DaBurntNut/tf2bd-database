@@ -1066,7 +1066,8 @@ def _fetch_bytes(url: str) -> bytes:
                 if declared is not None and declared > MAX_SOURCE_BYTES:
                     raise _too_large(url)
                 body: bytes = response.read(MAX_SOURCE_BYTES + 1)
-                # The HTTP decoder detects incomplete chunked responses.
+                # Chunked bodies skip the Content-Length check: a cut-short chunked response
+                # raises IncompleteRead while the body is read above, so it is never silently short.
                 chunked = bool(getattr(response, "chunked", False))
             if len(body) > MAX_SOURCE_BYTES:
                 raise _too_large(url)
