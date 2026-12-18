@@ -388,8 +388,9 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
     index is parsed from those same bytes.
     """
     try:
-        # Resolve without requiring a target to exist. Some pathlib versions report
-        # loops here; stat() below also catches them where resolve() defers to the OS.
+        # Resolve without requiring a target to exist. On Python 3.11, resolve() raises
+        # RuntimeError for a symlink loop, which the handler below reports; stat() raises
+        # OSError (ELOOP) for the same loop.
         path.resolve(strict=False)
         # A path that cannot be encoded for the OS (UnicodeError) cannot name a snapshot,
         # so it is treated as missing. An embedded NUL raises ValueError instead; the
