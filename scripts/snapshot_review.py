@@ -735,6 +735,8 @@ def render_issue_body(
     current_ok = diff.current.index is not None
     unverifiable = origin == "unverifiable"
     restore_known = restore_sha is not None and validate_sha(restore_sha)
+    # Set when the investigate sentence belongs after the command sentence, not in the opening.
+    investigate_after_commands = False
     lines: list[str] = ["## Snapshot changed — review required", ""]
 
     pause_notice = _pause_notice(snapshot_path)
@@ -753,8 +755,9 @@ def render_issue_body(
         elif not restore_known:
             lines.append("The previous snapshot cannot be safely identified. Please investigate rather than guessing.")
         elif previous_bytes is None:
-            # The command sentence below already says the file does not exist at the restore point.
-            lines.append("Please investigate rather than guessing.")
+            # The command sentence below already says the file does not exist at the restore point,
+            # so the investigate sentence follows it instead of coming first.
+            investigate_after_commands = True
         else:
             lines.append(
                 "The previous snapshot at the restore point cannot be read. Please investigate rather than guessing."
@@ -782,16 +785,20 @@ def render_issue_body(
             lines.append("")
         lines.extend(command_reasons)
     paragraphs: list[str] = []
+    if investigate_after_commands:
+        paragraphs.append("Please investigate rather than guessing.")
     if not previous_ok and not current_ok:
         paragraphs.append(
-            "Next step: edit the snapshot file so it can be read again. Each change to the file updates this issue."
+            "Next step: edit the latest snapshot file so it can be read again. "
+            "Each change to the file updates this issue."
         )
     if current_ok:
         paragraphs.append(
             "Before approving: If players were removed from the snapshot, the bot may no longer be able to tell "
             "that they disappeared from the upstream list."
         )
-    if not unverifiable:
+    # With neither snapshot readable, the "Next step" paragraph already says each change updates the issue.
+    if not unverifiable and (previous_ok or current_ok):
         again = "If the snapshot changes again, this issue will be updated and you'll need to review the new version."
         if previous_ok:
             again += " If you manually restore the exact previous snapshot, the bot can resume and close this issue."

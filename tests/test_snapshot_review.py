@@ -905,9 +905,7 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertNotIn("If you manually restore the exact previous snapshot", body)
 
     def test_next_step_is_shown_only_when_neither_command_is_offered(self):
-        sentence = (
-            "Next step: edit the snapshot file so it can be read again. Each change to the file updates this issue."
-        )
+        sentence = "Next step: edit the latest snapshot file so it can be read again. Each change to the file updates this issue."
         cases = {
             "both readable": (snapshot_bytes("[U:1:1]"), snapshot_bytes("[U:1:2]"), False),
             "latest unreadable": (snapshot_bytes("[U:1:1]"), b"not json", False),
@@ -948,7 +946,10 @@ class RenderIssueBodyTests(unittest.TestCase):
                     origin="human",
                 )
                 self.assertEqual("Before approving:" in body, approvable)
-                self.assertIn("If the snapshot changes again, this issue will be updated", body)
+                self.assertEqual(
+                    "If the snapshot changes again, this issue will be updated" in body,
+                    approvable or previous is not None,
+                )
                 self.assertEqual("manually restore the exact previous snapshot" in body, previous is not None)
 
     def test_unverifiable_with_a_readable_previous_still_offers_restore(self):
@@ -1205,6 +1206,9 @@ class RenderIssueBodyTests(unittest.TestCase):
             "`/restore` is not offered because the previous snapshot does not exist at the restore point.", missing
         )
         self.assertEqual(missing.count("does not exist at the restore point"), 1)
+        self.assertLess(
+            missing.index("`/restore` is not offered"), missing.index("Please investigate rather than guessing.")
+        )
         self.assertNotIn("cannot be safely identified", missing)
 
     def test_no_restore_point_is_named_as_unknown_not_as_a_missing_file(self):
