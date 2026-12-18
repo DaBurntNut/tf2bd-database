@@ -1093,8 +1093,10 @@ def dumps(database: PlayerList) -> str:
     """Serialize a playerlist in the repository's canonical JSON format.
 
     It uses tab indentation, alphabetically sorted keys, ASCII escapes and a
-    trailing newline. The checked-in database already uses this format, so
-    serializing its parsed contents without semantic changes is byte-identical.
+    trailing newline. The checked-in database, ``playerlist.garou3299.json``,
+    already uses this format, so serializing its parsed contents without
+    semantic changes reproduces its bytes. Other JSON files, such as the
+    hackerpolice snapshot, are not guaranteed to match.
     """
     return json.dumps(database, indent="\t", sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
 
