@@ -685,8 +685,9 @@ def _origin_reason_line(reason: str) -> str | None:
     """Render why the origin could not be verified, or ``None`` if unusable.
 
     The text comes from this workflow's own checks, not from a comment, but it
-    can quote a payload error, so it is collapsed to one line, stripped of
-    backticks, and bounded before it reaches the issue body.
+    can quote a payload error, so it is collapsed to one line, has each
+    backtick replaced by an apostrophe, and is bounded before it reaches the
+    issue body.
     """
     collapsed = " ".join(reason.split())
     if not collapsed:
@@ -879,11 +880,13 @@ def _read_reason(parsed: SnapshotParse) -> str:
 def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = None) -> str:
     """Render a bot comment body for one command outcome.
 
-    ``kind`` is one of the decision strings plus the resolution outcomes
+    ``kind`` is one of the rejected decisions (``unauthorized``, ``both``,
+    ``stale``, or ``unreadable_approve``) or one of the outcome kinds
     (``manual_restore``, ``approved``, ``restored``, ``restore_pr``,
     ``stale_pr``, ``restore_body``, ``reopened``, ``investigate``,
-    ``investigate_latest``). Unknown
-    kinds raise ``SyncError``.
+    ``investigate_latest``). Unknown kinds raise ``SyncError``, including the
+    accepted decisions ``approve``, ``restore``, and ``no_command``, which have
+    no comment of their own.
     """
     if kind == DECISION_UNAUTHORIZED:
         return "Only an authorized maintainer can use `/restore` or `/approve`.\n"
