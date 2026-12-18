@@ -2069,7 +2069,7 @@ class ClosingMessageTests(unittest.TestCase):
 
     def test_no_changes(self):
         self.assertEqual(render_closing([]), "Nothing has changed.")
-        self.assertEqual(render_closing([], database="Garou3299"), "In the Garou3299 database: nothing has changed.")
+        self.assertEqual(render_closing([], database="Garou3299"), "Nothing has changed in the Garou3299 database.")
 
     def test_empty_database_label_uses_standalone_clause_capitalization(self):
         change = Change("[U:1:100]", "a", ("suspicious",), ("cheater",), kind="promote")

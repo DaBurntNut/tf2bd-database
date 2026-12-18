@@ -709,7 +709,7 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
 
     if not parts:
         # Avoid an empty clause when there are no changes.
-        return f"In the {_text(database)} database: nothing has changed." if database else "Nothing has changed."
+        return f"Nothing has changed in the {_text(database)} database." if database else "Nothing has changed."
     body = "; ".join(parts)
     if database:
         body = f"In the {_text(database)} database: {body}"

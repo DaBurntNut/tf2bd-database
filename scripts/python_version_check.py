@@ -466,7 +466,7 @@ def render_report(decision: Decision, checked_at: str) -> str:
         lines.append("Only the Python version changes; no script, test or database file is touched.")
         lines.append("Support is read from each tool's own PyPI metadata and is shown for review only.")
     else:
-        lines.append("No pull request opened. Will check again next month.")
+        lines.append("No pull request opened. The next check runs next month.")
     return "\n".join(lines) + "\n"
 
 

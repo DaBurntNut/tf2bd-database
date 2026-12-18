@@ -1336,8 +1336,8 @@ def load_first_available_raw(sources: Iterable[str]) -> tuple[dict[str, Any], st
             resolved = _resolve_indirect_document(document, source)
             if resolved is None:
                 failures.append(
-                    f"{_redact_source(source)}: no 'players' array, and neither inline content, an allowed HTTPS "
-                    "download_url nor a Git blob could be resolved"
+                    f"{_redact_source(source)}: no 'players' array, and none of inline content, an allowed HTTPS "
+                    "download_url, or a Git blob could be resolved"
                 )
                 continue
             # The resolver returns only a document with a usable SteamID, so

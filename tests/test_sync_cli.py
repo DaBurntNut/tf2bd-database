@@ -1008,7 +1008,7 @@ class FailureSummaryTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("[!CAUTION]", summary)
         self.assertIn("The sync stopped. Some outputs may already have been written.", summary)
-        self.assertIn("has 2 problems, nothing was written", summary)
+        self.assertIn("has 2 problems; nothing was written", summary)
         self.assertIn(f"- {report_module.diagnostic_code('[U:1:100] has no attributes')}", summary)
         self.assertIn(f"- {report_module.diagnostic_code('[U:1:200] has duplicate attributes')}", summary)
 
@@ -2411,8 +2411,8 @@ class CliTests(TempDirTestCase):
         message and its singular/plural count.
         """
         for bad_ids, expected in (
-            (["NOT-A-STEAMID"], "has 1 problem, nothing was written"),
-            (["NOT-A-STEAMID", "ALSO-BAD"], "has 2 problems, nothing was written"),
+            (["NOT-A-STEAMID"], "has 1 problem; nothing was written"),
+            (["NOT-A-STEAMID", "ALSO-BAD"], "has 2 problems; nothing was written"),
         ):
             with self.subTest(problems=len(bad_ids)):
                 players = [player(bad, ["cheater"]) for bad in bad_ids]

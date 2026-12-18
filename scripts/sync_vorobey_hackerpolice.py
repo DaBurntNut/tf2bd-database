@@ -327,7 +327,7 @@ def load_database(path: Path) -> tuple[PlayerList, str]:
     if result.error_count:
         raise SyncError(
             f"{display_path(path)} has {result.error_count} "
-            f"{plural(result.error_count, 'problem', 'problems')}, nothing was written",
+            f"{plural(result.error_count, 'problem', 'problems')}; nothing was written",
             details=result.errors,
         )
     return database, original
@@ -607,7 +607,7 @@ def _load_index(args: argparse.Namespace) -> tuple[HackerpoliceIndex, str, bytes
     )
     if not index.by_steamid:
         # Reject empty indexes; an unusable fetch must not drive policy or overwrite the snapshot.
-        raise SyncError("the Vorobey hackerpolice list contains no usable SteamIDs, nothing was written")
+        raise SyncError("the Vorobey hackerpolice list contains no usable SteamIDs; nothing was written")
     return index, source, source_bytes
 
 
@@ -801,7 +801,7 @@ def run(args: argparse.Namespace) -> int:
     result = validate(database)
     _log_validation(result, "refusing to write an invalid database")
     if result.error_count:
-        raise SyncError("the synced playerlist is invalid, nothing was written", details=result.errors)
+        raise SyncError("the synced playerlist is invalid; nothing was written", details=result.errors)
 
     # Serialize and render the proposed result before writing any report or data file.
     rendered = dumps(database)

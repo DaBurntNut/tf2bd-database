@@ -1328,7 +1328,7 @@ class ReportTests(unittest.TestCase):
     def test_a_hold_says_how_many_tools_are_missing_and_when_it_retries(self):
         body = checker.render_report(self.decide(None, supported=False), "2026-12-01 06:00 UTC")
         self.assertIn("not yet — 1 of 2 tools does not support 3.14", body)
-        self.assertIn("Will check again next month", body)
+        self.assertIn("The next check runs next month.", body)
 
     def test_the_blocked_count_counts_the_tools_that_are_missing_not_the_ones_present(self):
         """Count tools without support, not tools with support.
