@@ -1151,13 +1151,13 @@ def _render_body(
     return "\n".join(lines)
 
 
-# Row-limit pairs tried in order when the report exceeds its byte budget.
-# First lower the upstream-removal cap to 100 (_REMOVED_TABLE_FLOOR) while keeping
-# the change-row cap at its maximum. The 250, 200, and 150 removal caps step down
-# by 50 rows so the largest removal table that fits is kept. Then reduce change
-# rows at that cap until it reaches 1, and finally lower the removal cap below 100
-# with change rows at 1. _REMOVED_TABLE_FLOOR is a step value, not a minimum: later
-# steps go below it.
+# (change-row cap, removed-ID cap) pairs tried in order when the initial render
+# exceeds the byte budget. The removed-ID cap first steps down by 50 rows (250,
+# 200, 150) and then reaches _REMOVED_TABLE_FLOOR (100), with change rows still at
+# their maximum, so the largest removal table that fits is kept. Then change rows
+# shrink to 1 at that cap, and finally the removal cap drops below 100 with change
+# rows at 1. _REMOVED_TABLE_FLOOR is a step value, not a minimum: later steps go
+# below it.
 _REMOVED_TABLE_FLOOR = 100
 _SHRINK_STEPS: tuple[tuple[int, int], ...] = (
     (MAX_CHANGE_TABLE_ROWS, 250),
