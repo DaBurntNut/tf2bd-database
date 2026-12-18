@@ -479,7 +479,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotIn("BOUNDARY_SECRET", shown)
 
     def test_the_parser_field_limit_is_one_more_than_the_length_guard(self):
-        """The real parser admits every input the length guard allows, and rejects one more character.
+        """The real parser admits every input the length guard allows, and rejects one more separator.
 
         ``parse_qsl`` counts separators, so a string of L characters has at most
         L + 1 fields. ``_query_pairs`` sets its field limit to the length guard

@@ -288,7 +288,7 @@ def _log_validation(result: ValidationResult, context: str) -> None:
 
     ``playerlist.validate`` already quotes untrusted values through its own
     bounded, redacting preview, so these messages carry newlines as the two
-    characters ``\\n``. ``display_path`` would redact any credential-like
+    characters ``\\n`` (a backslash followed by ``n``). ``display_path`` would redact any credential-like
     ``key=value`` pair these messages report, hiding the value, so they use
     ``display_raw``, which escapes every non-printable character (control and
     format characters such as bidi overrides) for the terminal.

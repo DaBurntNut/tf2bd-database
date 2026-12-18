@@ -86,6 +86,7 @@ players who also disappeared upstream, the bot may no longer be able to tell tha
 they disappeared, so those earlier removals can be missed. A snapshot that cannot
 be read, such as broken JSON, cannot be approved as-is; the issue reports the
 parse error. `/restore` is offered only when the previous snapshot can be read.
+If the previous snapshot is also unreadable, neither command is offered.
 
 When the origin of a change cannot be established, the issue says **I can't verify
 this change** instead of claiming a maintainer edited it, and it does not offer a
