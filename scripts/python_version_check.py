@@ -297,7 +297,7 @@ def _decode_json(raw: bytes, url: str) -> object:
 
 
 def _default_fetch(url: str) -> bytes:
-    """Fetch bytes with the sync module's shared HTTP client."""
+    """Fetch bytes with the sources module's shared HTTP client (``sources._fetch_bytes``)."""
     return sources._fetch_bytes(url)
 
 
@@ -710,7 +710,7 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
     if args.write and decision.target is not None:
         updated = rewrite_version(workflow_text, decision.target)
         # Atomic rename, the same way the sync writes its database and snapshot:
-        # a crash must not leave the repo's runtime pin truncated.
+        # a crash must not leave the workflow file truncated.
         sync._write_atomically(args.workflow, updated.encode("utf-8"))
         LOGGER.info("Pinned %s in %s.", decision.target, display_path(args.workflow))
 
