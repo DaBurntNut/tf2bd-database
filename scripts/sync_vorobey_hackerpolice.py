@@ -110,9 +110,10 @@ MAX_SUMMARY_DETAILS = 20
 # Snapshot-relative safeguard: require both a minimum count and fraction.
 MASS_DEMOTION_MIN_IDS = 50
 MASS_DEMOTION_MAX_FRACTION = 0.2
-# Local-impact safeguard: without an override, veto demotions when the local
-# count reaches its minimum and the fraction exceeds its limit, even if upstream
-# removals are a small fraction of the snapshot.
+# Database-relative safeguard: without --allow-mass-demotion, veto demotions when
+# the number of local entries to demote reaches its minimum and exceeds its limit
+# as a fraction of the at-risk local entries, even if upstream removals are a
+# small fraction of the snapshot.
 MASS_DEMOTION_MAX_DATABASE_FRACTION = 0.25
 MASS_DEMOTION_MIN_DATABASE_IDS = 5
 
@@ -284,14 +285,15 @@ def _check_github_output() -> None:
 
 
 def _log_validation(result: ValidationResult, context: str) -> None:
-    """Log bounded validation details without escaping any value twice.
+    r"""Log bounded validation details without escaping any value twice.
 
     ``playerlist.validate`` already quotes untrusted values through its own
     bounded, redacting preview, so these messages carry newlines as the two
-    characters ``\\n`` (a backslash followed by ``n``). ``display_path`` would redact any credential-like
-    ``key=value`` pair these messages report, hiding the value, so they use
-    ``display_raw``, which escapes every non-printable character (control and
-    format characters such as bidi overrides) for the terminal.
+    characters ``\n`` (a backslash followed by ``n``). ``display_path`` would
+    redact any credential-like ``key=value`` pair these messages report, hiding
+    the value, so they use ``display_raw``, which escapes every non-printable
+    character (control and format characters such as bidi overrides) for the
+    terminal.
     """
     for warning in result.warnings:
         LOGGER.warning("%s", playerlist.display_raw(warning))
@@ -405,7 +407,8 @@ def _write_atomically(path: Path, content: str | bytes) -> None:
         raw = content.encode("utf-8") if isinstance(content, str) else content
         _atomic_write_bytes(path, raw)
     except (OSError, ValueError) as exc:
-        # Name the requested output path, not the temp file; ValueError also covers unencodable paths.
+        # Name the requested output path, not the temp file. ValueError covers an embedded NUL byte in
+        # the path and text that cannot be encoded as UTF-8.
         raise SyncError(write_error_message(display_path(path), error_reason(exc))) from exc
 
 
@@ -439,7 +442,7 @@ def write_snapshot(path: Path, raw: bytes, *, changed: bool, dry_run: bool) -> N
 
 
 def _log_outcome(changes: list[Change], path: Path, *, modified: bool, dry_run: bool) -> None:
-    """Log whether the database changed, needs normalization, or is unchanged.
+    """Log the database outcome: unchanged, formatting-only normalization, or updated tags.
 
     Dry-run messages describe proposed changes without claiming that files
     were written.
