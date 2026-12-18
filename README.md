@@ -96,11 +96,13 @@ snapshot commit, or the new snapshot matches, byte for byte, the snapshot in a
 merged pull request from the bot branch. A scheduled or manually dispatched run
 also pauses while a review issue stays open.
 
-An edited issue body can leave the bot unable to read which snapshot version the
-review described. That never reads as approval: the review stays open, syncing
-stays paused, and `/approve` still resolves it because accepting the file present
-on the default branch needs no restore point. `/restore` does, so it refuses and
-asks you to investigate instead of guessing a baseline.
+An edited issue body can leave the bot unable to read a snapshot version the
+review depends on. That never reads as approval. If the issue no longer records
+a valid latest version, no command is applied: the bot asks for an investigation
+and stays paused. If it records no valid restore point, `/approve` still works,
+because accepting the file present on the default branch needs no restore point,
+while `/restore` is refused with the same request to investigate instead of
+guessing a baseline.
 
 `/restore` writes the snapshot back to the default branch directly when it can.
 Branch protection can refuse that write, so the same change is offered as a
@@ -135,9 +137,8 @@ the close itself is a single API call of a few hundred milliseconds. A merge
 clicked inside that window still succeeds, and so does a deliberate branch
 restore. Both stay revertible, because the review issue holds the restore point
 until a decision is recorded. A hard block would need branch protection with a
-required status check, which this repository does not enable — and requiring
-pull requests there would also refuse the manual `commit` mode, which pushes to
-the default branch directly.
+required status check. Requiring pull requests there would also refuse the manual
+`commit` mode, which pushes to the default branch directly.
 
 Two more limits are worth knowing, both of which fail toward pausing rather
 than toward publishing. Both review lookups read at most **500 issues**,
@@ -462,8 +463,8 @@ python3 scripts/snapshot_review.py parse-command --comment-body-file reply.md \
 ```
 
 The scripts use only Python's standard library. To run the coverage gate locally,
-install the same check tooling as CI first. The versions live in pyproject.toml,
-so this cannot drift from the workflow (pip 25.1+ is needed for `--group`):
+install the same check tooling as CI first. CI installs the versions pinned in
+pyproject.toml (pip 25.1+ is needed for `--group`):
 
 ```
 python3 -m pip install --upgrade "pip>=25.1"
@@ -479,8 +480,9 @@ python3 -X warn_default_encoding -W error::EncodingWarning -m unittest discover 
 ```
 
 The workflow pin is a CPython major.minor release with SSL support; see
-`PYTHON_VERSION` in `.github/workflows/sync-vorobey-hackerpolice.yml`. The sync
-script requires Python 3.14 or newer. The test
+`PYTHON_VERSION` in `.github/workflows/sync-vorobey-hackerpolice.yml`. CI runs
+the sync script on that version (3.14); the script itself has no runtime version
+check. The test
 `test_malformed_url_errors_do_not_echo_raw_credentials` in
 `tests/test_sources.py` relies on the standard-library HTTP client used by
 urllib rejecting a newline in the HTTPS request target before connecting. A
