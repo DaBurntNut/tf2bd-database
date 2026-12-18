@@ -1201,7 +1201,10 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="unverifiable",
         )
-        self.assertIn("The previous snapshot does not exist at the restore point.", missing)
+        self.assertIn(
+            "`/restore` is not offered because the previous snapshot does not exist at the restore point.", missing
+        )
+        self.assertEqual(missing.count("does not exist at the restore point"), 1)
         self.assertNotIn("cannot be safely identified", missing)
 
     def test_no_restore_point_is_named_as_unknown_not_as_a_missing_file(self):

@@ -753,9 +753,8 @@ def render_issue_body(
         elif not restore_known:
             lines.append("The previous snapshot cannot be safely identified. Please investigate rather than guessing.")
         elif previous_bytes is None:
-            lines.append(
-                "The previous snapshot does not exist at the restore point. Please investigate rather than guessing."
-            )
+            # The command sentence below already says the file does not exist at the restore point.
+            lines.append("Please investigate rather than guessing.")
         else:
             lines.append(
                 "The previous snapshot at the restore point cannot be read. Please investigate rather than guessing."
