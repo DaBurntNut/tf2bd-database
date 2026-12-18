@@ -802,8 +802,7 @@ def render_issue_body(
         paragraphs.append("Please investigate rather than guessing.")
     if not previous_ok and not current_ok:
         paragraphs.append(
-            "Next step: edit the latest snapshot file so it can be read again. "
-            "Each change to the file updates this issue."
+            "Next step: edit the latest snapshot file so it can be read. Each change to the file updates this issue."
         )
     if current_ok:
         paragraphs.append(

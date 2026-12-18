@@ -905,7 +905,9 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertNotIn("If you manually restore the exact previous snapshot", body)
 
     def test_next_step_is_shown_only_when_neither_command_is_offered(self):
-        sentence = "Next step: edit the latest snapshot file so it can be read again. Each change to the file updates this issue."
+        sentence = (
+            "Next step: edit the latest snapshot file so it can be read. Each change to the file updates this issue."
+        )
         cases = {
             "both readable": (snapshot_bytes("[U:1:1]"), snapshot_bytes("[U:1:2]"), False),
             "latest unreadable": (snapshot_bytes("[U:1:1]"), b"not json", False),
