@@ -691,6 +691,8 @@ def _origin_reason_line(reason: str) -> str | None:
     collapsed = " ".join(reason.split())
     if not collapsed:
         return None
+    if collapsed[-1] not in ".!?":
+        collapsed += "."
     if len(collapsed) > _MAX_ORIGIN_REASON_CHARS:
         collapsed = collapsed[: _MAX_ORIGIN_REASON_CHARS - 1] + "."
     return f"Why this is unverifiable: {collapsed.replace('`', chr(39))}"
@@ -805,9 +807,9 @@ def render_issue_body(
     if not previous_ok and not current_ok:
         # A missing latest file has nothing to edit, so the step is to add it back.
         if current_bytes is None:
-            step = "Next step: add the latest snapshot file back so it can be read."
+            step = "Next step: Add the latest snapshot file back so it can be read."
         else:
-            step = "Next step: edit the latest snapshot file so it can be read."
+            step = "Next step: Edit the latest snapshot file so it can be read."
         paragraphs.append(f"{step} Each change to the file updates this issue.")
     if current_ok:
         paragraphs.append(

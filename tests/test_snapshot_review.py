@@ -905,8 +905,8 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertNotIn("If you manually restore the exact previous snapshot", body)
 
     def test_next_step_is_shown_only_when_neither_command_is_offered(self):
-        edit = "Next step: edit the latest snapshot file so it can be read. Each change to the file updates this issue."
-        add_back = "Next step: add the latest snapshot file back so it can be read. Each change to the file updates this issue."
+        edit = "Next step: Edit the latest snapshot file so it can be read. Each change to the file updates this issue."
+        add_back = "Next step: Add the latest snapshot file back so it can be read. Each change to the file updates this issue."
         cases = {
             "both readable": (snapshot_bytes("[U:1:1]"), snapshot_bytes("[U:1:2]"), None),
             "latest unreadable": (snapshot_bytes("[U:1:1]"), b"not json", None),
@@ -1013,6 +1013,24 @@ class RenderIssueBodyTests(unittest.TestCase):
         )
         self.assertNotIn("`", reasons[0])
         self.assertIn("line one line 'two'", reasons[0])
+
+    def test_origin_reason_ends_with_exactly_one_period(self):
+        for reason, expected in (
+            ("the push payload was not readable", "Why this is unverifiable: the push payload was not readable.\n"),
+            ("the push payload was not readable.", "Why this is unverifiable: the push payload was not readable.\n"),
+        ):
+            with self.subTest(reason=reason):
+                body = render_issue_body(
+                    previous_bytes=snapshot_bytes("[U:1:1]"),
+                    current_bytes=snapshot_bytes("[U:1:2]"),
+                    restore_sha=SHA_A,
+                    latest_sha=SHA_B,
+                    repository="owner/repo",
+                    origin="unverifiable",
+                    origin_reason=reason,
+                )
+                self.assertIn(expected, body)
+                self.assertNotIn("..\n", body)
 
     def test_blank_origin_reason_adds_no_line(self):
         for reason in ("", "   ", "\n\t"):
