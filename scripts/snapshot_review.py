@@ -215,8 +215,8 @@ def is_null_sha(value: str) -> bool:
     """Return whether ``value`` is the all-zero SHA that stands for a missing commit.
 
     GitHub reports it as ``before`` when a push creates a branch and as ``after``
-    when a push deletes one. Neither event has a real previous commit to compare
-    against, so no origin can be attributed to it.
+    when a push deletes one. Neither event gives a real before and after pair of
+    commits to compare, so no origin can be attributed to it.
     """
     return _NULL_SHA_RE.fullmatch(value) is not None
 
@@ -365,21 +365,21 @@ def classify_push_detail(
     never be opened, and the review issue is the only durable record.
 
     ``snapshot_in_push`` is the workflow's git answer to "did this push change the
-    snapshot file", and ``None`` means no such answer exists. A live run on 2026-12-13
-    showed GitHub's event payload can carry commit records with no file lists at all,
-    which left every human push unattributed. When git supplies the answer and the
-    push holds exactly one commit, that commit's author is the author of the change,
-    so attribution proceeds. With several commits it does not: only the payload's own
-    per-commit file lists can show which commit made the change, so an unlisted
-    multi-commit push stays unverifiable and says so.
+    snapshot file", and ``None`` means no such answer exists. Commit records in the
+    event payload can lack file lists, which leaves a push unattributed by the payload
+    alone. When git supplies the answer and the push holds exactly one commit, that
+    commit's author is the author of the change, so attribution proceeds. With several
+    commits it does not: only the payload's own per-commit file lists can show which
+    commit made the change, so an unlisted multi-commit push stays unverifiable and
+    says so.
     """
     if not isinstance(payload, Mapping):
         return ORIGIN_UNVERIFIABLE, "the push payload is not a JSON object"
     if not validate_sha(before) or not validate_sha(after):
         return ORIGIN_UNVERIFIABLE, "either end of the push is not a full commit SHA"
     # A branch creation can carry a commit list that looks exactly like a bot
-    # update, and a deletion carries one that names a snapshot that no longer
-    # exists. Neither has a previous commit to restore, so the push proves nothing.
+    # update, and a deletion has no commit on the after side. Neither gives a
+    # before and after pair to compare, so the push proves nothing.
     if is_null_sha(before) or is_null_sha(after):
         return ORIGIN_UNVERIFIABLE, "the push created or deleted the branch, so there is no previous commit"
     if payload.get("before") != before or payload.get("after") != after:
@@ -472,9 +472,11 @@ def select_issue(
     instead of acting on an unreadable state. When no review issue matches,
     this returns ``None``.
 
-    Open reviews take the lowest number so a duplicate cannot steal the state.
-    Closed ones take the newest (``newest=True``), since an older closed review
-    belongs to a snapshot that has long since moved on.
+    By default the lowest-numbered match wins, so a duplicate open review cannot
+    take over the state. The workflow passes ``newest=True`` for the closed list,
+    where the highest number wins, since an older closed review belongs to a
+    snapshot that has long since moved on. The flag applies to whatever list it
+    is given; the function does not tell open from closed reviews.
 
     ``unresolved_only=True`` skips issues whose marker already records an
     outcome. Without it, one decided review closed after an older hand-closed
