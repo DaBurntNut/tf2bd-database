@@ -221,6 +221,11 @@ def is_null_sha(value: str) -> bool:
     return _NULL_SHA_RE.fullmatch(value) is not None
 
 
+# The reason a snapshot file is absent. The previous snapshot phrases it as "does not
+# exist at the restore point"; the latest snapshot keeps the plain reason.
+MISSING_SNAPSHOT_REASON = "could not be found"
+
+
 def parse_snapshot_bytes(data: bytes | None, label: str) -> SnapshotParse:
     """Parse snapshot bytes into an index, or return a readable error.
 
@@ -229,7 +234,7 @@ def parse_snapshot_bytes(data: bytes | None, label: str) -> SnapshotParse:
     returned error is plain text; rendering sanitizes it for Markdown.
     """
     if data is None:
-        return SnapshotParse(index=None, error=f"{label} is missing", reason="could not be found")
+        return SnapshotParse(index=None, error=f"{label} is missing", reason=MISSING_SNAPSHOT_REASON)
     if len(data) > MAX_SNAPSHOT_BYTES:
         # Report it as an unreadable snapshot instead of failing the step that
         # renders the review, so the maintainer still gets a review issue. Which
@@ -821,7 +826,10 @@ def _command_reason_lines(diff: SnapshotDiff, *, previous_looked_up: bool) -> li
     if previous_ok and current_ok:
         return []
     if previous_ok or previous_looked_up:
-        previous = f"the previous snapshot {_read_reason(diff.previous)}"
+        if diff.previous.reason == MISSING_SNAPSHOT_REASON:
+            previous = "the previous snapshot does not exist at the restore point"
+        else:
+            previous = f"the previous snapshot {_read_reason(diff.previous)}"
     else:
         previous = "the restore point is unknown"
     latest = f"the latest snapshot {_read_reason(diff.current)}"

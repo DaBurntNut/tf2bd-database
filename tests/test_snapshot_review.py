@@ -1161,7 +1161,24 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("`/restore` is not offered because the previous snapshot could not be found.", body)
+        self.assertIn(
+            "`/restore` is not offered because the previous snapshot does not exist at the restore point.", body
+        )
+        self.assertNotIn("could not be found", body)
+
+        neither = render_issue_body(
+            previous_bytes=None,
+            current_bytes=b"not json",
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertIn(
+            "Neither command is offered: the previous snapshot does not exist at the restore point, and the latest "
+            "snapshot is not valid JSON",
+            neither,
+        )
 
     def test_unverifiable_names_the_real_state_of_a_known_restore_point(self):
         """With a restore point, the sentence says whether the file is missing or unreadable there."""
