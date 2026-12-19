@@ -807,10 +807,12 @@ def _redact_userinfo_span(match: re.Match[str]) -> str:
     """Replace a userinfo span the URL patterns cannot match as one token.
 
     Serves both the line-break and quote/bracket cases. It replaces the text
-    after the matched URL prefix, up to the first ``@`` or percent-encoded
-    ``%40`` (optionally with extra ``%25`` layers), with ``REDACTED@``. It does
-    not parse malformed userinfo. The span cannot cross a ``/``, ``?``, or ``#``:
-    when one of those comes first, this pattern replaces nothing.
+    after the matched URL prefix, up to the first literal ``@``, with
+    ``REDACTED@``. A percent-encoded closer (``%40``, optionally with extra
+    ``%25`` layers) does not stop the match, so the span runs to the last such
+    closer before a ``/``, ``?``, or ``#``. It does not parse malformed
+    userinfo. The span cannot cross a ``/``, ``?``, or ``#``: when one of those
+    comes first, this pattern replaces nothing.
     """
     return f"{match.group('prefix')}{REDACTED}@"
 
@@ -876,7 +878,7 @@ def _redacted_encoded_urls(text: str, depth: int) -> str | None:
 
     Return ``None`` if no rewrite is needed. Return the omission marker when the
     encoding or URL nesting exceeds the inspection bounds. Otherwise return the
-    text with its encoded URLs redacted.
+    decoded text with its URLs redacted, so the percent-encoding is not kept.
     """
     if depth >= _MAX_NESTED_URL_DEPTH:
         return NESTED_URL_TOO_DEEP
