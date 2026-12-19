@@ -2897,8 +2897,9 @@ class DocumentedLimitsTests(unittest.TestCase):
         self.assertEqual(policy_module.MAX_EVIDENCE_LINK_CHARS, 500)
         self.assertEqual(report_module.MAX_DATABASE_LABEL_CHARS, 80)
         self.assertEqual(report_module._MAX_EVIDENCE_STATUS_CACHE, 20_000)
-        # The floor the removed-ID table may shrink to, and the HTTP status the
-        # fetcher treats as "slow down" rather than "give up".
+        # The removed-ID cap the shrink ladder reaches before it shrinks change
+        # rows (later steps go lower), and the HTTP status the fetcher treats as
+        # "slow down" rather than "give up".
         self.assertEqual(report_module._REMOVED_TABLE_FLOOR, 100)
         self.assertEqual(sources.TOO_MANY_REQUESTS, 429)
         # How many layers of encoding a nested URL is unwrapped through before
