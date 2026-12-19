@@ -107,7 +107,7 @@ DEFAULT_SNAPSHOT = DEFAULT_SNAPSHOT_PATH
 # messages separately; this also bounds other detail sequences.
 MAX_SUMMARY_DETAILS = 20
 
-# Snapshot-relative safeguard: require both a minimum count and fraction.
+# Snapshot-relative safeguard: veto only when removals exceed both the count and the fraction limits.
 MASS_DEMOTION_MIN_IDS = 50
 MASS_DEMOTION_MAX_FRACTION = 0.2
 # Database-relative safeguard: without --allow-mass-demotion, veto demotions when
@@ -623,7 +623,9 @@ def _demotion_impact(
     ``cheater`` and a usable ID in the previous snapshot. Entries outside that
     baseline are not candidates, regardless of how they entered the database.
     The CLI validates entries before this count; direct callers can supply a
-    mixed-type attribute list, which is counted here but skipped by demotion.
+    mixed-type attribute list. This function counts such an entry in ``at_risk``
+    and, when its ID is removed, in ``to_demote``; ``sync()`` skips it, so
+    ``to_demote`` can exceed the number of entries that demotion actually removes.
 
     ``to_demote`` counts those entries whose IDs are also in ``removed``.
     The CLI supplies the previous snapshot's IDs minus the current index's IDs.
