@@ -76,7 +76,7 @@ MAX_DATABASE_WARNINGS = 20
 # Measure the shared report budget in UTF-8 bytes.
 MAX_REPORT_BYTES = 60_000
 # Appended when the report must be cut to fit the byte budget.
-_TRUNCATION_NOTE = "\n\n… report truncated to fit the pull request body limit."
+_TRUNCATION_NOTE = "\n\n… report truncated to fit the byte budget."
 # Bound player-name previews to reduce their contribution to the report size.
 MAX_NAME_CHARS = 80
 # Maximum rows in the "proof removed" table; larger lists get an overflow note.

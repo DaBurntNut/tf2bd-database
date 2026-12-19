@@ -1366,7 +1366,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         with mock.patch.object(report_module, "MAX_REPORT_BYTES", budget):
             report = report_module.render_report(self.info(changes=changes))
         self.assertLessEqual(len(report.encode("utf-8")), budget)
-        self.assertTrue(report.endswith("… report truncated to fit the pull request body limit."))
+        self.assertTrue(report.endswith("… report truncated to fit the byte budget."))
         self.assertTrue(report.startswith("## Vorobey hackerpolice sync"))
         self.assertNotIn("\ufffd", report)
 
@@ -2184,7 +2184,7 @@ class ReportBoundaryTests(_ReportInfoMixin, unittest.TestCase):
         text = "\u044b" * (MAX_REPORT_BYTES + 1)
         fitted = report_module._fit_body(text)
         self.assertLessEqual(len(fitted.encode("utf-8")), MAX_REPORT_BYTES)
-        self.assertIn("report truncated to fit the pull request body limit", fitted)
+        self.assertIn("report truncated to fit the byte budget", fitted)
         # An exact byte-budget fit must remain unchanged.
         exact = "\u044b" * (MAX_REPORT_BYTES // 2)
         self.assertEqual(report_module._fit_body(exact), exact)
