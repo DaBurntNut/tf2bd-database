@@ -54,8 +54,8 @@ SOURCE_REPO_URL = "https://github.com/Nocrex/Tom/blob/main/playerlist.vorobey-ha
 # Keep a few unusable values as examples; ``skipped`` remains the exact total.
 MAX_SKIPPED_EXAMPLES = 5
 # Printable values up to this length are kept as written. Longer or non-printable
-# values go through ``_shown``, which bounds the preview to the playerlist display
-# limit of 120 characters and marks a cut with "…".
+# values go through ``_shown``, which caps the quoted preview at 120 characters
+# and appends "…" when it cuts, so a cut preview is 121 characters long.
 MAX_SKIPPED_EXAMPLES_CHARS = 60
 
 
