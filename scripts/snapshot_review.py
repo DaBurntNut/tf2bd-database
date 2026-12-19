@@ -137,8 +137,9 @@ _MARKER_RE = re.compile(
     re.ASCII,
 )
 # Decisions that resolve a review. A closed issue whose marker names one of these
-# was ended by the bot acting on a command, so a later run must not reopen it; a
-# closed issue without one was ended by hand and does not count as a decision.
+# was ended by the bot acting on a decision (a maintainer command, or an exact
+# manual restore that the bot recorded as "undone"), so a later run must not
+# reopen it. A closed issue without one was ended by hand and does not count.
 RESOLUTIONS = frozenset({"approved", "restored", "undone"})
 # Commands are read two ways. A *mention* may appear anywhere on an unquoted
 # line and is only used to notice ambiguity, so `/restore and /approve` in one
@@ -884,9 +885,9 @@ def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = 
     ``stale``, or ``unreadable_approve``) or one of the outcome kinds
     (``manual_restore``, ``approved``, ``restored``, ``restore_pr``,
     ``stale_pr``, ``restore_body``, ``reopened``, ``investigate``,
-    ``investigate_latest``). Unknown kinds raise ``SyncError``, including the
-    accepted decisions ``approve``, ``restore``, and ``no_command``, which have
-    no comment of their own.
+    ``investigate_latest``). Unknown kinds raise ``SyncError``. So do the
+    decision values ``approve``, ``restore``, and ``no_command``, which the
+    command classifier returns but which have no comment of their own.
     """
     if kind == DECISION_UNAUTHORIZED:
         return "Only an authorized maintainer can use `/restore` or `/approve`.\n"
