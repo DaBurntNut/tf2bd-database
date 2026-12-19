@@ -703,7 +703,7 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
         parts.append(clause(head, these(proof_steamids_count), proof_steamids, proof_steamids_count))
     if removed_count:
         head = plural(removed_count, "entry is removed", "entries are removed")
-        if database is None:
+        if not database:
             head += " from the database"
         parts.append(clause(head, these(removed_count), removed_steamids, removed_count))
 

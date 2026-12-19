@@ -2095,6 +2095,16 @@ class ClosingMessageTests(unittest.TestCase):
 
         self.assertEqual(render_closing([change], database=""), render_closing([change]))
 
+    def test_empty_database_label_matches_default_for_removals(self):
+        # Removal wording names the database only when no label is given; an empty label must match.
+        change = Change("[U:1:300]", "b", ("cheater",), (), kind="demote")
+
+        self.assertEqual(render_closing([change], database=""), render_closing([change]))
+        self.assertEqual(
+            render_closing([change], database=""),
+            "Entry is removed from the database for this SteamID: [U:1:300]; nothing else is modified.",
+        )
+
     def test_closing_sentence_is_bounded_for_a_huge_run(self):
         limit = report_module.MAX_CLOSING_STEAMIDS
         # Canonical IDs: the closing sentence prints those verbatim, so the
