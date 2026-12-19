@@ -2448,7 +2448,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "Oy Vey, the Goyim know!",
@@ -2513,7 +2513,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "Yuno",
@@ -2762,7 +2762,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "i recommend to HATE ENA BBQ!",
@@ -3707,7 +3707,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "PrinceLoveTakis",
@@ -4956,7 +4956,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "raaaaaaaaaaaaaaaaaaaa",
@@ -5365,7 +5365,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious",
+				"cheater",
 				"racist"
 			],
 			"last_seen": {
@@ -5472,7 +5472,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "T-S",
@@ -6006,7 +6006,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "*",
@@ -6030,7 +6030,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "balling",
@@ -6213,6 +6213,7 @@
 		},
 		{
 			"attributes": [
+				"cheater",
 				"racist"
 			],
 			"last_seen": {
