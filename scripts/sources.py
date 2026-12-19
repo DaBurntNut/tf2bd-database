@@ -807,12 +807,12 @@ def _redact_userinfo_span(match: re.Match[str]) -> str:
     """Replace a userinfo span the URL patterns cannot match as one token.
 
     Serves both the line-break and quote/bracket cases. It replaces the text
-    after the matched URL prefix, up to the first literal ``@``, with
-    ``REDACTED@``. A percent-encoded closer (``%40``, optionally with extra
-    ``%25`` layers) does not stop the match, so the span runs to the last such
-    closer before a ``/``, ``?``, or ``#``. It does not parse malformed
-    userinfo. The span cannot cross a ``/``, ``?``, or ``#``: when one of those
-    comes first, this pattern replaces nothing.
+    after the matched URL prefix, through the first literal ``@``, with
+    ``REDACTED@``. If no literal ``@`` comes before a ``/``, ``?``, or ``#``, a
+    percent-encoded closer (``%40``, optionally with extra ``%25`` layers) ends
+    the span instead, at the last such closer before that character. It does not
+    parse malformed userinfo. The span cannot cross a ``/``, ``?``, or ``#``:
+    when one of those comes first, this pattern replaces nothing.
     """
     return f"{match.group('prefix')}{REDACTED}@"
 
