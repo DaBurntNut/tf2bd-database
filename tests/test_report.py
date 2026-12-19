@@ -1223,6 +1223,25 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         uncapped_report = report_module._render_body(info, len(changes), MAX_REMOVED_TABLE_ROWS)
         self.assertLessEqual(len(uncapped_report.encode("utf-8")), MAX_REPORT_BYTES)
 
+    def test_the_warning_block_is_built_once_across_shrink_passes(self):
+        """A render that shrinks more than once reuses the warning block instead of escaping it per pass."""
+        changes = [
+            Change(f"[U:1:{n}]", "n" * 80, ("cheater",), (), kind="demote", removed_proofs=("p" * 190,))
+            for n in range(400)
+        ]
+        info = self.info(changes, database_warnings=("warning one",), database_warning_problem_counts=(1,))
+        with (
+            mock.patch.object(
+                report_module, "_database_warning_lines", wraps=report_module._database_warning_lines
+            ) as warning_block,
+            mock.patch.object(report_module, "_render_body", wraps=report_module._render_body) as body,
+        ):
+            report = render_report(info)
+        self.assertGreater(body.call_count, 1)
+        self.assertEqual(warning_block.call_count, 1)
+        self.assertIn("`warning one`", report)
+        self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
+
     def test_a_huge_report_shrinks_its_tables_to_the_largest_fit_and_keeps_its_tail(self):
         """Reduce rows only as far as needed, preserving the removed-ID table and closing sentence."""
         changes = [Change(f"[U:1:{1000 + n}]", "x" * 900, ("suspicious",), ("cheater",)) for n in range(200)]

@@ -800,7 +800,7 @@ def _net_change_text(added: int, removed: int) -> str:
     return f"net {delta:+,d} distinct {plural(abs(delta), 'SteamID', 'SteamIDs')}"
 
 
-def _header_lines(info: RunInfo) -> list[str]:
+def _header_lines(info: RunInfo, warning_lines: Sequence[str] | None = None) -> list[str]:
     """Render the report header as ``- Key: value`` bullets."""
     source_note = f"{_count(info.source_total)} {plural(info.source_total, 'entry', 'entries')}"
     if info.source_skipped:
@@ -869,7 +869,8 @@ def _header_lines(info: RunInfo) -> list[str]:
         label = _code(snapshot_label)
         lines.append(f"- Snapshot: {label} {verb} to an exact copy of the current upstream file")
     lines.append("")
-    lines += _database_warning_lines(info)
+    # The shrink loop passes precomputed warning lines so each pass does not re-escape them.
+    lines += _database_warning_lines(info) if warning_lines is None else warning_lines
     return lines
 
 
@@ -1086,14 +1087,15 @@ def _render_body(
     demotions: Sequence[Change] | None = None,
     closing_sentence: str | None = None,
     removed_prefix: Sequence[str] | None = None,
+    warning_lines: Sequence[str] | None = None,
 ) -> str:
     """Render the body with at most ``change_limit``/``removed_limit`` rows per table.
 
     ``render_report`` passes prepared change sequences, the closing sentence,
-    and the sorted removed-ID prefix so repeated shrink passes reuse their order.
-    The defaults keep this helper usable on its own.
+    the sorted removed-ID prefix, and the warning block so repeated shrink
+    passes reuse that work. The defaults keep this helper usable on its own.
     """
-    lines = _header_lines(info)
+    lines = _header_lines(info, warning_lines)
     if promotions is None or demotions is None:
         promotions, demotions = _prepare_changes(info)
 
@@ -1187,6 +1189,7 @@ def render_report(info: RunInfo) -> str:
     """
     promotions, demotions = _prepare_changes(info)
     closing_sentence = render_closing(info.changes, database=info.database_label)
+    warning_lines = _database_warning_lines(info)
     try:
         removed_prefix = _first_sorted_steamids(info.removed_upstream, MAX_REMOVED_TABLE_ROWS)
         text = _render_body(
@@ -1197,6 +1200,7 @@ def render_report(info: RunInfo) -> str:
             demotions=demotions,
             closing_sentence=closing_sentence,
             removed_prefix=removed_prefix,
+            warning_lines=warning_lines,
         )
         for change_limit, removed_limit in _SHRINK_STEPS:
             if _utf8_len(text) <= MAX_REPORT_BYTES:
@@ -1209,6 +1213,7 @@ def render_report(info: RunInfo) -> str:
                 demotions=demotions,
                 closing_sentence=closing_sentence,
                 removed_prefix=removed_prefix,
+                warning_lines=warning_lines,
             )
     finally:
         # Clear the proof-link status cache whether rendering succeeds or raises.
