@@ -297,8 +297,8 @@ class HackerpoliceIndex:
     skipped_examples: tuple[str, ...] = ()
     # The first YYYY-MM-DD-shaped substring in file_info.title, or "" if
     # there is none. It need not match a fixed title format and is not checked
-    # as a calendar date. The report treats it as an upstream claim, never as
-    # a value used to decide anything.
+    # as a calendar date. The report quotes it only as text the snapshot title
+    # includes; nothing uses it to decide anything.
     stamp: str = ""
 
     @classmethod
