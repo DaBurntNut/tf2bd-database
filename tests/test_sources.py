@@ -6,6 +6,7 @@ import base64
 import dataclasses
 import http.client
 import io
+import itertools
 import json
 import os
 import ssl
@@ -1093,6 +1094,30 @@ class SourceFetchTests(unittest.TestCase):
                 second = sources.redact_urls_in_text(first)
                 self.assertNotIn("SECRET_A", first)
                 self.assertNotIn("SECRET_A", second)
+
+    def test_a_second_redaction_pass_never_reveals_a_secret_in_any_recognized_shape(self):
+        # The fixed list above is a spot check. This grid crosses the recognized
+        # shapes: the scheme, the userinfo separator and its encoding, and the
+        # encoding of the "@" that ends the userinfo, with the secret placed in
+        # userinfo or in a sensitive query or fragment. Bare text with no scheme
+        # is not a recognized credential, so it is outside this guarantee.
+        secret = "GRID_SECRET"
+        schemes = ("https://", "ftp://", "https:", "ftp:", "sftp:", "scp:", "ftps:", "see https://")
+        userinfos = ("user:{s}", "u:{s}", "user%3A{s}", "user:{s}%40x", "user%3A{s}%40x")
+        tails = (
+            "@h.invalid/p",
+            "%40h.invalid/p",
+            "@h.invalid/p?token={s}",
+            "%40h.invalid/p?a=b&token={s}",
+            "@h.invalid/p#token={s}",
+        )
+        for scheme, userinfo, tail in itertools.product(schemes, userinfos, tails):
+            text = scheme + userinfo.format(s=secret) + tail.format(s=secret)
+            with self.subTest(text=text):
+                first = sources.redact_urls_in_text(text)
+                second = sources.redact_urls_in_text(first)
+                self.assertNotIn(secret, first)
+                self.assertNotIn(secret, second)
 
     def test_a_second_at_sign_in_prose_userinfo_cannot_expose_the_password(self):
         # The final pass lives in playerlist, whose userinfo pattern must read
