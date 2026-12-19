@@ -1982,7 +1982,7 @@ class RepositoryDataTests(unittest.TestCase):
         "greying": "graying",
     }
 
-    #: Text files included in the US-English check: Python sources, bot-owned workflow and action files, and the root docs and config.
+    #: Text files included in the US-English check: Python sources, the root Markdown, TOML, and dotfiles, the GitHub YAML config directly under .github (including dependabot.yml), and the bot-owned workflow and action files.
     #: Do not glob workflow directories; they may also contain maintainer-owned files.
     OWN_SOURCES: ClassVar[tuple[tuple[str, str], ...]] = (
         ("scripts", "*.py"),
@@ -2020,7 +2020,7 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertEqual(offenders, [], "add every inflection to BRITISH_SPELLINGS so no form slips through")
 
     def test_the_project_is_written_in_us_english(self):
-        """Check US English spellings in Python and bot-owned action/workflow files.
+        """Check US English spellings in the text files listed in OWN_SOURCES.
 
         The scan includes comments and docstrings as well as executable text.
         Its scope is ``OWN_SOURCES``. The JSON data files (the player database,
