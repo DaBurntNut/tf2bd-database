@@ -1419,6 +1419,16 @@ class WorkflowContractTests(unittest.TestCase):
         latest_gate = review.index("does not record the snapshot version it describes")
         self.assertLess(latest_gate, review.index("snapshot_review.py parse-command"))
 
+    def test_a_failed_restore_read_is_told_apart_from_a_missing_file(self):
+        """A restore commit that cannot be fetched is not proof that its snapshot file is absent."""
+        step = self.guard_step()
+        helper = step.split("restore_snapshot_absent() {", 1)[1].split(chr(10) + "          }", 1)[0]
+        self.assertIn('git cat-file -e "$sha^{commit}" 2>/dev/null || return 1', helper)
+        self.assertIn('! git cat-file -e "$sha:$SNAPSHOT" 2>/dev/null', helper)
+        self.assertIn('if [[ "$restore_sha" =~ $sha_pattern ]] && ! restore_snapshot_absent "$restore_sha"; then', step)
+        self.assertIn("compare_extra+=(--previous-unavailable)", step)
+        self.assertIn('"${compare_extra[@]}"', step)
+
     def test_a_clean_event_asks_who_last_changed_the_snapshot(self):
         """An empty event diff may not settle whether a review is owed.
 
@@ -1540,8 +1550,7 @@ class WorkflowContractTests(unittest.TestCase):
 # only when the Git executable or checkout metadata is unavailable.
 #
 # Check for Git and ``.git`` before starting a subprocess. This skip does not
-# cover older Python versions; the project targets Python 3.14 and uses PEP 758
-# exception syntax.
+# cover older Python versions; the project targets Python 3.14.
 _GIT_CHECKOUT = bool(shutil.which("git")) and (Path(__file__).resolve().parents[1] / ".git").exists()
 _NEEDS_GIT = "needs a git checkout: this asks git what it would do with the shipped files"
 
@@ -1667,7 +1676,7 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertEqual([value for value in marker_values if not is_racist_proof(value)], [])
 
     #: British spellings mapped to their US English forms.
-    #: Checked in each Python file and bot-owned workflow listed in OWN_SOURCES.
+    #: Checked in every file listed in OWN_SOURCES.
     BRITISH_SPELLINGS: ClassVar[dict[str, str]] = {
         "afterwards": "afterward",
         "backwards": "backward",
@@ -1745,9 +1754,235 @@ class RepositoryDataTests(unittest.TestCase):
         "colours": "colors",
         "coloured": "colored",
         "colouring": "coloring",
+        "authorise": "authorize",
+        "authorises": "authorizes",
+        "authorised": "authorized",
+        "authorising": "authorizing",
+        "authorisation": "authorization",
+        "categorise": "categorize",
+        "categorises": "categorizes",
+        "categorised": "categorized",
+        "categorising": "categorizing",
+        "categorisation": "categorization",
+        "customise": "customize",
+        "customises": "customizes",
+        "customised": "customized",
+        "customising": "customizing",
+        "customisation": "customization",
+        "optimise": "optimize",
+        "optimises": "optimizes",
+        "optimised": "optimized",
+        "optimising": "optimizing",
+        "optimisation": "optimization",
+        "realise": "realize",
+        "realises": "realizes",
+        "realised": "realized",
+        "realising": "realizing",
+        "synchronise": "synchronize",
+        "synchronises": "synchronizes",
+        "synchronised": "synchronized",
+        "synchronising": "synchronizing",
+        "synchronisation": "synchronization",
+        "sanitise": "sanitize",
+        "sanitises": "sanitizes",
+        "sanitised": "sanitized",
+        "sanitising": "sanitizing",
+        "finalise": "finalize",
+        "finalises": "finalizes",
+        "finalised": "finalized",
+        "finalising": "finalizing",
+        "localise": "localize",
+        "localises": "localizes",
+        "localised": "localized",
+        "localising": "localizing",
+        "localisation": "localization",
+        "modularise": "modularize",
+        "modularises": "modularizes",
+        "modularised": "modularized",
+        "modularising": "modularizing",
+        "memorise": "memorize",
+        "memorises": "memorizes",
+        "memorised": "memorized",
+        "memorising": "memorizing",
+        "criticise": "criticize",
+        "criticises": "criticizes",
+        "criticised": "criticized",
+        "criticising": "criticizing",
+        "apologise": "apologize",
+        "apologises": "apologizes",
+        "apologised": "apologized",
+        "apologising": "apologizing",
+        "organisation": "organization",
+        "organisations": "organizations",
+        "initialisation": "initialization",
+        "normalisation": "normalization",
+        "serialisation": "serialization",
+        "summarisation": "summarization",
+        "utilisation": "utilization",
+        "favour": "favor",
+        "favours": "favors",
+        "favoured": "favored",
+        "favouring": "favoring",
+        "favourite": "favorite",
+        "favourites": "favorites",
+        "neighbour": "neighbor",
+        "neighbours": "neighbors",
+        "neighbourhood": "neighborhood",
+        "labour": "labor",
+        "labours": "labors",
+        "laboured": "labored",
+        "labouring": "laboring",
+        "labourer": "laborer",
+        "humour": "humor",
+        "rumour": "rumor",
+        "rumours": "rumors",
+        "vapour": "vapor",
+        "harbour": "harbor",
+        "harbours": "harbors",
+        "harboured": "harbored",
+        "harbouring": "harboring",
+        "armour": "armor",
+        "endeavour": "endeavor",
+        "endeavours": "endeavors",
+        "endeavoured": "endeavored",
+        "endeavouring": "endeavoring",
+        "fervour": "fervor",
+        "clamour": "clamor",
+        "clamours": "clamors",
+        "clamoured": "clamored",
+        "clamouring": "clamoring",
+        "splendour": "splendor",
+        "rigour": "rigor",
+        "vigour": "vigor",
+        "candour": "candor",
+        "odour": "odor",
+        "parlour": "parlor",
+        "tumour": "tumor",
+        "glamour": "glamor",
+        "valour": "valor",
+        "saviour": "savior",
+        "savour": "savor",
+        "savours": "savors",
+        "savoured": "savored",
+        "savouring": "savoring",
+        "flavour": "flavor",
+        "flavours": "flavors",
+        "flavoured": "flavored",
+        "flavouring": "flavoring",
+        "colourful": "colorful",
+        "colourless": "colorless",
+        "centre": "center",
+        "centres": "centers",
+        "centred": "centered",
+        "metre": "meter",
+        "metres": "meters",
+        "litre": "liter",
+        "litres": "liters",
+        "theatre": "theater",
+        "fibre": "fiber",
+        "fibres": "fibers",
+        "spectre": "specter",
+        "sombre": "somber",
+        "calibre": "caliber",
+        "lustre": "luster",
+        "mitre": "miter",
+        "sabre": "saber",
+        "sceptre": "scepter",
+        "meagre": "meager",
+        "ochre": "ocher",
+        "kilometre": "kilometer",
+        "kilometres": "kilometers",
+        "centimetre": "centimeter",
+        "millimetre": "millimeter",
+        "sceptic": "skeptic",
+        "sceptical": "skeptical",
+        "catalogue": "catalog",
+        "catalogues": "catalogs",
+        "programme": "program",
+        "programmes": "programs",
+        "offence": "offense",
+        "offences": "offenses",
+        "pretence": "pretense",
+        "practise": "practice",
+        "practises": "practices",
+        "practised": "practiced",
+        "practising": "practicing",
+        "travelled": "traveled",
+        "travelling": "traveling",
+        "traveller": "traveler",
+        "travellers": "travelers",
+        "modelled": "modeled",
+        "modelling": "modeling",
+        "modeller": "modeler",
+        "signalled": "signaled",
+        "signalling": "signaling",
+        "marvelled": "marveled",
+        "marvelling": "marveling",
+        "counsellor": "counselor",
+        "counsellors": "counselors",
+        "fuelled": "fueled",
+        "fuelling": "fueling",
+        "levelled": "leveled",
+        "levelling": "leveling",
+        "quarrelled": "quarreled",
+        "rivalled": "rivaled",
+        "tunnelled": "tunneled",
+        "channelled": "channeled",
+        "equalled": "equaled",
+        "dialled": "dialed",
+        "enquire": "inquire",
+        "enquiries": "inquiries",
+        "focussed": "focused",
+        "focussing": "focusing",
+        "fulfil": "fulfill",
+        "fulfils": "fulfills",
+        "fulfilment": "fulfillment",
+        "enrol": "enroll",
+        "enrols": "enrolls",
+        "enrolment": "enrollment",
+        "instil": "instill",
+        "distil": "distill",
+        "skilful": "skillful",
+        "wilful": "willful",
+        "judgement": "judgment",
+        "acknowledgement": "acknowledgment",
+        "ageing": "aging",
+        "mould": "mold",
+        "moulds": "molds",
+        "plough": "plow",
+        "draught": "draft",
+        "cosy": "cozy",
+        "pyjamas": "pajamas",
+        "tyre": "tire",
+        "tyres": "tires",
+        "kerb": "curb",
+        "storey": "story",
+        "aluminium": "aluminum",
+        "sulphur": "sulfur",
+        "aeroplane": "airplane",
+        "learnt": "learned",
+        "dreamt": "dreamed",
+        "burnt": "burned",
+        "spoilt": "spoiled",
+        "leapt": "leaped",
+        "knelt": "kneeled",
+        "amongst": "among",
+        "paediatric": "pediatric",
+        "anaesthetic": "anesthetic",
+        "oesophagus": "esophagus",
+        "haemoglobin": "hemoglobin",
+        "oedema": "edema",
+        "foetus": "fetus",
+        "orthopaedic": "orthopedic",
+        "encyclopaedia": "encyclopedia",
+        "manoeuvre": "maneuver",
+        "archaeology": "archeology",
+        "diarrhoea": "diarrhea",
+        "grey": "gray",
+        "greying": "graying",
     }
 
-    #: Python files and bot-owned workflows/action files included in the US-English check.
+    #: Text files included in the US-English check: Python sources, the root Markdown, TOML, and dotfiles, the GitHub YAML config directly under .github (including dependabot.yml), and the bot-owned workflow and action files.
     #: Do not glob workflow directories; they may also contain maintainer-owned files.
     OWN_SOURCES: ClassVar[tuple[tuple[str, str], ...]] = (
         ("scripts", "*.py"),
@@ -1755,6 +1990,10 @@ class RepositoryDataTests(unittest.TestCase):
         (".github/workflows", "python-version-check.yml"),
         (".github/workflows", "sync-vorobey-hackerpolice.yml"),
         (".github/actions/ci-checks", "action.yml"),
+        (".github", "*.yml"),
+        ("", "*.md"),
+        ("", "*.toml"),
+        ("", ".git*"),
     )
 
     def test_the_british_spelling_table_covers_every_inflection(self):
@@ -1781,13 +2020,14 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertEqual(offenders, [], "add every inflection to BRITISH_SPELLINGS so no form slips through")
 
     def test_the_project_is_written_in_us_english(self):
-        """Check US English spellings in Python and bot-owned action/workflow files.
+        """Check US English spellings in the text files listed in OWN_SOURCES.
 
         The scan includes comments and docstrings as well as executable text.
-        Its scope is ``OWN_SOURCES``: maintainer-owned workflows, README, rules
-        data, and Dependabot configuration are intentionally excluded. Other
-        workflow files are checked only for bot-owned entry-point paths by the
-        ownership test.
+        Its scope is ``OWN_SOURCES``. The JSON data files (the player database,
+        the snapshot, and the rules data) and the LICENSE text are intentionally
+        excluded: they hold recorded data or legal wording, not project prose.
+        Other workflow files are checked only for bot-owned entry-point paths by
+        the ownership test.
 
         Paths are included only when the matching file exists. The scanner reads
         those selected text files as UTF-8; unrelated assets, binaries, and data
@@ -1826,7 +2066,8 @@ class RepositoryDataTests(unittest.TestCase):
     # rules.garou3299.json is deliberately outside these repository-data checks.
     # It belongs to TF2BD's detector, not this sync, so this tool's formatting
     # rules must not make its edits fail. README.md and the Dependabot config
-    # are also not read by tests. pyproject.toml is a separate, optional input
+    # are not checked for repository data or formatting; the US-English scan
+    # reads their text. pyproject.toml is a separate, optional input
     # to the monthly version-check integration test described above.
 
     # Redaction patterns and public refusal messages are shared across

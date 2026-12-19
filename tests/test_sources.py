@@ -6,6 +6,7 @@ import base64
 import dataclasses
 import http.client
 import io
+import itertools
 import json
 import os
 import ssl
@@ -477,6 +478,21 @@ class SourceFetchTests(unittest.TestCase):
             shown = sources.redact_url("https://ok.invalid/list?token=BOUNDARY_SECRET&a=1")
         self.assertIn("[query omitted: too many parameters to inspect safely]", shown)
         self.assertNotIn("BOUNDARY_SECRET", shown)
+
+    def test_the_parser_field_limit_is_one_more_than_the_length_guard(self):
+        """The real parser admits every input the length guard allows, and rejects one more separator.
+
+        ``parse_qsl`` counts separators, so a string of L characters has at most
+        L + 1 fields. ``_query_pairs`` sets its field limit to the length guard
+        plus one. The test uses a string of ``&`` separators, which produces the
+        most fields, so an input at the guard parses and one character longer
+        raises. Unlike the mocked test above, this uses the real parser: if the
+        field limit changes so that this boundary moves, the test fails.
+        """
+        limit = sources._MAX_URL_PARSE_CHARS
+        self.assertEqual(sources._query_pairs("&" * limit), [])
+        with self.assertRaises(ValueError):
+            sources._query_pairs("&" * (limit + 1))
 
     def test_malformed_http_components_with_ambiguous_encoded_delimiters_fail_closed(self):
         self.assertEqual(sources.redact_url("https:/example.invalid/a%20b"), "https:/example.invalid/a%20b")
@@ -1018,6 +1034,106 @@ class SourceFetchTests(unittest.TestCase):
         shown = sources.redact_urls_in_text("to:ken:PROSE_COLON_SECRET")
         self.assertNotIn("PROSE_COLON_SECRET", shown)
         self.assertIn("REDACTED", shown)
+
+    def test_accented_credential_names_are_redacted_like_ascii_names(self):
+        for text in (
+            "tökén=ACCENT_SECRET",
+            "to\u006b\u0065\u0301n=ACCENT_SECRET",
+            "https://h/x?tökén=ACCENT_SECRET",
+        ):
+            with self.subTest(text=text):
+                shown = sources.redact_urls_in_text(text)
+                self.assertNotIn("ACCENT_SECRET", shown)
+
+    def test_accented_non_credential_names_are_not_redacted(self):
+        text = "https://h/x?tkén=PLAIN_VALUE"
+        self.assertEqual(text, sources.redact_urls_in_text(text))
+
+    def test_file_transfer_userinfo_without_double_slash_is_redacted(self):
+        for text in (
+            "ftp:user:FTP_SECRET@h",
+            "ftps:user:FTP_SECRET@h/x",
+            "sftp:user:FTP_SECRET@h",
+            "scp:user:FTP_SECRET@h",
+            "ftp::FTP_SECRET@h",
+            "ftp:%3AFTP_SECRET%40h",
+            "ftp:user%3AFTP_SECRET@h",
+            "sftp:user:FTP_SECRET%40h",
+        ):
+            with self.subTest(text=text):
+                shown = sources.redact_urls_in_text(text)
+                self.assertNotIn("FTP_SECRET", shown)
+                self.assertIn("REDACTED@h", shown)
+
+    def test_file_transfer_prose_without_colon_userinfo_is_unchanged(self):
+        for text in (
+            "ftp:host@x",
+            "xftp:a:b@c",
+            "note: jane doe@example.com",
+            "ftp:host%40x",
+            "ftp:host%3A8080",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(text, sources.redact_urls_in_text(text))
+
+    def test_a_second_redaction_pass_never_reveals_a_secret(self):
+        # Redaction is not guaranteed to be a fixed point, so a second pass may
+        # rewrite the text. The guarantee is that no pass reveals the secret.
+        for text in (
+            "scp:https:user:SECRET_A@h",
+            "ftp:user:SECRET_A@h",
+            "ftps:https:user:SECRET_A@h",
+            "https://u:SECRET_A@h/x?token=SECRET_A",
+            "to:ken:SECRET_A",
+            "tökén=SECRET_A",
+            "ftps:user:SECRET_A@h/x?token=SECRET_A",
+            "ftp:%3ASECRET_A%40h",
+        ):
+            with self.subTest(text=text):
+                first = sources.redact_urls_in_text(text)
+                second = sources.redact_urls_in_text(first)
+                self.assertNotIn("SECRET_A", first)
+                self.assertNotIn("SECRET_A", second)
+
+    def test_a_second_redaction_pass_never_reveals_a_secret_in_any_recognized_shape(self):
+        # The fixed list above is a spot check. This grid crosses the recognized
+        # shapes: the scheme, the userinfo separator and its encoding, and the
+        # encoding of the "@" that ends the userinfo, with the secret placed in
+        # userinfo or in a sensitive query or fragment. Bare text with no scheme
+        # is not a recognized credential, so it is outside this guarantee.
+        secret = "GRID_SECRET"
+        schemes = ("https://", "ftp://", "https:", "ftp:", "sftp:", "scp:", "ftps:", "see https://")
+        userinfos = ("user:{s}", "u:{s}", "user%3A{s}", "user:{s}%40x", "user%3A{s}%40x")
+        tails = (
+            "@h.invalid/p",
+            "%40h.invalid/p",
+            "@h.invalid/p?token={s}",
+            "%40h.invalid/p?a=b&token={s}",
+            "@h.invalid/p#token={s}",
+        )
+        for scheme, userinfo, tail in itertools.product(schemes, userinfos, tails):
+            text = scheme + userinfo.format(s=secret) + tail.format(s=secret)
+            with self.subTest(text=text):
+                first = sources.redact_urls_in_text(text)
+                second = sources.redact_urls_in_text(first)
+                self.assertNotIn(secret, first)
+                self.assertNotIn(secret, second)
+
+    def test_a_second_at_sign_in_prose_userinfo_cannot_expose_the_password(self):
+        # The final pass lives in playerlist, whose userinfo pattern must read
+        # past an extra "@" or "%40" in the authority. Checking the public
+        # function here guards the whole prose path, not just the diagnostic one.
+        secret = "PROSE_SECOND_AT_SECRET"
+        for text in (
+            f"see https:user%40{secret}%40host/x now",
+            f"https://user@{secret}@host/x",
+            f"https://a@b@{secret}@host/x",
+        ):
+            with self.subTest(text=text):
+                first = sources.redact_urls_in_text(text)
+                second = sources.redact_urls_in_text(first)
+                self.assertNotIn(secret, first)
+                self.assertNotIn(secret, second)
 
     def test_redact_url_credentials_inside_prose_without_rewriting_the_prose(self):
         text = "Context: https://user:PROSE_PASSWORD@example.invalid/watch?token=PROSE_TOKEN."

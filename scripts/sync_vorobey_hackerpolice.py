@@ -17,8 +17,8 @@ is created and an existing one is replaced only when its bytes differ from
 the selected source bytes. The loader decodes a separate UTF-8 view for parsing
 but passes the resolved file-content bytes through unchanged; it does not
 independently verify them against another upstream copy. The workflow can
-propose the resulting file changes in a pull request or, on manual dispatch,
-commit them directly to the default branch. A held-back snapshot remains
+propose the resulting file changes in a pull request or, when a manual dispatch
+selects the ``commit`` mode, commit them directly to the default branch. A held-back snapshot remains
 unchanged even if other safe database changes are published.
 
 The snapshot is not advanced when the run cannot apply removals it found:
@@ -48,7 +48,8 @@ Usage:
     python3 scripts/sync_vorobey_hackerpolice.py --demote --report out.md
 
 Exit codes: 0 = success; 2 = command-line usage error or handled sync/I/O
-failure; 130 = interrupted (Ctrl-C).
+failure; 130 = interrupted (Ctrl-C). Any other uncaught exception exits with
+Python's status 1.
 """
 
 from __future__ import annotations
@@ -106,12 +107,13 @@ DEFAULT_SNAPSHOT = DEFAULT_SNAPSHOT_PATH
 # messages separately; this also bounds other detail sequences.
 MAX_SUMMARY_DETAILS = 20
 
-# Snapshot-relative safeguard: require both a minimum count and fraction.
+# Snapshot-relative safeguard: veto only when removals exceed both the count and the fraction limits.
 MASS_DEMOTION_MIN_IDS = 50
 MASS_DEMOTION_MAX_FRACTION = 0.2
-# Local-impact safeguard: without an override, veto demotions when the local
-# count reaches its minimum and the fraction exceeds its limit, even if upstream
-# removals are a small fraction of the snapshot.
+# Database-relative safeguard: without --allow-mass-demotion, veto demotions when
+# the number of local entries to demote reaches its minimum and exceeds its limit
+# as a fraction of the at-risk local entries, even if upstream removals are a
+# small fraction of the snapshot.
 MASS_DEMOTION_MAX_DATABASE_FRACTION = 0.25
 MASS_DEMOTION_MIN_DATABASE_IDS = 5
 
@@ -173,7 +175,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     verbosity = parser.add_mutually_exclusive_group()
     verbosity.add_argument(
-        "-q", "--quiet", action="store_true", help="suppress informational logs; the report and errors still print"
+        "-q",
+        "--quiet",
+        action="store_true",
+        help="suppress informational logs and warnings; the report and errors still print",
     )
     verbosity.add_argument("-v", "--verbose", action="store_true", help="log fetch attempts and index details")
     return parser
@@ -280,14 +285,15 @@ def _check_github_output() -> None:
 
 
 def _log_validation(result: ValidationResult, context: str) -> None:
-    """Log bounded validation details without escaping any value twice.
+    r"""Log bounded validation details without escaping any value twice.
 
     ``playerlist.validate`` already quotes untrusted values through its own
     bounded, redacting preview, so these messages carry newlines as the two
-    characters ``\\n``. Running the redacting path formatter over them
-    escaped that backslash a second time (``\\\\n``) and re-inspected every
-    ``key=value`` the message mentions; ``display_raw`` only makes the text
-    safe for a terminal.
+    characters ``\n`` (a backslash followed by ``n``). ``display_path`` would
+    redact any credential-like ``key=value`` pair these messages report, hiding
+    the value, so they use ``display_raw``, which escapes every non-printable
+    character (control and format characters such as bidi overrides) for the
+    terminal.
     """
     for warning in result.warnings:
         LOGGER.warning("%s", playerlist.display_raw(warning))
@@ -323,7 +329,7 @@ def load_database(path: Path) -> tuple[PlayerList, str]:
     if result.error_count:
         raise SyncError(
             f"{display_path(path)} has {result.error_count} "
-            f"{plural(result.error_count, 'problem', 'problems')}, nothing was written",
+            f"{plural(result.error_count, 'problem', 'problems')}; nothing was written",
             details=result.errors,
         )
     return database, original
@@ -401,7 +407,8 @@ def _write_atomically(path: Path, content: str | bytes) -> None:
         raw = content.encode("utf-8") if isinstance(content, str) else content
         _atomic_write_bytes(path, raw)
     except (OSError, ValueError) as exc:
-        # Name the requested output path, not the temp file; ValueError also covers unencodable paths.
+        # Name the requested output path, not the temp file. ValueError covers an embedded NUL byte in
+        # the path and text that cannot be encoded as UTF-8.
         raise SyncError(write_error_message(display_path(path), error_reason(exc))) from exc
 
 
@@ -435,7 +442,7 @@ def write_snapshot(path: Path, raw: bytes, *, changed: bool, dry_run: bool) -> N
 
 
 def _log_outcome(changes: list[Change], path: Path, *, modified: bool, dry_run: bool) -> None:
-    """Log whether the database changed, needs normalization, or is unchanged.
+    """Log the database outcome: unchanged, formatting-only normalization, or updated tags.
 
     Dry-run messages describe proposed changes without claiming that files
     were written.
@@ -459,7 +466,13 @@ def _log_outcome(changes: list[Change], path: Path, *, modified: bool, dry_run: 
 
 
 def _same_file(first: Path, second: Path) -> bool:
-    """Compare resolved paths and existing inodes, failing closed on lookup errors."""
+    """Return whether two paths name the same file.
+
+    Paths that resolve to the same location are aliases, even when neither
+    exists yet. Otherwise, two existing paths are aliases only when they share
+    an inode. A missing path is never an alias of a different path. Any other
+    lookup error raises ``SyncError``.
+    """
     try:
         if first.resolve() == second.resolve():
             return True
@@ -597,7 +610,7 @@ def _load_index(args: argparse.Namespace) -> tuple[HackerpoliceIndex, str, bytes
     )
     if not index.by_steamid:
         # Reject empty indexes; an unusable fetch must not drive policy or overwrite the snapshot.
-        raise SyncError("the Vorobey hackerpolice list contains no usable SteamIDs, nothing was written")
+        raise SyncError("the Vorobey hackerpolice list contains no usable SteamIDs; nothing was written")
     return index, source, source_bytes
 
 
@@ -610,7 +623,9 @@ def _demotion_impact(
     ``cheater`` and a usable ID in the previous snapshot. Entries outside that
     baseline are not candidates, regardless of how they entered the database.
     The CLI validates entries before this count; direct callers can supply a
-    mixed-type attribute list, which is counted here but skipped by demotion.
+    mixed-type attribute list. This function counts such an entry in ``at_risk``
+    and, when its ID is removed, in ``to_demote``; ``sync()`` skips it, so
+    ``to_demote`` can exceed the number of entries that demotion actually removes.
 
     ``to_demote`` counts those entries whose IDs are also in ``removed``.
     The CLI supplies the previous snapshot's IDs minus the current index's IDs.
@@ -791,7 +806,7 @@ def run(args: argparse.Namespace) -> int:
     result = validate(database)
     _log_validation(result, "refusing to write an invalid database")
     if result.error_count:
-        raise SyncError("the synced playerlist is invalid, nothing was written", details=result.errors)
+        raise SyncError("the synced playerlist is invalid; nothing was written", details=result.errors)
 
     # Serialize and render the proposed result before writing any report or data file.
     rendered = dumps(database)
@@ -840,13 +855,15 @@ def run(args: argparse.Namespace) -> int:
         snapshot_added=added_count,
         snapshot_removed=removed_count,
         # Publish only a mass-demotion veto as "blocked": the workflow uses
-        # this output to add its warning. The veto is the only branch that
-        # clears nonempty removal candidates; the first-run "no snapshot yet"
-        # note also begins with "skipped" but has no removals to prove. This is
-        # an expected refusal, not a failure, so the sync exits 0 and promotion
-        # processing still runs. If there are no other publishable changes,
-        # no PR opens, though the report still records the pause; this output
-        # lets the workflow make it conspicuous above the detailed report.
+        # this output to add its warning. It is set only when demotion is on,
+        # a snapshot exists, removal candidates exist, and none were applied.
+        # Runs with demotion off and the first-run "no snapshot yet" note (which
+        # also begins with "skipped") are excluded, because neither vetoes
+        # candidates. This is an expected refusal, not a failure, so the sync
+        # exits 0 and promotion processing still runs. If there are no other
+        # publishable changes, no PR opens, though the report still records the
+        # pause; this output lets the workflow make it conspicuous above the
+        # detailed report.
         demotion_blocked=(bool(args.demote) and previous_index is not None and bool(removed_upstream) and not removed),
     )
 

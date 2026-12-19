@@ -1169,6 +1169,31 @@ class DisplayPathTests(unittest.TestCase):
         value = f"?x={encoded_secret}%40evil.example"
         self.assertEqual(redact_diagnostic_text(value), value)
 
+    def test_a_second_at_sign_in_the_authority_cannot_expose_the_password(self):
+        """Userinfo runs to the last delimiter in the authority, as ``urlsplit`` reads it.
+
+        With two ``@`` signs before the host, the text between them is still
+        userinfo. Redacting only up to the first ``@`` leaves the password in
+        the diagnostic, so the whole run must go.
+        """
+        secret = "DIAGNOSTIC_SECOND_AT_SECRET"
+        for template in (
+            f"https://user@{secret}@h.invalid/p",
+            f"see https://user:pw@{secret}@h.invalid/p now",
+            f"https:user@{secret}@h.invalid/p",
+            f"see https://user%40{secret}%40h.invalid/p now",
+            f"https://u x@{secret}@h.invalid/p",
+        ):
+            with self.subTest(template=template):
+                shown = playerlist_module.redact_diagnostic_text(template)
+                self.assertNotIn(secret, shown)
+                self.assertIn("REDACTED@h.invalid", shown)
+
+    def test_an_at_sign_after_the_authority_is_left_alone_in_a_diagnostic(self):
+        for text in ("https://h.invalid/a@b", "see https://h.invalid/x and jane@example.com"):
+            with self.subTest(text=text):
+                self.assertEqual(text, playerlist_module.redact_diagnostic_text(text))
+
     def test_a_blank_in_userinfo_cannot_hide_a_password_from_a_diagnostic(self):
         """A blank ends the single-token scan before its ``@``; the span must still go.
 

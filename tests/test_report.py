@@ -1223,6 +1223,25 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         uncapped_report = report_module._render_body(info, len(changes), MAX_REMOVED_TABLE_ROWS)
         self.assertLessEqual(len(uncapped_report.encode("utf-8")), MAX_REPORT_BYTES)
 
+    def test_the_warning_block_is_built_once_across_shrink_passes(self):
+        """A render that shrinks more than once reuses the warning block instead of escaping it per pass."""
+        changes = [
+            Change(f"[U:1:{n}]", "n" * 80, ("cheater",), (), kind="demote", removed_proofs=("p" * 190,))
+            for n in range(400)
+        ]
+        info = self.info(changes, database_warnings=("warning one",), database_warning_problem_counts=(1,))
+        with (
+            mock.patch.object(
+                report_module, "_database_warning_lines", wraps=report_module._database_warning_lines
+            ) as warning_block,
+            mock.patch.object(report_module, "_render_body", wraps=report_module._render_body) as body,
+        ):
+            report = render_report(info)
+        self.assertGreater(body.call_count, 1)
+        self.assertEqual(warning_block.call_count, 1)
+        self.assertIn("`warning one`", report)
+        self.assertLessEqual(len(report.encode("utf-8")), MAX_REPORT_BYTES)
+
     def test_a_huge_report_shrinks_its_tables_to_the_largest_fit_and_keeps_its_tail(self):
         """Reduce rows only as far as needed, preserving the removed-ID table and closing sentence."""
         changes = [Change(f"[U:1:{1000 + n}]", "x" * 900, ("suspicious",), ("cheater",)) for n in range(200)]
@@ -1366,7 +1385,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         with mock.patch.object(report_module, "MAX_REPORT_BYTES", budget):
             report = report_module.render_report(self.info(changes=changes))
         self.assertLessEqual(len(report.encode("utf-8")), budget)
-        self.assertTrue(report.endswith("… report truncated to fit the pull request body limit."))
+        self.assertTrue(report.endswith("… report truncated to fit the byte budget."))
         self.assertTrue(report.startswith("## Vorobey hackerpolice sync"))
         self.assertNotIn("\ufffd", report)
 
@@ -2069,12 +2088,22 @@ class ClosingMessageTests(unittest.TestCase):
 
     def test_no_changes(self):
         self.assertEqual(render_closing([]), "Nothing has changed.")
-        self.assertEqual(render_closing([], database="Garou3299"), "In the Garou3299 database: nothing has changed.")
+        self.assertEqual(render_closing([], database="Garou3299"), "Nothing has changed in the Garou3299 database.")
 
     def test_empty_database_label_uses_standalone_clause_capitalization(self):
         change = Change("[U:1:100]", "a", ("suspicious",), ("cheater",), kind="promote")
 
         self.assertEqual(render_closing([change], database=""), render_closing([change]))
+
+    def test_empty_database_label_matches_default_for_removals(self):
+        # Removal wording names the database only when no label is given; an empty label must match.
+        change = Change("[U:1:300]", "b", ("cheater",), (), kind="demote")
+
+        self.assertEqual(render_closing([change], database=""), render_closing([change]))
+        self.assertEqual(
+            render_closing([change], database=""),
+            "Entry is removed from the database for this SteamID: [U:1:300]; nothing else is modified.",
+        )
 
     def test_closing_sentence_is_bounded_for_a_huge_run(self):
         limit = report_module.MAX_CLOSING_STEAMIDS
@@ -2184,7 +2213,7 @@ class ReportBoundaryTests(_ReportInfoMixin, unittest.TestCase):
         text = "\u044b" * (MAX_REPORT_BYTES + 1)
         fitted = report_module._fit_body(text)
         self.assertLessEqual(len(fitted.encode("utf-8")), MAX_REPORT_BYTES)
-        self.assertIn("report truncated to fit the pull request body limit", fitted)
+        self.assertIn("report truncated to fit the byte budget", fitted)
         # An exact byte-budget fit must remain unchanged.
         exact = "\u044b" * (MAX_REPORT_BYTES // 2)
         self.assertEqual(report_module._fit_body(exact), exact)

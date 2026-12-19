@@ -173,8 +173,10 @@ _BEARER_CREDENTIAL = re.compile(
 _CREDENTIAL_CHARS = re.compile(r"[0-9_\-./+=:~]", re.ASCII)
 # Also sanitize URL userinfo when the generic path formatter is used directly.
 _URL_USERINFO_PREFIX = re.compile(r"(?:https?:/{0,4}|//)", re.IGNORECASE | re.ASCII)
+# The run may contain ``@``, so the match extends to the last delimiter before the
+# authority ends (``/``, ``?``, ``#``, or a break), as ``urlsplit`` reads it.
 _URL_USERINFO_IN_TEXT = re.compile(
-    r"(?P<prefix>(?:https?:/{0,4}|//))[^/\s?#<>\"'`@]*(?:@|%(?:25)*40)",
+    r"(?P<prefix>(?:https?:/{0,4}|//))[^/\s?#<>\"'`]*(?:@|%(?:25)*40)",
     re.IGNORECASE | re.ASCII,
 )
 # HTML-encoded ampersands can wrap a credential delimiter or percent escape
@@ -190,7 +192,7 @@ _HTML_PERCENT_REFERENCE = re.compile(rf"&{_HTML_ENTITY_PREFIX}(?:percnt;?|#0*37;
 # blank may match all three adjacent repetitions, and a long run without a
 # closing ``@`` can trigger cubic backtracking.
 _SPLIT_USERINFO_IN_DIAGNOSTIC = re.compile(
-    r"(?P<prefix>(?:https?:/{0,4}|//))[^/@?#<>\"'`\s]*[<>\"'`\s][^/@?#]*(?:@|%(?:25)*40)",
+    r"(?P<prefix>(?:https?:/{0,4}|//))[^/@?#<>\"'`\s]*[<>\"'`\s][^/?#]*(?:@|%(?:25)*40)",
     re.IGNORECASE | re.ASCII,
 )
 # Identify nested percent-encoded URL schemes before they are clipped out of view.
@@ -213,14 +215,18 @@ def no_surrogates(value: str) -> str:
 def fold_name_for_matching(name: str) -> str:
     """Normalize a field name before matching credential markers.
 
-    Applies Unicode NFKC normalization, removes characters in Unicode
+    Applies Unicode NFKC normalization, removes combining marks (so an accented
+    spelling such as ``tökén`` matches ``token``), removes characters in Unicode
     categories C and Z, and case-folds the result. This handles compatibility
     forms such as full-width letters and removes control, format, separator,
     surrogate, private-use, and unassigned characters. This module uses it
-    for diagnostic field names; ``sources`` also uses it for URL query names.
+    for diagnostic field names, both whole and one character at a time for the
+    rolling credential-marker scan. ``sources`` also uses it for URL query names.
     """
     folded = unicodedata.normalize("NFKC", name)
-    return "".join(char for char in folded if unicodedata.category(char)[0] not in {"C", "Z"}).casefold()
+    decomposed = unicodedata.normalize("NFKD", folded)
+    without_marks = "".join(char for char in decomposed if unicodedata.category(char) != "Mn")
+    return "".join(char for char in without_marks if unicodedata.category(char)[0] not in {"C", "Z"}).casefold()
 
 
 def _has_credential_name_marker(name: str) -> bool:
@@ -751,8 +757,8 @@ MAX_SHOWN_PATH_CHARS = 200
 def display_raw(value: Any) -> str:
     """Return a printable, one-line preview without redacting credentials.
 
-    Control characters are escaped so they cannot add log lines or terminal
-    control sequences. The preview is escaped incrementally and bounded to
+    Every non-printable character is escaped, so none can add a log line or a
+    terminal control sequence. The preview is escaped incrementally and bounded to
     ``MAX_SHOWN_PATH_CHARS`` characters plus a clipping ellipsis, avoiding a
     second string proportional to an unbounded input. Use ``display_path`` for
     untrusted paths that may contain credentials.
@@ -784,8 +790,7 @@ def display_path(path: Any) -> str:
     credential-like fields are redacted; a recognized URL-userinfo span or
     percent-encoded URL extending beyond the inspection window is omitted
     rather than shown partially. Use ``display_raw`` for finished messages
-    whose untrusted inputs were already redacted; applying the redactor again
-    could misclassify quoted text.
+    whose untrusted inputs were already redacted, so the redactor runs once.
     """
     return display_raw(_redact_diagnostic_preview(str(path), MAX_SHOWN_PATH_CHARS))
 
@@ -1088,8 +1093,10 @@ def dumps(database: PlayerList) -> str:
     """Serialize a playerlist in the repository's canonical JSON format.
 
     It uses tab indentation, alphabetically sorted keys, ASCII escapes and a
-    trailing newline. The checked-in database already uses this format, so
-    serializing its parsed contents without semantic changes is byte-identical.
+    trailing newline. The checked-in database, ``playerlist.garou3299.json``,
+    already uses this format, so serializing its parsed contents without
+    semantic changes reproduces its bytes. Other JSON files, such as the
+    hackerpolice snapshot, are not guaranteed to match.
     """
     return json.dumps(database, indent="\t", sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
 

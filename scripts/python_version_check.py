@@ -18,7 +18,8 @@ Usage:
 
 Exit codes: 0 = the check ran, whether or not an upgrade was proposed;
 1 = ``--compare`` found different reports; 2 = the check could not run;
-130 = interrupted (Ctrl-C).
+130 = interrupted (Ctrl-C). Any other uncaught exception exits with Python's
+status 1.
 """
 
 from __future__ import annotations
@@ -78,8 +79,9 @@ _SERIES = re.compile(_VERSION_SERIES_PATTERN, re.ASCII)
 _RELEASE = re.compile(
     rf"{_VERSION_COMPONENT_PATTERN}\.{_VERSION_COMPONENT_PATTERN}\.{_VERSION_COMPONENT_PATTERN}", re.ASCII
 )
-# The pinned version lives in exactly one line of the workflow; capture its
-# halves so a rewrite cannot disturb the quoting or indentation around it.
+# The pinned version lives in exactly one line of the workflow. The head and
+# tail groups capture the text on either side of the series, so a rewrite
+# replaces only the series and leaves the quoting and indentation intact.
 _PINNED_VERSION_KEY = re.compile(r"^  PYTHON_VERSION[ \t]*:", re.MULTILINE | re.ASCII)
 _PINNED_VERSION_LINE = rf'(?P<head>  PYTHON_VERSION: ")(?P<series>{_VERSION_SERIES_PATTERN})(?P<tail>")'
 _PINNED_VERSION = re.compile(rf"^{_PINNED_VERSION_LINE}$", re.MULTILINE)
@@ -295,7 +297,7 @@ def _decode_json(raw: bytes, url: str) -> object:
 
 
 def _default_fetch(url: str) -> bytes:
-    """Fetch bytes with the sync module's shared HTTP client."""
+    """Fetch bytes with the sources module's shared HTTP client (``sources._fetch_bytes``)."""
     return sources._fetch_bytes(url)
 
 
@@ -464,7 +466,7 @@ def render_report(decision: Decision, checked_at: str) -> str:
         lines.append("Only the Python version changes; no script, test or database file is touched.")
         lines.append("Support is read from each tool's own PyPI metadata and is shown for review only.")
     else:
-        lines.append("No pull request opened. Will check again next month.")
+        lines.append("No pull request opened. The next check runs next month.")
     return "\n".join(lines) + "\n"
 
 
@@ -574,24 +576,33 @@ def build_parser() -> argparse.ArgumentParser:
         help="compare two sync reports instead of checking versions; differences exit 1",
     )
     parser.add_argument(
-        "-q", "--quiet", action="store_true", help="suppress informational logs; errors and diffs still print"
+        "-q",
+        "--quiet",
+        action="store_true",
+        help="suppress informational logs and warnings; errors and diffs still print",
     )
     return parser
 
 
-def _read_bounded_bytes(path: Path, max_bytes: int | None = None) -> bytes:
-    """Read a bounded regular input file, refusing FIFOs and other special files."""
+def _read_bounded_bytes(path: Path, max_bytes: int | None = None, *, reported_limit: int | None = None) -> bytes:
+    """Read a bounded regular input file, refusing FIFOs and other special files.
+
+    ``max_bytes`` is the read cap. ``reported_limit`` is the limit named in the
+    error message; it defaults to ``max_bytes`` and differs only when a caller
+    allows one extra byte for the read itself.
+    """
     if max_bytes is None:
         max_bytes = MAX_CONFIG_BYTES
+    limit = max_bytes if reported_limit is None else reported_limit
     try:
         raw = read_bounded_regular_file(path, max_bytes)
     except (OSError, ValueError) as exc:
         raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
     if len(raw) > max_bytes:
-        if max_bytes % (1024 * 1024) == 0:
-            message = size_limit_message(display_path(path), max_bytes)
+        if limit % (1024 * 1024) == 0:
+            message = size_limit_message(display_path(path), limit)
         else:
-            message = f"{display_path(path)} is larger than the {max_bytes:,}-byte safety limit"
+            message = f"{display_path(path)} is larger than the {limit:,}-byte safety limit"
         raise SyncError(message)
     return raw
 
@@ -621,7 +632,7 @@ def _read_report(path: Path) -> str:
     a trailing newline when a last-resort truncation omitted it, so accept that
     one framing byte while still rejecting larger comparison inputs.
     """
-    raw = _read_bounded_bytes(path, MAX_REPORT_BYTES + 1)
+    raw = _read_bounded_bytes(path, MAX_REPORT_BYTES + 1, reported_limit=MAX_REPORT_BYTES)
     if len(raw) > MAX_REPORT_BYTES and not raw.endswith(b"\n"):
         raise SyncError(f"{display_path(path)} is larger than the {MAX_REPORT_BYTES:,}-byte safety limit")
     return _decode_utf8_input(path, raw)
@@ -698,8 +709,8 @@ def run(args: argparse.Namespace, fetch: Fetch = _default_fetch) -> int:
 
     if args.write and decision.target is not None:
         updated = rewrite_version(workflow_text, decision.target)
-        # Atomic rename, the same way the sync writes the workflow's other
-        # files: a crash must not leave the repo's runtime pin truncated.
+        # Atomic rename, the same way the sync writes its database and snapshot:
+        # a crash must not leave the workflow file truncated.
         sync._write_atomically(args.workflow, updated.encode("utf-8"))
         LOGGER.info("Pinned %s in %s.", decision.target, display_path(args.workflow))
 

@@ -182,8 +182,7 @@ class SnapshotSizeAndPrivacyTests(unittest.TestCase):
                 repository="owner/repo",
                 origin="human",
             )
-        self.assertIn("cannot be read as-is", body)
-        self.assertIn("safety limit", body)
+        self.assertIn("the latest snapshot is larger than the", body)
         self.assertIn("- Reply `/restore` to restore the previous snapshot", body)
         self.assertNotIn("- Reply `/approve` to accept", body)
 
@@ -230,12 +229,22 @@ class ParseCommandsTests(unittest.TestCase):
 
     def test_command_after_prose_on_its_own_line_is_an_instruction(self):
         self.assertEqual(parse_instructions("Checked the diff with the uploader.\n/restore"), (True, False))
-        self.assertEqual(parse_instructions("ok\n/approve, run it"), (False, True))
+        self.assertEqual(parse_instructions("ok\n/approve"), (False, True))
 
-    def test_emphasis_and_list_markers_still_count(self):
-        self.assertEqual(parse_instructions("**/restore**"), (True, False))
-        self.assertEqual(parse_instructions("- /approve"), (False, True))
-        self.assertEqual(parse_instructions("  /restore"), (True, False))
+    def test_a_command_must_be_the_only_text_on_its_line(self):
+        self.assertEqual(parse_instructions("/approve, run it"), (False, False))
+        self.assertEqual(parse_instructions("/restore please"), (False, False))
+        self.assertEqual(parse_commands("/restore please"), (True, False))
+
+    def test_surrounding_whitespace_is_allowed(self):
+        self.assertEqual(parse_instructions("  /restore  "), (True, False))
+        self.assertEqual(parse_instructions("\t/approve\r\n"), (False, True))
+
+    def test_emphasis_list_markers_and_quotes_do_not_make_an_instruction(self):
+        self.assertEqual(parse_instructions("**/restore**"), (False, False))
+        self.assertEqual(parse_instructions("- /approve"), (False, False))
+        self.assertEqual(parse_instructions("- > /restore"), (False, False))
+        self.assertEqual(parse_instructions("> /restore"), (False, False))
 
     def test_quoted_lines_are_never_instructions_or_mentions(self):
         # GitHub's "quote reply" inserts the bot's own text; answering below it
@@ -255,12 +264,15 @@ class ParseCommandsTests(unittest.TestCase):
 
 
 class IsAuthorizedTests(unittest.TestCase):
-    def test_owner_member_and_collaborator_count(self):
+    def test_only_the_owner_counts(self):
         self.assertTrue(is_authorized("OWNER"))
-        self.assertTrue(is_authorized("MEMBER"))
-        self.assertTrue(is_authorized("COLLABORATOR"))
         self.assertTrue(is_authorized("owner"))
-        self.assertTrue(is_authorized("  MEMBER  "))
+        self.assertTrue(is_authorized("  OWNER  "))
+
+    def test_members_and_collaborators_do_not_count(self):
+        self.assertFalse(is_authorized("MEMBER"))
+        self.assertFalse(is_authorized("COLLABORATOR"))
+        self.assertFalse(is_authorized("  MEMBER  "))
 
     def test_other_associations_do_not_count(self):
         self.assertFalse(is_authorized("CONTRIBUTOR"))
@@ -270,7 +282,7 @@ class IsAuthorizedTests(unittest.TestCase):
 
     def test_bot_author_never_counts(self):
         self.assertFalse(is_authorized("OWNER", "github-actions[bot]"))
-        self.assertFalse(is_authorized("MEMBER", "dependabot[bot]"))
+        self.assertFalse(is_authorized("OWNER", "dependabot[bot]"))
         self.assertTrue(is_authorized("OWNER", "maintainer"))
 
 
@@ -337,6 +349,24 @@ class ClassifyPushTests(unittest.TestCase):
         """A named human author is the case the review issue exists for."""
         named = human_commit(modified=[SNAPSHOT_PATH])
         self.assertEqual(self.classify(push_payload(commits=[named])), "human")
+
+    def test_a_commit_list_at_github_maximum_is_unverifiable(self):
+        """A full commit array may hide a human commit, so it cannot prove a bot update.
+
+        GitHub's push webhook holds at most 2048 commits and carries no total count.
+        At that length the list may have been cut short, so visible bot commits
+        say nothing about commits that were left out. Below the maximum, the same
+        list is judged on its own commits.
+        """
+        cap = snapshot_review.MAX_PUSH_COMMITS
+        full_of_bot_commits = push_payload(commits=[bot_commit()] * cap)
+        origin, reason = snapshot_review.classify_push_detail(
+            full_of_bot_commits, snapshot_path=SNAPSHOT_PATH, before=SHA_A, after=SHA_B
+        )
+        self.assertEqual(origin, "unverifiable")
+        self.assertIn(f"{cap:,}", reason)
+        below_maximum = push_payload(commits=[bot_commit()] * (cap - 2) + [human_commit()])
+        self.assertEqual(self.classify(below_maximum), "human")
 
     def test_payload_that_disagrees_with_the_step_inputs_is_unverifiable(self):
         """The event file and the step inputs must describe the same push.
@@ -768,14 +798,22 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertIn("Before approving: If players were removed", body)
         self.assertIn("If the snapshot changes again, this issue will be updated", body)
         self.assertIn("If you manually restore the exact previous snapshot", body)
-        self.assertIn("Added since the previous snapshot: 1 SteamID", body)
-        self.assertIn("Removed since the previous snapshot: 1 SteamID", body)
-        self.assertIn("`[U:1:3]`", body)
-        self.assertIn("`[U:1:1]`", body)
+        self.assertIn("- Reply `/restore`", body)
+        self.assertIn("- Reply `/approve`", body)
+        self.assertNotIn("Added since the previous snapshot", body)
+        self.assertNotIn("`[U:1:3]`", body)
+        self.assertNotIn("`[U:1:1]`", body)
         self.assertIn(render_marker(SHA_A, SHA_B), body)
-        self.assertIn("closed and its branch deleted", body)
+        self.assertIn("tries to close every open bot pull request and delete its branch", body)
+        self.assertIn(
+            "The bot closes those pull requests about 45 to 50 seconds after an edit reaches the default branch. "
+            "A merge or a deliberate branch restore clicked before then still succeeds, so wait for the close "
+            "before merging.",
+            body,
+        )
+        self.assertNotIn("was closed", body)
 
-    def test_issue_tells_the_maintainer_the_command_starts_a_line(self):
+    def test_issue_offers_each_command_as_its_own_bullet(self):
         human = render_issue_body(
             previous_bytes=snapshot_bytes("[U:1:1]"),
             current_bytes=snapshot_bytes("[U:1:2]"),
@@ -784,7 +822,7 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("on a line of its own", human)
+        self.assertIn("- Reply `/approve`", human)
         unverifiable = render_issue_body(
             previous_bytes=None,
             current_bytes=snapshot_bytes("[U:1:2]"),
@@ -793,7 +831,7 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="unverifiable",
         )
-        self.assertIn("on a line of its own", unverifiable)
+        self.assertIn("- Reply `/approve`", unverifiable)
         self.assertIn("Please choose one", render_comment("both"))
         self.assertIn("line of its own", render_comment("both"))
 
@@ -843,12 +881,11 @@ class RenderIssueBodyTests(unittest.TestCase):
         )
         self.assertIn("Reply `/restore`", body)
         self.assertNotIn("Reply `/approve` to accept", body)
-        self.assertIn("`/approve` is not available while the latest snapshot cannot be read as-is.", body)
-        self.assertIn("Latest snapshot error:", body)
+        self.assertIn("`/approve` is not offered because the latest snapshot is not valid JSON (line 1, column", body)
         self.assertIn("not valid JSON", body)
         # One offer per command: an unreadable snapshot must not repeat the restore line.
         self.assertEqual(body.count("- Reply `/restore` to restore the previous snapshot"), 1)
-        self.assertIn("1 usable SteamID\n", body)
+        self.assertNotIn("usable SteamID", body)
         self.assertNotIn("1 usable SteamIDs", body)
 
     def test_unverifiable_never_claims_human_and_never_offers_restore(self):
@@ -862,10 +899,63 @@ class RenderIssueBodyTests(unittest.TestCase):
         )
         self.assertIn("I can't verify this change. The bot is paused.", body)
         self.assertNotIn("changed outside a verified bot update", body)
-        self.assertIn("cannot be safely identified. Please investigate rather than guessing.", body)
+        self.assertIn("cannot be identified. Please investigate rather than guessing.", body)
         self.assertNotIn("Reply `/restore`", body)
         self.assertIn("Reply `/approve`", body)
         self.assertNotIn("If you manually restore the exact previous snapshot", body)
+
+    def test_next_step_is_shown_only_when_neither_command_is_offered(self):
+        edit = "Next step: Edit the latest snapshot file so it can be read. Each change to the file updates this issue."
+        add_back = "Next step: Add the latest snapshot file back so it can be read. Each change to the file updates this issue."
+        cases = {
+            "both readable": (snapshot_bytes("[U:1:1]"), snapshot_bytes("[U:1:2]"), None),
+            "latest unreadable": (snapshot_bytes("[U:1:1]"), b"not json", None),
+            "previous unreadable": (None, snapshot_bytes("[U:1:2]"), None),
+            "previous missing, latest unreadable": (None, b"not json", edit),
+            "previous missing, latest missing": (None, None, add_back),
+        }
+        for origin in ("human", "unverifiable"):
+            for name, (previous, current, expected) in cases.items():
+                with self.subTest(origin=origin, case=name):
+                    body = render_issue_body(
+                        previous_bytes=previous,
+                        current_bytes=current,
+                        restore_sha=SHA_A,
+                        latest_sha=SHA_B,
+                        repository="owner/repo",
+                        origin=origin,
+                    )
+                    if expected is None:
+                        self.assertNotIn("Next step:", body)
+                    else:
+                        self.assertIn("Neither command is offered:", body)
+                        self.assertIn(expected + "\n\n", body)
+                        other = add_back if expected == edit else edit
+                        self.assertNotIn(other, body)
+
+    def test_before_approving_needs_an_approvable_latest_snapshot(self):
+        # /approve is offered only when the latest snapshot can be read.
+        cases = {
+            "latest unreadable": (snapshot_bytes("[U:1:1]"), b"not json", False),
+            "both unreadable": (None, b"not json", False),
+            "previous unreadable": (None, snapshot_bytes("[U:1:2]"), True),
+        }
+        for name, (previous, current, approvable) in cases.items():
+            with self.subTest(case=name):
+                body = render_issue_body(
+                    previous_bytes=previous,
+                    current_bytes=current,
+                    restore_sha=SHA_A,
+                    latest_sha=SHA_B,
+                    repository="owner/repo",
+                    origin="human",
+                )
+                self.assertEqual("Before approving:" in body, approvable)
+                self.assertEqual(
+                    "If the snapshot changes again, this issue will be updated" in body,
+                    approvable or previous is not None,
+                )
+                self.assertEqual("manually restore the exact previous snapshot" in body, previous is not None)
 
     def test_unverifiable_with_a_readable_previous_still_offers_restore(self):
         # Live defect (master, 2026-12-13): issues #28 and #30 both said the
@@ -882,7 +972,7 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertIn("- Reply `/restore` to restore the previous snapshot and run a fresh sync.", body)
         self.assertIn("Reply `/approve`", body)
         self.assertIn("What is unknown is who made the change", body)
-        self.assertNotIn("cannot be safely identified. Please investigate", body)
+        self.assertNotIn("cannot be identified. Please investigate", body)
         self.assertNotIn("changed outside a verified bot update", body)
         self.assertNotIn("If you manually restore the exact previous snapshot", body)
 
@@ -924,6 +1014,24 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertNotIn("`", reasons[0])
         self.assertIn("line one line 'two'", reasons[0])
 
+    def test_origin_reason_ends_with_exactly_one_period(self):
+        for reason, expected in (
+            ("the push payload was not readable", "Why this is unverifiable: the push payload was not readable.\n"),
+            ("the push payload was not readable.", "Why this is unverifiable: the push payload was not readable.\n"),
+        ):
+            with self.subTest(reason=reason):
+                body = render_issue_body(
+                    previous_bytes=snapshot_bytes("[U:1:1]"),
+                    current_bytes=snapshot_bytes("[U:1:2]"),
+                    restore_sha=SHA_A,
+                    latest_sha=SHA_B,
+                    repository="owner/repo",
+                    origin="unverifiable",
+                    origin_reason=reason,
+                )
+                self.assertIn(expected, body)
+                self.assertNotIn("..\n", body)
+
     def test_blank_origin_reason_adds_no_line(self):
         for reason in ("", "   ", "\n\t"):
             with self.subTest(reason=reason):
@@ -949,7 +1057,8 @@ class RenderIssueBodyTests(unittest.TestCase):
         )
         self.assertNotIn("Reply `/restore`", body)
         self.assertNotIn("Reply `/approve`", body)
-        self.assertIn("Latest snapshot: cannot be read as-is", body)
+        self.assertIn("Neither command is offered:", body)
+        self.assertIn("the latest snapshot is not valid JSON", body)
 
     def test_previous_unreadable_human_shows_previous_error(self):
         body = render_issue_body(
@@ -960,8 +1069,7 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("Previous snapshot: cannot be safely identified", body)
-        self.assertIn("Previous snapshot error:", body)
+        self.assertIn("`/restore` is not offered because the previous snapshot ", body)
         self.assertNotIn("Reply `/restore`", body)
 
     def test_both_unreadable_shows_both_errors(self):
@@ -973,10 +1081,10 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("Previous snapshot error:", body)
-        self.assertIn("Latest snapshot error:", body)
+        self.assertIn("Neither command is offered: the previous snapshot ", body)
+        self.assertIn("and the latest snapshot ", body)
 
-    def test_unusable_rows_are_reported_without_claiming_manual_mistake(self):
+    def test_unusable_rows_are_not_listed_in_the_issue_body(self):
         body = render_issue_body(
             previous_bytes=b'{"players": [{"steamid": "bogus"}, {"steamid": "[U:1:1]"}]}',
             current_bytes=snapshot_bytes("[U:1:1]"),
@@ -985,11 +1093,11 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("Unusable ID in the previous snapshot: 1", body)
-        self.assertIn("does not assume an unusable ID was a manual mistake", body)
-        self.assertIn("upstream itself may have supplied it", body)
+        self.assertNotIn("Unusable", body)
+        self.assertNotIn("bogus", body)
+        self.assertNotIn("upstream itself may have supplied it", body)
 
-    def test_long_id_lists_are_bounded_with_overflow_note(self):
+    def test_long_id_lists_are_not_copied_into_the_body(self):
         previous = snapshot_bytes(*[f"[U:1:{number}]" for number in range(1, 30)])
         current = snapshot_bytes("[U:1:1]")
         body = render_issue_body(
@@ -1000,7 +1108,8 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("more (see the comparison link for the full list)", body)
+        self.assertNotIn("`[U:1:", body)
+        self.assertIn("comparison link", body)
 
     def test_invalid_repository_omits_comparison_link(self):
         body = render_issue_body(
@@ -1023,7 +1132,7 @@ class RenderIssueBodyTests(unittest.TestCase):
             origin="human",
         )
         self.assertNotIn("comparison link", body)
-        self.assertIn("`unknown`", body)
+        self.assertNotIn("`bad`", body)
 
     def test_only_the_latest_snapshot_unreadable_blames_the_latest_only(self):
         body = render_issue_body(
@@ -1034,11 +1143,8 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("- Previous snapshot: 1 usable SteamID", body)
-        self.assertIn("- Latest snapshot: cannot be read as-is", body)
-        self.assertIn("- Latest snapshot error:", body)
-        self.assertNotIn("Previous snapshot: cannot be safely identified", body)
-        self.assertIn("`/approve` is not available while the latest snapshot cannot be read as-is.", body)
+        self.assertIn("`/approve` is not offered because the latest snapshot ", body)
+        self.assertNotIn("`/restore` is not offered", body)
         self.assertNotIn("Reply `/approve`", body)
 
     def test_only_the_previous_snapshot_unreadable_blames_the_previous_only(self):
@@ -1050,10 +1156,8 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="unverifiable",
         )
-        self.assertIn("- Previous snapshot: cannot be safely identified", body)
-        self.assertIn("- Previous snapshot error:", body)
-        self.assertIn("- Latest snapshot: 1 usable SteamID", body)
-        self.assertNotIn("Latest snapshot: cannot be read as-is", body)
+        self.assertIn("`/restore` is not offered because the previous snapshot ", body)
+        self.assertNotIn("`/approve` is not offered", body)
 
     def test_both_snapshots_unreadable_withholds_approve(self):
         body = render_issue_body(
@@ -1064,8 +1168,8 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="unverifiable",
         )
-        self.assertIn("- Previous snapshot error:", body)
-        self.assertIn("- Latest snapshot error:", body)
+        self.assertIn("Neither command is offered: the previous snapshot ", body)
+        self.assertIn("and the latest snapshot ", body)
         self.assertIn("Please investigate rather than guessing.", body)
         self.assertNotIn("Reply `/approve`", body)
         self.assertNotIn("Reply `/restore`", body)
@@ -1081,9 +1185,164 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("- Previous snapshot: cannot be safely identified", body)
-        self.assertIn("- Previous snapshot error: `the previous snapshot is missing`", body)
-        self.assertIn("- Latest snapshot: 1 usable SteamID", body)
+        self.assertIn(
+            "`/restore` is not offered because the previous snapshot does not exist at the restore point.", body
+        )
+        self.assertNotIn("could not be found", body)
+
+        neither = render_issue_body(
+            previous_bytes=None,
+            current_bytes=b"not json",
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertIn(
+            "Neither command is offered: the previous snapshot does not exist at the restore point, and the latest "
+            "snapshot is not valid JSON",
+            neither,
+        )
+
+    def test_unverifiable_names_the_real_state_of_a_known_restore_point(self):
+        """With a restore point, the sentence says whether the file is missing or unreadable there."""
+        unreadable = render_issue_body(
+            previous_bytes=b"not json",
+            current_bytes=snapshot_bytes("[U:1:1]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+        )
+        self.assertIn("The previous snapshot at the restore point cannot be read.", unreadable)
+        self.assertNotIn("cannot be identified", unreadable)
+
+        missing = render_issue_body(
+            previous_bytes=None,
+            current_bytes=snapshot_bytes("[U:1:1]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+        )
+        self.assertIn(
+            "`/restore` is not offered because the previous snapshot does not exist at the restore point.", missing
+        )
+        self.assertEqual(missing.count("does not exist at the restore point"), 1)
+        self.assertLess(
+            missing.index("`/restore` is not offered"), missing.index("Please investigate rather than guessing.")
+        )
+        self.assertNotIn("cannot be identified", missing)
+
+    def test_a_failed_restore_read_is_not_reported_as_a_missing_file(self):
+        """A failed fetch proves nothing about the file, so the issue must not say it is absent."""
+        for origin in ("human", "unverifiable"):
+            body = render_issue_body(
+                previous_bytes=None,
+                current_bytes=snapshot_bytes("[U:1:1]"),
+                restore_sha=SHA_A,
+                latest_sha=SHA_B,
+                repository="owner/repo",
+                origin=origin,
+                previous_unavailable=True,
+            )
+            self.assertNotIn("does not exist", body, origin)
+            self.assertIn(
+                "`/restore` is not offered because the previous snapshot at the restore point cannot be read.",
+                body,
+                origin,
+            )
+        unverifiable = render_issue_body(
+            previous_bytes=None,
+            current_bytes=snapshot_bytes("[U:1:1]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+            previous_unavailable=True,
+        )
+        self.assertIn("The previous snapshot at the restore point cannot be read. Please investigate", unverifiable)
+
+    def test_unverifiable_body_has_no_double_blank_line(self):
+        """Each opening sentence adds its own separator, so no branch leaves two blank lines behind."""
+        for kwargs in (
+            {"previous_bytes": None},
+            {"previous_bytes": None, "origin_reason": "the fetch failed"},
+            {"previous_bytes": None, "previous_unavailable": True},
+            {"previous_bytes": b"not json"},
+        ):
+            body = render_issue_body(
+                current_bytes=snapshot_bytes("[U:1:1]"),
+                restore_sha=SHA_A,
+                latest_sha=SHA_B,
+                repository="owner/repo",
+                origin="unverifiable",
+                **kwargs,
+            )
+            self.assertNotIn("\n\n\n", body, kwargs)
+
+    def test_an_unknown_restore_point_is_not_reported_as_unreadable(self):
+        """Without a valid restore SHA nothing was read, so the flag must not say "cannot be read"."""
+        for restore_sha in (None, "abc123"):
+            body = render_issue_body(
+                previous_bytes=None,
+                current_bytes=snapshot_bytes("[U:1:1]"),
+                restore_sha=restore_sha,
+                latest_sha=SHA_B,
+                repository="owner/repo",
+                origin="unverifiable",
+                previous_unavailable=True,
+            )
+            self.assertIn("because the restore point is unknown.", body, restore_sha)
+            self.assertNotIn("cannot be read", body, restore_sha)
+            self.assertNotIn("does not exist", body, restore_sha)
+
+    def test_previous_unavailable_flag_reaches_the_parser(self):
+        """The workflow passes the flag through an array, so the parser must accept it by name."""
+        args = snapshot_review.build_parser().parse_args(
+            [
+                "compare",
+                "--previous",
+                "previous.json",
+                "--current",
+                "current.json",
+                "--restore-sha",
+                SHA_A,
+                "--latest-sha",
+                SHA_B,
+                "--repo",
+                "owner/repo",
+                "--origin",
+                "human",
+                "--output",
+                "body.md",
+                "--previous-unavailable",
+            ]
+        )
+        self.assertTrue(args.previous_unavailable)
+
+    def test_no_restore_point_is_named_as_unknown_not_as_a_missing_file(self):
+        """Without a restore point the previous file was never looked up, so it is not called missing."""
+        body = render_issue_body(
+            previous_bytes=None,
+            current_bytes=snapshot_bytes("[U:1:1]"),
+            restore_sha=None,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+        )
+        self.assertIn("`/restore` is not offered because the restore point is unknown.", body)
+        self.assertNotIn("could not be found", body)
+
+        body = render_issue_body(
+            previous_bytes=None,
+            current_bytes=b"not json",
+            restore_sha=None,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="unverifiable",
+        )
+        self.assertIn("Neither command is offered: the restore point is unknown, and the latest snapshot ", body)
 
     def test_large_change_stays_inside_the_github_issue_body_limit(self):
         """GitHub rejects an issue body over 65,536 characters, which would strand the run."""
@@ -1097,10 +1356,8 @@ class RenderIssueBodyTests(unittest.TestCase):
             repository="owner/repo",
             origin="human",
         )
-        self.assertIn("Previous snapshot: 6,000 usable SteamIDs", body)
-        self.assertIn("Added since the previous snapshot: 5,000 SteamIDs", body)
-        self.assertIn("Removed since the previous snapshot: 5,000 SteamIDs", body)
-        self.assertIn(", and 4,980 more (see the comparison link for the full list)", body)
+        self.assertNotIn("usable SteamIDs", body)
+        self.assertNotIn("Added since the previous snapshot", body)
         self.assertLess(len(body), 65_536)
 
 
@@ -1119,11 +1376,22 @@ class RenderCommentTests(unittest.TestCase):
             "stale_pr",
             "restore_body",
             "investigate",
+            "investigate_latest",
         ):
             with self.subTest(kind=kind):
                 text = render_comment(kind, error="broken", pr_url="https://example.invalid/pr/1")
                 self.assertTrue(text.endswith("\n"))
                 self.assertGreater(len(text), 10)
+
+    def test_investigate_names_the_snapshot_whose_identifier_is_bad(self):
+        previous = render_comment("investigate")
+        latest = render_comment("investigate_latest")
+        self.assertIn("The previous snapshot cannot be identified.", previous)
+        self.assertNotIn("latest", previous)
+        self.assertIn("The latest snapshot cannot be identified.", latest)
+        self.assertNotIn("previous", latest)
+        for text in (previous, latest):
+            self.assertIn("Please investigate rather than guessing; the bot stays paused.", text)
 
     def test_unauthorized_and_both_wording(self):
         self.assertIn("Only an authorized maintainer", render_comment("unauthorized"))
@@ -1226,7 +1494,7 @@ class ClassifyCommandTests(unittest.TestCase):
     def test_approve_when_readable_and_fresh(self):
         decision = classify_command(
             body="/APPROVE",
-            association="MEMBER",
+            association="OWNER",
             author="maintainer",
             current_bytes=self.current,
             latest_bytes=self.latest,
@@ -1236,12 +1504,25 @@ class ClassifyCommandTests(unittest.TestCase):
     def test_restore_when_fresh(self):
         decision = classify_command(
             body="/restore",
-            association="COLLABORATOR",
+            association="OWNER",
             author="maintainer",
             current_bytes=self.current,
             latest_bytes=self.latest,
         )
         self.assertEqual(decision.decision, "restore")
+
+    def test_members_and_collaborators_are_unauthorized(self):
+        for association in ("MEMBER", "COLLABORATOR"):
+            for body in ("/restore", "/approve"):
+                with self.subTest(association=association, body=body):
+                    decision = classify_command(
+                        body=body,
+                        association=association,
+                        author="maintainer",
+                        current_bytes=self.current,
+                        latest_bytes=self.latest,
+                    )
+                    self.assertEqual(decision.decision, "unauthorized")
 
 
 SOURCE = Path(snapshot_review.__file__).read_text(encoding="utf-8")
