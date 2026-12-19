@@ -2066,7 +2066,8 @@ class RepositoryDataTests(unittest.TestCase):
     # rules.garou3299.json is deliberately outside these repository-data checks.
     # It belongs to TF2BD's detector, not this sync, so this tool's formatting
     # rules must not make its edits fail. README.md and the Dependabot config
-    # are also not read by tests. pyproject.toml is a separate, optional input
+    # are not checked for repository data or formatting; the US-English scan
+    # reads their text. pyproject.toml is a separate, optional input
     # to the monthly version-check integration test described above.
 
     # Redaction patterns and public refusal messages are shared across

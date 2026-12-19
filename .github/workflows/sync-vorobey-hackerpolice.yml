@@ -63,8 +63,9 @@ on:
       - "playerlist.garou3299.json"
       - "rules.garou3299.json"
       - "snapshot/playerlist.vorobey-hackerpolice.json"
-      # rules.garou3299.json and the Dependabot config are not read by tests,
-      # but changes to data or dependency tooling still run the checks.
+      # rules.garou3299.json is not read by tests. The Dependabot config is read
+      # only by the US-English scan, but changes to data or dependency tooling
+      # still run the checks.
       # pyproject.toml, which pins the CI tools, is also read by the dependency
       # install. Two tests read it when it is present: one in
       # tests/test_python_version_check.py, which skips when it is absent, and one
