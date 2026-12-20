@@ -2062,7 +2062,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotIn("URL_SECRET", str(caught.exception))
 
     def test_tls_failures_are_retried_and_not_mislabeled_as_malformed_urls(self):
-        """SSLError inherits ValueError, but a TLS failure is a network error.
+        """SSLCertVerificationError inherits ValueError, but a TLS failure is a network error.
 
         urllib wraps certificate-verification failures in URLError. Treating
         every ValueError reason as a malformed URL bypasses the retry path and
