@@ -962,9 +962,9 @@ class WorkflowContractTests(unittest.TestCase):
     def test_a_new_job_cannot_inherit_a_write_token(self):
         """Workflow-level permissions default to empty; jobs opt in individually.
 
-        The previous workflow granted ``contents: read`` globally, which any
-        future job would silently inherit (and which is the wrong reading of
-        "read-only": it still exposes a token). ``permissions: {}`` makes every
+        A workflow-level ``contents: read`` would be silently inherited by any
+        future job, and calling that "read-only" is misleading: the token still
+        exists. ``permissions: {}`` makes every
         job's grants explicit. The checks job requests read access; the sync job
         requests the write permissions needed for publishing.
         """
