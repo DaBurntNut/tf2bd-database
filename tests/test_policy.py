@@ -707,8 +707,9 @@ class MalformedProofTests(unittest.TestCase):
         """Ensure ``demote()`` discards non-list proof fields without iterating them.
 
         ``validate()`` refuses such a file before a real run reaches here, but
-        ``demote`` is exported and the docstring promises this: without the
-        guard an int proof raised TypeError and a dict proof iterated its keys.
+        ``demote`` is exported, and ``_filter_racist_proofs`` promises this for
+        the proofs it filters. Without the guard, an int proof raised TypeError
+        and a dict proof iterated its keys.
         """
         for proof in (5, 5.5, {"a": 1}, "a string", None, True):
             with self.subTest(proof=proof):
