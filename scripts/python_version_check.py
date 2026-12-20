@@ -464,7 +464,9 @@ def render_report(decision: Decision, checked_at: str) -> str:
     lines.append("")
     if decision.target is not None:
         lines.append("Only the Python version changes; no script, test or database file is touched.")
-        lines.append("Support is read from each tool's own PyPI metadata and is shown for review only.")
+        lines.append(
+            "Support comes from each tool's PyPI support classifiers; the table above shows the evidence for review."
+        )
     else:
         lines.append("No pull request opened. The next check runs next month.")
     return "\n".join(lines) + "\n"
@@ -489,7 +491,9 @@ def _invisible_difference(old_text: str, new_text: str) -> list[str]:
     """Describe a text difference when ``splitlines`` produces an empty diff.
 
     Line splitting can discard a differing line separator or trailing newline,
-    so the character offset and nearby text are reported as a fallback.
+    so the character offset and nearby text are reported as a fallback. The
+    caller passes only texts that differ; equal texts would be reported as a
+    difference at the end of the shared text.
     """
     pair = (old_text, new_text)
     offset = next((index for index, (a, b) in enumerate(zip(*pair, strict=False)) if a != b), min(map(len, pair)))
