@@ -1147,12 +1147,12 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         self.assertIn("&lt;b&gt;this&lt;/b&gt;", report)  # Render it literally, not as HTML.
 
     def test_the_table_and_the_running_text_share_one_escape_policy(self):
-        """Use one escape map for table cells and running text.
+        """Derive table-cell and running-text escaping from one base map.
 
         Separate hand-maintained maps can diverge, leaving one display context
         vulnerable to an entity reference that the other context escapes.
-        Both policies are now derived from the same map; this test pins that
-        shared source of escaping rules.
+        Table cells add only the pipe escape on top of the shared base, and
+        this test pins that base as the source of the escaping rules.
         """
         for character, replacement in report_module._ESCAPES.items():
             with self.subTest(character=character):
