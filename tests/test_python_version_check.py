@@ -1204,10 +1204,10 @@ class FailureToWriteTests(_support.TempDirTestCase):
     def test_a_path_cannot_forge_a_second_log_line(self):
         """Keep a newline in an operator-supplied path inside one diagnostic line.
 
-        A value such as ``--workflow $'missing.yml\\nerror: Pinned 3.99'``
-        previously split the error message and made the second line look like
-        a separate version-check result. The diagnostic must escape the path
-        instead of printing its newline literally.
+        An unescaped newline in a value such as
+        ``--workflow $'missing.yml\\nerror: Pinned 3.99'`` would make a second
+        line that looks like a separate version-check result. The diagnostic
+        must escape the path instead of printing its newline literally.
         """
         forged = "error: Pinned 3.99 in .github/workflows/sync.yml"
         with self.assertRaises(SyncError) as caught:
@@ -1314,7 +1314,7 @@ class EntryPointTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
-    """The pull-request body is the human-readable upgrade summary."""
+    """The pull-request body is the human-readable proposal or hold report."""
 
     def decide(self, target, candidate="3.14", supported=True):
         verdicts = (checker.ToolVerdict("ruff", "0.17.6", supported), checker.ToolVerdict("mypy", "2.4.1", True))
@@ -1398,14 +1398,13 @@ class RealRepositoryTests(unittest.TestCase):
 
     root = Path(__file__).resolve().parent.parent
 
-    #: The pins file is maintainer-owned and is not read by the sync runtime;
-    #: the monthly version checker does consume it. This integration test
-    #: intentionally validates the real pins through checker.DEFAULT_PYPROJECT
-    #: rather than hard-coding the path, and skips when the file is absent.
-    #: The sync workflow's dependency install still requires project metadata,
-    #: so the skip only keeps this optional assertion from failing on its own.
+    #: The pins file (pyproject.toml) is read by the monthly version checker
+    #: and by the sync workflow's dependency install, but not by the sync
+    #: runtime in scripts/. This test validates the real pins through
+    #: checker.DEFAULT_PYPROJECT rather than a hard-coded path, and it skips
+    #: when the file is absent.
     _PINS = root / checker.DEFAULT_PYPROJECT
-    _NEEDS_PINS = "optional pins-file integration check; project metadata is normally supplied by CI"
+    _NEEDS_PINS = "the pins file is not present, so the optional integration check is skipped"
 
     @unittest.skipUnless(_PINS.is_file(), _NEEDS_PINS)
     def test_every_pinned_tool_is_a_name_and_an_exact_version(self):
@@ -1416,7 +1415,7 @@ class RealRepositoryTests(unittest.TestCase):
                 self.assertRegex(version, r"^\d[\w.]*$")
 
     def test_the_rewrite_leaves_the_real_workflow_otherwise_untouched(self):
-        """One line changes; the file the bot runs from is not reformatted."""
+        """Only the PYTHON_VERSION line changes; every other line keeps its position and text."""
         path = self.root / checker.DEFAULT_WORKFLOW
         original = path.read_text(encoding="utf-8")
         updated = checker.rewrite_version(original, "9.99")

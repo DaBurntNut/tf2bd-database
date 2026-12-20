@@ -183,8 +183,9 @@ class MassDemotionGuardTests(unittest.TestCase):
         The database-relative guard uses the at-risk count as its denominator.
         The fixture includes a non-dict row, an entry without a SteamID, and
         an entry whose attributes are a string rather than a list. These rows
-        must not stop the scan before later valid entries are counted. Mixed-type
-        attribute lists can still be counted by this helper.
+        must not stop the scan before later valid entries are counted. The row
+        with a string-valued ``attributes`` field is not a list, so it is not
+        counted.
         """
         good = [player(f"[U:1:{n}]", ["cheater"]) for n in range(1, 7)]
         junk = ["not an entry", {"attributes": ["cheater"]}, {"steamid": "[U:1:8]", "attributes": "cheater"}]
@@ -862,7 +863,7 @@ class EvidenceTests(unittest.TestCase):
 
 class SyncInvariantTests(unittest.TestCase):
     def test_an_id_listed_upstream_is_never_demoted(self):
-        """`removed_ids` should never contain a still-listed ID; even if a
+        """``removed_ids`` should never contain a still-listed ID; even if a
         caller passes one, sync must not promote and demote it in one run."""
         index = index_of(hackerpolice_entry("[U:1:100]"))
         database = {"players": [player("[U:1:100]", ["racist"])]}
@@ -916,7 +917,7 @@ class MalformedEntryTests(unittest.TestCase):
             "not a dict",
             {"attributes": ["cheater"]},  # Missing SteamID.
             player("nope", ["cheater"]),  # Unusable SteamID.
-            player("[U:1:400]", []),  # Missing attributes.
+            player("[U:1:400]", []),  # Empty attributes list.
             player("[U:1:401]", [1]),  # Non-string attribute.
             player("[U:1:402]", ["suspicious"]),  # Not a cheater.
             player("[U:1:100]", ["cheater"]),  # Only this entry is demoted.
