@@ -660,9 +660,10 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
         if PERCENT_ESCAPE_RE.search(candidate):
             return NESTED_URL_TOO_DEEP
         if redacted:
-            # Show the redacted decoded spelling only when a level of the preview,
-            # raw or decoded, held a credential. A preview with no credential at
-            # any level is shown exactly as the operator wrote it.
+            # Show the final decoded form of the whole preview, redacted, only when a
+            # level of it, raw or decoded, held a credential. Benign parts of that
+            # same preview also appear decoded (``x=%20`` becomes ``x= ``). A preview
+            # with no credential at any level is shown exactly as the operator wrote it.
             return shown
 
     return redact_diagnostic_text(preview)

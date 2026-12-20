@@ -1345,7 +1345,11 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertIn("Neither command is offered: the restore point is unknown, and the latest snapshot ", body)
 
     def test_large_change_stays_inside_the_github_issue_body_limit(self):
-        """GitHub's API reports a 65,536-character maximum for issue text; an oversized body would strand the run."""
+        """The rendered body must stay under 65,536 characters, the bound this test assumes for issue bodies.
+
+        The limit is a conservative assumption, not a value checked against GitHub. An oversized body could be
+        refused, which would strand the run.
+        """
         previous = snapshot_bytes(*[f"[U:1:{i}]" for i in range(1, 6001)])
         current = snapshot_bytes(*[f"[U:1:{i}]" for i in range(5001, 11001)])
         body = render_issue_body(
