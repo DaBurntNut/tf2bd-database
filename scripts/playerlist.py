@@ -115,8 +115,9 @@ MIN_OPAQUE_CREDENTIAL_CHARS = 12
 
 # The declared TF2BD v3 schema is stricter about SteamID spelling than this
 # runtime parser. It accepts legacy and SteamID64 forms for matching, but a
-# stored value in one of those forms can fail schema validation in the editor.
-# Report this mismatch as a warning; the sync can still normalize the ID for matching.
+# legacy STEAM_ string or a SteamID64 string fails the schema's steamid pattern.
+# An integer SteamID64 passes, because the schema also accepts integers.
+# Report the string mismatch as a warning; the sync can still normalize the ID for matching.
 SCHEMA_STEAMID = re.compile(r"\[[A-Za-z]:\d:\d+(?::\d+)?\]", re.ASCII)
 SCHEMA_LAST_SEEN_KEYS = frozenset({"player_name", "time"})
 SCHEMA_ENTRY_KEYS = frozenset({"attributes", "last_seen", "proof", "steamid"})
@@ -157,9 +158,10 @@ NOT_A_REGULAR_FILE = "not a regular file"
 # Diagnostics can contain free-form values, not just URLs. Redact common
 # credential fields and authorization headers even when they appear in prose.
 _DIAGNOSTIC_VALUE_DELIMITERS = frozenset(",;&\r\n\t ")
-# ASCII prose boundaries plus pair separators; compatibility/control separators
-# remain in field candidates so fold_name_for_matching can remove them. A colon
-# may be inside a query key when the following pair separator is ``=``.
+# ASCII prose boundaries plus pair separators. Non-ASCII spaces and other control
+# characters (for example U+00A0, U+2028, U+001F) stay in field candidates so
+# fold_name_for_matching can remove them. A colon may be inside a query key
+# when the following pair separator is ``=``.
 _DIAGNOSTIC_FIELD_DELIMITERS = frozenset("=?:#&;,\t\n\r\v\f ")
 _DIAGNOSTIC_EQUALS_FIELD_DELIMITERS = _DIAGNOSTIC_FIELD_DELIMITERS - {":"}
 _AUTHORIZATION_HEADER = re.compile(r"(?i)(?P<header>\b(?:proxy-)?authorization\s*:\s*)[^\r\n]*", re.ASCII)
@@ -171,10 +173,12 @@ _BEARER_CREDENTIAL = re.compile(
 )
 # Digits and punctuation used as signals that a bearer/basic value is a token.
 _CREDENTIAL_CHARS = re.compile(r"[0-9_\-./+=:~]", re.ASCII)
-# Also sanitize URL userinfo when the generic path formatter is used directly.
+# Find URL prefixes in a preview so a userinfo span that crosses the display cut is
+# omitted rather than shown partially.
 _URL_USERINFO_PREFIX = re.compile(r"(?:https?:/{0,4}|//)", re.IGNORECASE | re.ASCII)
-# The run may contain ``@``, so the match extends to the last delimiter before the
-# authority ends (``/``, ``?``, ``#``, or a break), as ``urlsplit`` reads it.
+# The run may contain ``@``, so the match extends to the last ``@`` before the
+# authority ends at ``/``, ``?``, or ``#``, as ``urlsplit`` reads it. Whitespace,
+# quotes, and angle brackets also end the run, which keeps it inside prose and quoted text.
 _URL_USERINFO_IN_TEXT = re.compile(
     r"(?P<prefix>(?:https?:/{0,4}|//))[^/\s?#<>\"'`]*(?:@|%(?:25)*40)",
     re.IGNORECASE | re.ASCII,
@@ -188,9 +192,9 @@ _HTML_PERCENT_REFERENCE = re.compile(rf"&{_HTML_ENTITY_PREFIX}(?:percnt;?|#0*37;
 # ends the run before the ``@`` and the credential survives -- the same hole
 # ``sources._SPLIT_USERINFO_IN_TEXT`` closes for prose, reached here through
 # the diagnostic preview of an unusable database value (which lands in a
-# public job log). The leading run must exclude break characters; otherwise a
-# blank may match all three adjacent repetitions, and a long run without a
-# closing ``@`` can trigger cubic backtracking.
+# public job log). The leading run must exclude break characters: if it could
+# match a blank, the same blank could be consumed by either the leading run or the
+# separator class, so a long run of blanks with no closing ``@`` takes quadratic time.
 _SPLIT_USERINFO_IN_DIAGNOSTIC = re.compile(
     r"(?P<prefix>(?:https?:/{0,4}|//))[^/@?#<>\"'`\s]*[<>\"'`\s][^/?#]*(?:@|%(?:25)*40)",
     re.IGNORECASE | re.ASCII,
@@ -259,8 +263,8 @@ def _is_secret_field_name(name: str) -> bool:
     if _has_credential_name_marker(name):
         return True
     decoded = _decode_field_name(name)
-    # A known marker is still sensitive when array syntax or other punctuation
-    # makes the value unsuitable as a conventional identifier.
+    # A name whose marker appears only after bounded percent or HTML decoding
+    # (such as ``%70assword``) is still sensitive.
     return decoded is not None and _has_credential_name_marker(decoded)
 
 
@@ -547,7 +551,11 @@ def _redact_bearer_match(match: re.Match[str]) -> str:
 
 
 def _redact_literal_diagnostic_text(value: str) -> str:
-    """Redact the text exactly as written, without decoding any spelling of it."""
+    """Redact the text as written.
+
+    Field names are checked after bounded decoding, but values and other text
+    keep their original spelling.
+    """
     value = _AUTHORIZATION_HEADER.sub(rf"\g<header>{REDACTED}", value)
     value = _BEARER_CREDENTIAL.sub(_redact_bearer_match, value)
     # Drop a blank-split userinfo span whole before the single-token pattern runs.
@@ -652,8 +660,9 @@ def _redact_diagnostic_preview(value: str, limit: int) -> str:
         if PERCENT_ESCAPE_RE.search(candidate):
             return NESTED_URL_TOO_DEEP
         if redacted:
-            # Only prefer the decoded spelling when it is what hid the credential;
-            # a benign encoded path is shown exactly as the operator wrote it.
+            # Show the redacted decoded spelling only when a level of the preview,
+            # raw or decoded, held a credential. A preview with no credential at
+            # any level is shown exactly as the operator wrote it.
             return shown
 
     return redact_diagnostic_text(preview)
@@ -1095,8 +1104,9 @@ def dumps(database: PlayerList) -> str:
     It uses tab indentation, alphabetically sorted keys, ASCII escapes and a
     trailing newline. The checked-in database, ``playerlist.garou3299.json``,
     already uses this format, so serializing its parsed contents without
-    semantic changes reproduces its bytes. Other JSON files, such as the
-    hackerpolice snapshot, are not guaranteed to match.
+    semantic changes reproduces its bytes. Other JSON files may use different
+    formatting: the hackerpolice snapshot is indented with spaces and does not
+    reproduce its bytes.
     """
     return json.dumps(database, indent="\t", sort_keys=True, ensure_ascii=True, allow_nan=False) + "\n"
 
