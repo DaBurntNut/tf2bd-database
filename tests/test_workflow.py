@@ -1603,7 +1603,9 @@ class RepositoryDataTests(unittest.TestCase):
         )
 
     def test_the_actions_output_helpers_are_not_forked(self):
-        """Keep the `$GITHUB_OUTPUT` writers in the two CLIs byte-identical.
+        """Keep the `$GITHUB_OUTPUT` writers in the two CLIs identical as code.
+
+        The comparison uses parsed syntax, so comments and formatting may differ.
 
         ``snapshot_review.py`` and ``sync_vorobey_hackerpolice.py`` each carry a private
         copy of the same two helpers: the one that opens the output file only if it is a
