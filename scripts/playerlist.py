@@ -1348,7 +1348,8 @@ def _check_schema_envelope(database: PlayerList, result: ValidationResult) -> No
     ``authors`` and ``title`` when present. This runtime check intentionally
     tolerates a missing ``$schema`` because it also sees partial in-memory
     databases. The sync-owned file's schema URL is checked separately in the
-    test suite. An extra key, by contrast, is easy to add and overlook.
+    test suite. An extra key is reported, not tolerated, because a key added by
+    hand is easy to overlook, and it still fails the schema.
     """
     if "$schema" in database and not isinstance(database["$schema"], str):
         result.add_warning("'$schema' must be a string in the declared schema")
