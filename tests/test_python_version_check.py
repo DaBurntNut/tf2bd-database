@@ -463,10 +463,11 @@ class BadInputTests(unittest.TestCase):
             checker.pinned_tools(f"[dependency-groups]\nci = [\n{pins}]\n")
 
     def test_exactly_the_maximum_number_of_pins_is_still_allowed(self):
-        """Reject values above the limit while accepting the exact limit.
+        """Accept a pin list of exactly ``MAX_TOOLS`` entries.
 
-        Testing only the rejecting boundary could miss an off-by-one error
-        that rejects a valid pin list at the documented maximum.
+        The test above refuses one entry more. Testing only the rejecting
+        boundary could miss an off-by-one error that rejects a valid pin list
+        at the documented maximum.
         """
         pins = "".join(f'    "tool{index}==1.0",\n' for index in range(checker.MAX_TOOLS))
         tools = checker.pinned_tools(f"[dependency-groups]\nci = [\n{pins}]\n")
@@ -1259,7 +1260,11 @@ class FailureToWriteTests(_support.TempDirTestCase):
             self.assertEqual(checker.run(self.args(), self.fetch), 0)
 
     def test_an_oserror_is_an_exit_code_and_not_a_traceback(self):
-        """Without --compare, the exit mapping is the sync CLI's: 0 / 2 / 130, never a stack trace."""
+        """An OSError from the check is logged and returns exit status 2, not a traceback.
+
+        The sync CLI uses the same mapping. Other exit statuses are covered by
+        the KeyboardInterrupt and SyncError tests.
+        """
         with mock.patch.object(checker, "run", side_effect=OSError(28, "No space left on device")), quiet_logger():
             self.assertEqual(checker.main([]), 2)
 
