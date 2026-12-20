@@ -1984,8 +1984,11 @@ class RepositoryDataTests(unittest.TestCase):
         "greying": "graying",
     }
 
-    #: Text files included in the US-English check: Python sources, the root Markdown, TOML, and dotfiles, the GitHub YAML config directly under .github (including dependabot.yml), and the bot-owned workflow and action files.
-    #: Do not glob workflow directories; they may also contain maintainer-owned files.
+    #: Text files included in the US-English check: Python sources, the root Markdown
+    #: and TOML files, root ``.git*`` dotfiles, the GitHub YAML config directly under
+    #: .github (including dependabot.yml), and the bot-owned workflow and action files.
+    #: Do not glob the workflow directories: a glob would also match any maintainer-owned
+    #: workflow added later, so each bot-owned file is listed by name.
     OWN_SOURCES: ClassVar[tuple[tuple[str, str], ...]] = (
         ("scripts", "*.py"),
         ("tests", "*.py"),
@@ -2043,8 +2046,9 @@ class RepositoryDataTests(unittest.TestCase):
         )
         self.assertGreater(len(paths), 10, "the files this guards have disappeared")
 
-        # The table above spells every British word once, by necessity. Skip
-        # exactly those source lines so the guard cannot flag its own keys.
+        # Each table key is a British spelling, so the table's own lines would
+        # match. Skip exactly those lines by their text so the guard cannot flag
+        # its own keys.
         own_entries = {f'"{british}": "{american}",' for british, american in self.BRITISH_SPELLINGS.items()}
 
         offenders = []
