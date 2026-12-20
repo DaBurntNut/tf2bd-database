@@ -2870,8 +2870,9 @@ class DocumentedLimitsTests(unittest.TestCase):
         # Snapshot-relative threshold: more than 50 removals and more than 20% of the baseline.
         self.assertEqual(sync_module.MASS_DEMOTION_MIN_IDS, 50)
         self.assertEqual(sync_module.MASS_DEMOTION_MAX_FRACTION, 0.2)
-        # The second, database-relative guard: the snapshot dwarfs the database,
-        # so a purge of every tracked cheater stayed under the snapshot rule.
+        # The second, database-relative guard: when the snapshot is large, purging
+        # every tracked cheater can stay under the snapshot-relative rule, so
+        # this guard measures the local loss separately.
         self.assertEqual(sync_module.MASS_DEMOTION_MAX_DATABASE_FRACTION, 0.25)
         self.assertEqual(sync_module.MASS_DEMOTION_MIN_DATABASE_IDS, 5)
         # Steam account IDs are 32-bit; instance identifiers use 20 bits.

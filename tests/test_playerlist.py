@@ -451,7 +451,10 @@ class DocumentHandlingTests(unittest.TestCase):
         self.assertEqual(player_name({}), "")
 
     def test_a_malformed_name_never_prints_python_syntax(self):
-        """Treat unsupported name values as missing instead of formatting their Python representation."""
+        """Treat unsupported name values as missing, and never print their Python representation.
+
+        Integers display as decimal text, or as a placeholder when too large to print.
+        """
         for value in ({"a": 1}, ["x"], 1.5, True, None):
             self.assertEqual(player_name({"last_seen": {"player_name": value}}), "", value)
         self.assertEqual(player_name({"last_seen": {"player_name": 12345}}), "12345")
