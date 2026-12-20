@@ -246,7 +246,7 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         self.assertIn("`--demote`", line)
 
     def test_c0_and_c1_controls_cannot_hide_report_text(self):
-        """Remove ESC, bell, backspace, and C1 CSI controls from untrusted names."""
+        """Replace ESC, bell, backspace, and C1 CSI controls in untrusted names with a space."""
         cases = (
             ("ANSI escape", "\x1b[31mRED\x1b[0m", ("\x1b",), "RED"),
             ("bell and backspace", "good\x07\x08BAD", ("\x07", "\x08"), "good  BAD"),
