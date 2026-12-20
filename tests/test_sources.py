@@ -709,7 +709,7 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertIn("REDACTED", redacted)
 
     def test_percent_encoded_controls_cannot_split_a_sensitive_parameter_name(self):
-        """A URL-decoded line break or zero-width character must not hide `token`."""
+        """A URL-decoded line break, space, or zero-width character must not hide ``token``."""
         for separator in ("%0A", "%0D", "%09", "%20", "%E2%80%8B", "%E2%80%8D", "%250A"):
             with self.subTest(separator=separator):
                 redacted = sources.redact_url(f"https://example.invalid/x?to{separator}ken=ENCODED_NAME_SECRET")
@@ -944,9 +944,10 @@ class SourceFetchTests(unittest.TestCase):
     def test_nested_inspection_refuses_at_exactly_the_depth_limit(self):
         """Depth ``_MAX_NESTED_URL_DEPTH`` is already too deep, not the last allowed step.
 
-        Checked by equality rather than by the absence of the secret: one layer
-        past the limit the credential is stripped anyway, so only the marker
-        itself proves the guard, not the inspection, produced the result.
+        Checked by equality rather than by the absence of the secret: the marker
+        is returned at this depth and at every deeper depth, so only the exact
+        marker shows that the depth check, not an incidental strip, produced the
+        result.
         """
         nested = "https://user:AT_LIMIT_SECRET@client.invalid/callback"
         for _ in range(6):
@@ -1019,7 +1020,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(shown, "https://ok.invalid/p?access_token=REDACTED&ref=main")
 
     def test_userinfo_hidden_in_a_scheme_only_path_is_omitted_whole(self):
-        """``https:user%40host/p`` has no authority, so the ``@`` hides in the path.
+        """``https:user%3AP4SSWORD%40host/path`` has no authority, so the encoded ``@`` hides in the path.
 
         It cannot be shown to be safe, so the whole URL goes rather than a
         tidied-up version that implies it was understood.
@@ -1413,7 +1414,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual("check 'https://corp.invalid", shown)
 
     def test_break_characters_before_userinfo_cannot_cause_catastrophic_backtracking(self):
-        """Use the first whitespace, quote, backtick, or angle bracket as the split point.
+        """The split point is the first whitespace, quote, backtick, or angle bracket.
 
         Run the adversarial inputs in a child process so a regression is
         stopped by the timeout rather than blocking the rest of the suite.
@@ -1824,7 +1825,7 @@ class SourceFetchTests(unittest.TestCase):
     def test_an_empty_list_falls_back_to_the_next_source(self):
         """A mirror answering 200 with an empty list must not stop the chain.
 
-        The nightly run would otherwise die on a stale or broken mirror while a
+        The daily run would otherwise die on a stale or broken mirror while a
         healthy source was still available.
         """
         with tempfile.TemporaryDirectory() as tmp:
@@ -2467,9 +2468,9 @@ class SourceFetchTests(unittest.TestCase):
     def test_the_in_prose_nested_walk_refuses_at_exactly_the_depth_limit(self):
         """The second place the depth limit is enforced, reached from prose.
 
-        ``_redacted_encoded_urls`` is pinned at the same boundary. This is the
-        other guard against the same constant, and one step out it inspects a
-        layer deeper than the limit allows.
+        ``_redact_nested_url``, which prose query values reach, enforces the same
+        depth limit. One step inside the limit the inspection still runs, so the
+        boundary is exact on both sides.
         """
         nested = "https://user:PROSE_AT_LIMIT_SECRET@client.invalid/callback"
         for _ in range(6):
