@@ -2626,7 +2626,7 @@ class SourceFetchTests(unittest.TestCase):
             path.write_bytes(payload)
             document, _, raw = load_first_available_raw([str(path)])
         self.assertEqual(document["players"][0]["steamid"], "[U:1:100]")
-        self.assertEqual(raw, payload)  # The mark survives into the snapshot unchanged.
+        self.assertEqual(raw, payload)  # The UTF-8 BOM survives into the snapshot unchanged.
 
     def test_recognized_non_http_url_schemes_are_not_reported_as_missing_files(self):
         """Known non-HTTP(S) schemes should not masquerade as missing local paths."""
@@ -2809,9 +2809,9 @@ class CredentialVocabularyTests(unittest.TestCase):
                 self.assertFalse(playerlist_module._is_secret_field_name(name))
 
     # Credential names hidden by control/format characters, compatibility
-    # lookalikes, encoding, or punctuation. The soft hyphen was missing from a
-    # hand-written character list, and compatibility forms must fold onto the
-    # ASCII letters they imitate.
+    # lookalikes, encoding, or punctuation. Format characters such as the soft
+    # hyphen must be stripped before matching, and compatibility forms must fold
+    # onto the ASCII letters they imitate.
     DISGUISED_NAMES = (
         ("soft hyphen", "to\u00adken"),
         ("zero-width space", "to\u200bken"),

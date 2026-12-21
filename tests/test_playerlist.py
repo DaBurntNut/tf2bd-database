@@ -958,7 +958,7 @@ class DisplayPathTests(unittest.TestCase):
                 self.assertEqual(display_path(value), value)
 
     def test_an_empty_quoted_value_does_not_shadow_the_real_secret(self):
-        # ``password=''SECRET`` used to redact the empty body and leave SECRET.
+        # An empty quoted value must not hide the secret after it: ``password=''SECRET`` must redact SECRET.
         for value, secret in (
             ("access_token:''EMPTY_QUOTED_SECRET'", "EMPTY_QUOTED_SECRET"),
             ('access_token=""EMPTY_DQUOTED_SECRET"', "EMPTY_DQUOTED_SECRET"),
@@ -1848,8 +1848,8 @@ class ShippedDatabaseSchemaShapeTests(unittest.TestCase):
     """
 
     ROOT = Path(__file__).resolve().parent.parent
-    # Check only the database owned by this sync. Other repository lists are
-    # maintainer-managed and fall outside this bot's write contract.
+    # Check only the database this sync writes. Other repository files, such as
+    # rules.garou3299.json, are outside the sync's write contract.
     DATABASE = "playerlist.garou3299.json"
     SCHEMA_URL = "https://raw.githubusercontent.com/PazerOP/tf2_bot_detector/master/schemas/v3/playerlist.schema.json"
     # The v3 playerlist schema sets additionalProperties:false at the top level.

@@ -1359,8 +1359,8 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(len(listings), 3, "the guard files, reopens, and re-checks reviews")
         for line in listings:
             self.assertIn("--limit 500", line)
-        # Searching is deliberately avoided: a freshly filed issue is not in the
-        # search index for a few seconds, and a miss would un-pause the bot.
+        # Searching is deliberately avoided: a freshly filed issue may not yet appear
+        # in search results, and a miss would un-pause the bot.
         self.assertNotIn('gh issue list --repo "$REPOSITORY" --search', guard)
 
     def test_an_unreadable_closed_review_reopens_instead_of_resuming(self):
@@ -1544,10 +1544,9 @@ class WorkflowContractTests(unittest.TestCase):
 
 
 # These tests use Git to verify that temporary files remain unstaged and
-# shipped JSON retains its exact bytes. CI always runs in a Git checkout. When
-# tests run from a source archive or without Git, the Git commands previously
-# failed with exit 128, obscuring that these checks require a checkout. Skip
-# only when the Git executable or checkout metadata is unavailable.
+# shipped JSON retains its exact bytes. CI always runs in a Git checkout. Without
+# a Git executable or checkout metadata, the Git commands would fail with exit
+# 128 and hide the real requirement, so these tests skip with a stated reason.
 #
 # Check for Git and ``.git`` before starting a subprocess. This skip does not
 # cover older Python versions; the project targets Python 3.14.
@@ -2090,8 +2089,8 @@ class RepositoryDataTests(unittest.TestCase):
         ("_URL_TOO_DEEPLY_ENCODED", "[URL omitted: too deeply encoded to inspect safely]"),
         ("NOT_A_REGULAR_FILE", "not a regular file"),
         ("DEFAULT_SNAPSHOT_PATH", '"snapshot/playerlist.vorobey-hackerpolice.json"'),
-        # Count quotation marks so a duplicated value is detected without matching
-        # the identifier used at each substitution site.
+        # Count the quoted literal, so the quotation marks keep the count from matching
+        # the identifier that names the value at each use site.
         ("REDACTED", '"REDACTED"'),
     )
 
