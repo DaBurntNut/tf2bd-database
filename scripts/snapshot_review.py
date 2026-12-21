@@ -576,9 +576,11 @@ def _last_marker(body: str) -> re.Match[str] | None:
 def parse_marker(body: str) -> tuple[str | None, str | None]:
     """Extract ``(restore_sha, latest_sha)`` from an issue body marker.
 
-    Returns ``(None, None)`` when the marker is missing or either SHA is
-    invalid, so the caller fails closed and asks a maintainer to
-    investigate rather than guessing a restore point.
+    Returns ``(None, None)`` when the marker is missing, when its latest SHA is
+    missing or invalid, or when a restore SHA is present but invalid, so the
+    caller fails closed and asks a maintainer to investigate rather than
+    guessing a restore point. An empty restore SHA means no restore point and
+    comes back as ``None`` beside a valid latest SHA.
 
     The **last** marker in the body wins: the bot always appends its live
     marker at the end, so a marker pasted earlier in the text cannot decide
@@ -663,8 +665,10 @@ def _pause_notice(snapshot_path: str) -> str | None:
     """Return the opening pause sentence, or ``None`` if the path is unusable.
 
     The path comes from the job's own configuration rather than from anyone's
-    comment, but it is still rendered into Markdown, so anything that could end
-    the inline code span or add a line is refused rather than rewritten.
+    comment, but it is still rendered into Markdown. A path that is empty, longer
+    than the limit, absolute (starting with ``/`` or ``~``), or containing a
+    backtick, carriage return, line feed, tab, or backslash is refused rather
+    than rewritten.
     """
     candidate = snapshot_path.strip()
     if not candidate or len(candidate) > _MAX_SNAPSHOT_PATH_CHARS:
@@ -716,9 +720,10 @@ def render_issue_body(
 
     ``origin`` is ``"human"`` when the change is verified as outside a bot
     update, or ``"unverifiable"`` when its origin cannot be verified. The
-    unverifiable variant never claims a human made the change. The third value
-    ``classify_push`` can return, ``bot``, never reaches this renderer: a
-    verified bot update opens no review.
+    unverifiable variant never claims a human made the change. Any value other
+    than ``"unverifiable"`` is rendered as the human variant. The third value
+    ``classify_push`` can return, ``bot``, must never reach this renderer: the
+    workflow maps it to no review, because a verified bot update opens none.
 
     Both variants offer ``/restore`` only when the previous snapshot was read,
     so a restore is never advertised from a guessed previous state. When that
