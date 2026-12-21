@@ -626,8 +626,8 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
         """Check singular and plural nouns for row and SteamID counts.
 
         The current list can contain one raw row, the baseline one entry, and
-        the usable-ID set one SteamID. Use singular nouns for those counts;
-        grouping the header cases here helps keep each count covered.
+        the usable-ID set one SteamID. Those counts take singular nouns, and
+        the test also checks the plural and zero forms.
         """
         singular = render_report(
             self.info(
@@ -878,10 +878,10 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
     def test_a_backtick_cannot_break_out_of_a_code_span(self):
         """A backslash does not escape a backtick inside a code span.
 
-        So the fence has to grow past the longest backtick run in the value.
-        Escaping it the old way closed the span early, and the tail of the
-        value was then parsed as Markdown (``x` and **bold** ` `` rendered its
-        "bold" as bold in the page, outside the code).
+        The code fence therefore has to be longer than the longest backtick run
+        in the value. A value such as ``x` and **bold** ` `` would otherwise
+        close its span early, and the rest of the value would render as
+        Markdown outside the code.
         """
         for value in ("plain", "a`b", "`start", "end`", "a``b", "x` and **bold** `", "`"):
             rendered = report_module._code(value)
@@ -1197,8 +1197,8 @@ class ReportTests(_ReportInfoMixin, unittest.TestCase):
 
         Assert on the rendered meaning by resolving references once, rather
         than pinning the exact escaped spelling. Include named references as
-        well as numeric ones: escaping ``#`` can mask numeric references, but
-        does not protect a value such as ``&lt;script&gt;``.
+        well as numeric ones: ``&lt;script&gt;`` resolves to angle brackets unless
+        the ampersand itself is escaped.
         """
         for name in ("&#x202E;evil", "&#8203;hidden", "&#64;admin", "&lt;script&gt;", "&amp;"):
             with self.subTest(name=name):
@@ -1843,8 +1843,9 @@ class RemovedProofTableTests(_ReportInfoMixin, unittest.TestCase):
     """Test the table of proof previews removed from surviving entries.
 
     Naming only the SteamID would not show what the sync removes. The table
-    displays bounded, redacted previews, subject to row and report-byte limits;
-    proof on a deleted entry is not listed separately.
+    displays bounded, redacted previews, subject to row and report-byte limits.
+    Entries removed upstream appear only as SteamIDs in the removed-ID table,
+    so their proof values are not previewed here.
     """
 
     PREFIX_MATCHING_VALUE = "[auto] automatically marked: Racist | reason: slur"
