@@ -124,8 +124,17 @@ ORIGIN_UNVERIFIABLE = "unverifiable"
 AUTHORIZED_ASSOCIATIONS = frozenset({"OWNER"})
 
 # GitHub's push webhook documents its commits array as holding at most 2048
-# commits, and the payload has no total-count field. A list of that length may
-# be cut short, so it cannot prove who made the commits it leaves out.
+# commits ("The array includes a maximum of 2048 commits"; see
+# https://docs.github.com/en/webhooks/webhook-events-and-payloads#push). The
+# payload has no total-count field, so a list of that length may be cut short
+# and cannot prove who made the commits it leaves out.
+#
+# Residual risk: the push section documents only this limit. It does not say
+# how a list shorter than 2048 is handled if the payload is cut short. If that
+# can happen, a multi-commit push whose visible commits are all bot-authored
+# could still be classified as bot and skip review. Requiring git's snapshot
+# answer to agree would not close that gap, because git answers for the whole
+# push. The complete fix is to fetch the full list from the Commits API.
 MAX_PUSH_COMMITS = 2048
 
 # Bound the snapshot bytes this helper will parse. Kept as a module alias so a
@@ -745,8 +754,11 @@ def render_issue_body(
 
     The added and removed SteamIDs are deliberately not listed here: the
     comparison link is the only place they appear, so do not re-add the counts
-    or the ID blocks. A command that is not offered gets one sentence after the
-    commands, saying which snapshot could not be read and why.
+    or the ID blocks. This is a trade-off the maintainer accepted. Without the
+    ID blocks, an unreadable previous snapshot removes the ``/restore`` option
+    rather than offering one that cannot be checked. A command that is not
+    offered gets one sentence after the commands, saying which snapshot could
+    not be read and why.
 
     ``origin_reason`` names the check that could not attribute the change. It
     is shown only for ``"unverifiable"``, and empty or unusable values add
