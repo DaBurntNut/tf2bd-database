@@ -903,7 +903,9 @@ jobs:
           echo "Review command decision: $decision"
 
           case "$decision" in
-            unauthorized | both | stale | unreadable_approve | no_command)
+            unauthorized | both | stale | not_alone | unreadable_approve | no_command)
+              # Only a comment that names no command is silent; every other
+              # refusal says why nothing changed.
               if [[ "$decision" != "no_command" ]]; then
                 reply "$decision" "$command_error" "" || pause_review "Could not report the review command result."
               fi

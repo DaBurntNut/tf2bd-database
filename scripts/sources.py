@@ -382,28 +382,23 @@ def load_snapshot(path: Path) -> tuple[HackerpoliceIndex, bytes] | None:
     """Load the previous hackerpolice snapshot, or ``None`` if there is none.
 
     Returns the index and the file's raw bytes. A missing snapshot, or a path
-    that raises ``UnicodeError`` during resolution or stat, is treated as no
-    baseline, so the run cannot prove removals. Other resolution, stat, read,
-    and parse failures raise ``SyncError``. The file is read once; the returned
-    index is parsed from those same bytes.
+    that raises ``UnicodeError`` during stat, is treated as no baseline, so the
+    run cannot prove removals. Other stat, read, and parse failures raise
+    ``SyncError``. The file is read once; the returned index is parsed from
+    those same bytes.
     """
     try:
-        # Resolve without requiring a target to exist. On Python 3.11, resolve() raises
-        # RuntimeError for a symlink loop, which the handler below reports; stat() raises
-        # OSError (ELOOP) for the same loop.
-        path.resolve(strict=False)
         # A path that cannot be encoded for the OS (UnicodeError) cannot name a snapshot,
         # so it is treated as missing. An embedded NUL raises ValueError instead; the
         # OSError/ValueError handler below reports it as SyncError.
         # Use stat(), not exists(): exists() reports a symlink loop or a non-directory
-        # path component as missing and re-raises permission and I/O errors.
+        # path component as missing and re-raises permission and I/O errors. A symlink
+        # loop raises OSError (ELOOP) here, which the handler below reports.
         path.stat()
     except FileNotFoundError:
         return None
     except UnicodeError:
         return None
-    except RuntimeError as exc:
-        raise SyncError(read_error_message(display_path(path), "symbolic link loop")) from exc
     except (OSError, ValueError) as exc:
         raise SyncError(read_error_message(display_path(path), error_reason(exc))) from exc
     try:
@@ -942,9 +937,12 @@ def redact_urls_in_text(text: str) -> str:
     Apply this to the original value and treat the result as display text. It
     rewrites rather than deletes -- a standalone bare query such as ``?token``
     becomes ``?token=REDACTED`` -- so a second pass may parse the changed text
-    differently; the result is not necessarily a fixed point. Redaction uses
-    recognized patterns and bounded decoding, not a general scan for arbitrary
-    unlabeled or deeply encoded secrets.
+    differently; the result is not necessarily a fixed point. On generated
+    credential-bearing inputs, a second pass changes the text for a small share
+    of them. That is accepted: the guarantee is that no pass reveals a secret,
+    so do not add passes to force stability. Redaction uses recognized patterns
+    and bounded decoding, not a general scan for arbitrary unlabeled or deeply
+    encoded secrets.
     """
     return redact_diagnostic_text(_redact_urls_in_text(text, 0))
 

@@ -357,12 +357,11 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
     # Resolve a symlink so the replacement lands on its target, not on the link itself.
     target = path
     if path.is_symlink():
-        try:
-            target = path.resolve(strict=False)
-        except RuntimeError as exc:
-            # Some pathlib versions report a symlink loop as RuntimeError.
-            # Convert it to an OSError so the caller can report the write failure.
-            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), os.fspath(path)) from exc
+        target = path.resolve(strict=False)
+        # A symlink loop resolves to itself and is still a symlink. Replacing it would
+        # overwrite the link, so refuse with the same ELOOP error the caller reports.
+        if target.is_symlink():
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), os.fspath(path))
     # Use unique, short temp names to avoid collisions and keep long basenames valid.
     fd, tmp_name = tempfile.mkstemp(dir=target.parent, prefix=".tf2bd-sync-", suffix=".tmp")
     tmp = Path(tmp_name)

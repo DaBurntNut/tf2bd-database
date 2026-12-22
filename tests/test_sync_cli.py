@@ -306,23 +306,22 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertIn("too many levels of symbolic links", str(caught.exception).lower())
         self.assertTrue(link.is_symlink())
 
-    def test_a_symlink_loop_when_Git_style_resolution_fails_is_still_a_SyncError(self):
-        """Convert a simulated ``Path.resolve`` RuntimeError into a write error.
+    def test_a_two_link_symlink_loop_is_refused_and_both_links_are_preserved(self):
+        """A loop through two links is a named write error, and neither link is replaced.
 
-        Some pathlib versions report a symlink loop as ``RuntimeError`` rather
-        than ``OSError``. The caller must receive a named, path-aware write
-        error instead of an uncaught traceback.
+        Resolving the path returns the first link itself, which is still a symlink.
+        Replacing it would overwrite the link, so the write must be refused.
         """
-        link = self.root / "loop.json"
-        link.symlink_to(link)
-        with (
-            mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop from 'loop.json'")),
-            self.assertRaises(SyncError) as caught,
-        ):
-            sync_module.write_snapshot(link, b"new\n", changed=True, dry_run=False)
+        first = self.root / "first.json"
+        second = self.root / "second.json"
+        first.symlink_to(second)
+        second.symlink_to(first)
+        with self.assertRaises(SyncError) as caught:
+            sync_module.write_snapshot(first, b"new\n", changed=True, dry_run=False)
         self.assertIn("too many levels of symbolic links", str(caught.exception).lower())
-        self.assertIn("loop.json", str(caught.exception))
-        self.assertTrue(link.is_symlink())
+        self.assertIn("first.json", str(caught.exception))
+        self.assertTrue(first.is_symlink())
+        self.assertTrue(second.is_symlink())
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
     def test_atomic_write_refuses_a_fifo_instead_of_replacing_it(self):

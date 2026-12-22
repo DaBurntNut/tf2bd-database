@@ -441,8 +441,11 @@ A red sync run whose summary says *Maintainer review required* is not a broken
 sync: someone changed the snapshot outside a bot update and the bot is waiting for
 a decision. Open the linked **Snapshot changed — review required** issue and reply
 `/restore` or `/approve` on a line of their own, or restore the exact previous
-snapshot yourself. Runs stay paused while that issue is open, and closing the issue
-without one of those three outcomes only makes the bot reopen it.
+snapshot yourself. Only the repository owner's commands count. A comment from anyone
+else that names a command gets a reply and nothing changes, and so does an owner's
+comment that mentions a command without putting it alone on a line. A comment that
+names no command gets no reply. Runs stay paused while that issue is open, and closing
+the issue without one of those three outcomes only makes the bot reopen it.
 
 ## Run it yourself
 

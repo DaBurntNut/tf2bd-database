@@ -9,6 +9,7 @@ import io
 import itertools
 import json
 import os
+import random
 import ssl
 import subprocess
 import sys
@@ -53,6 +54,40 @@ from sources import (
     load_first_available_raw,
     load_snapshot,
 )
+
+# Seeded generator for the second-pass secrecy check. Each input is a recognized
+# credential URL -- a scheme, a userinfo separator, a secret, an "@" or "%40"
+# before the host, and a sensitive query or fragment -- with prose around it.
+# The secret is always planted, so any appearance in the output is a leak.
+REDACTION_FUZZ_SECRET = "FZSECRET"
+REDACTION_FUZZ_SEED = 7
+REDACTION_FUZZ_CASES = 3000
+
+
+def seeded_credential_url(rng: random.Random) -> str:
+    """Return one generated credential-bearing URL with the planted secret."""
+    scheme = rng.choice(("https", "http", "ftp", "ftps", "sftp", "scp")) + rng.choice(("://", ":", "://"))
+    user = rng.choice(("user", "u", "a.b", "tok%20en", "x")) + rng.choice((":", "%3A", "%3a"))
+    user += REDACTION_FUZZ_SECRET + ("" if rng.random() < 0.6 else rng.choice(("1", "%41", "é")))
+    host = rng.choice(("h.invalid", "example.invalid:21", "[::1]"))
+    tail = rng.choice(
+        (
+            "/p",
+            "/x/y",
+            "",
+            "/p?token={s}",
+            "/p?a=b&token={s}",
+            "/p#token={s}",
+            "/p?password={s}&z=1",
+            "/p?api_key={s}",
+        )
+    ).format(s=REDACTION_FUZZ_SECRET)
+    url = scheme + user + rng.choice(("@", "%40", "%40")) + host + tail
+    if rng.random() < 0.2:
+        url = url.replace("@", rng.choice(("@@", "%40")), 1)
+    prose = rng.choice(("", "see ", "Context: ", "(", '"', "note ", "\n"))
+    end = rng.choice(("", ".", ")", " ok", "\n", "é"))
+    return prose + url + end
 
 
 class HackerpoliceIndexTests(unittest.TestCase):
@@ -1119,6 +1154,19 @@ class SourceFetchTests(unittest.TestCase):
                 second = sources.redact_urls_in_text(first)
                 self.assertNotIn(secret, first)
                 self.assertNotIn(secret, second)
+
+    def test_seeded_credential_urls_never_leak_on_either_redaction_pass(self):
+        # A fixed seed makes the check repeatable in CI. The generator is shared
+        # with the measurement that the PR body reports, so the numbers there can
+        # be reproduced from this module.
+        rng = random.Random(REDACTION_FUZZ_SEED)
+        for _ in range(REDACTION_FUZZ_CASES):
+            text = seeded_credential_url(rng)
+            first = sources.redact_urls_in_text(text)
+            second = sources.redact_urls_in_text(first)
+            with self.subTest(text=text):
+                self.assertNotIn(REDACTION_FUZZ_SECRET, first)
+                self.assertNotIn(REDACTION_FUZZ_SECRET, second)
 
     def test_a_second_at_sign_in_prose_userinfo_cannot_expose_the_password(self):
         # The final pass lives in playerlist, whose userinfo pattern must read
@@ -2668,7 +2716,7 @@ class SnapshotReadTests(unittest.TestCase):
         secret = "SNAPSHOT_SECRET"
         path = Path("https:/user:" + secret + "x" * 180 + "@example.invalid/snapshot.json")
         with (
-            mock.patch.object(Path, "resolve", side_effect=OSError(13, "Permission denied", str(path))),
+            mock.patch.object(Path, "stat", side_effect=OSError(13, "Permission denied", str(path))),
             self.assertRaises(SyncError) as caught,
         ):
             sources.load_snapshot(path)
@@ -2687,20 +2735,16 @@ class SnapshotReadTests(unittest.TestCase):
             self.assertTrue("symbolic link loop" in message or "too many levels of symbolic links" in message)
             self.assertTrue(path.is_symlink())
 
-    def test_a_symlink_loop_from_path_resolve_is_a_read_error_not_a_missing_snapshot(self):
-        """Translate ``Path.resolve()`` loop errors into the standard read error.
-
-        The preceding test covers the filesystem's symlink-loop error. Mock
-        ``resolve()`` raising ``RuntimeError`` to cover that path independently
-        of platform-specific loop detection.
-        """
-        with (
-            mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop from '/tmp/snap.json'")),
-            self.assertRaises(SyncError) as caught,
-        ):
-            sources.load_snapshot(Path("/tmp/snap.json"))
-        self.assertIn("cannot read", str(caught.exception))
-        self.assertIn("symbolic link loop", str(caught.exception))
+    def test_a_two_link_symlink_loop_is_a_read_error_not_a_missing_snapshot(self):
+        """A loop through two links is reported by stat(), never treated as absent."""
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "first.json"
+            second = Path(tmp) / "second.json"
+            first.symlink_to(second)
+            second.symlink_to(first)
+            with self.assertRaises(SyncError) as caught:
+                sources.load_snapshot(first)
+            self.assertIn("cannot read", str(caught.exception))
 
     def test_a_path_the_os_cannot_stat_is_a_read_error_not_a_crash(self):
         """An overlong path is a read error, never a missing baseline."""

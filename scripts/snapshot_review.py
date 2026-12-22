@@ -115,7 +115,12 @@ ORIGIN_BOT = "bot"
 ORIGIN_HUMAN = "human"
 ORIGIN_UNVERIFIABLE = "unverifiable"
 
-# GitHub author associations that may use /restore and /approve: the repository owner only.
+# GitHub author associations that may use /restore and /approve: the repository
+# owner only. This is a deliberate maintainer decision (commit 58f5a81, 2026-12-13).
+# Members, collaborators, and bot accounts are refused on purpose, so a review
+# stays paused until the owner acts. The accepted cost: if the owner is unavailable,
+# nobody else can resolve a review and the pause continues. Do not widen this set
+# to restore the earlier OWNER, MEMBER, and COLLABORATOR rule.
 AUTHORIZED_ASSOCIATIONS = frozenset({"OWNER"})
 
 # GitHub's push webhook documents its commits array as holding at most 2048
@@ -168,6 +173,14 @@ DECISION_UNAUTHORIZED = "unauthorized"
 DECISION_BOTH = "both"
 DECISION_STALE = "stale"
 DECISION_UNREADABLE_APPROVE = "unreadable_approve"
+# A comment that names a command without issuing it, such as "/restore please".
+DECISION_NOT_ALONE = "not_alone"
+
+# Hidden marker appended to every comment the bot renders. A comment carrying it
+# is never read as a command, so the bot's own replies cannot trigger another reply.
+BOT_REPLY_MARKER = "<!-- snapshot-review-bot-reply -->"
+
+_ONE_COMMAND_SENTENCE = "Put one command on a line of its own; a comment that only mentions a command does nothing."
 
 
 @dataclass(frozen=True)
@@ -730,8 +743,9 @@ def render_issue_body(
     snapshot is readable, an unattributed change still says so: the unknown is
     who edited the file, not what the file used to contain.
 
-    The added and removed SteamIDs are not listed here; the comparison link
-    shows them. A command that is not offered gets one sentence after the
+    The added and removed SteamIDs are deliberately not listed here: the
+    comparison link is the only place they appear, so do not re-add the counts
+    or the ID blocks. A command that is not offered gets one sentence after the
     commands, saying which snapshot could not be read and why.
 
     ``origin_reason`` names the check that could not attribute the change. It
@@ -798,6 +812,9 @@ def render_issue_body(
         lines.append("- Reply `/restore` to restore the previous snapshot and run a fresh sync.")
     if current_ok:
         lines.append("- Reply `/approve` to accept this snapshot and run a fresh sync.")
+    if previous_ok or current_ok:
+        lines.append("")
+        lines.append(_ONE_COMMAND_SENTENCE)
     command_reasons = _command_reason_lines(
         diff,
         previous_looked_up=previous_bytes is not None or restore_known,
@@ -887,13 +904,23 @@ def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = 
     """Render a bot comment body for one command outcome.
 
     ``kind`` is one of the rejected decisions (``unauthorized``, ``both``,
-    ``stale``, or ``unreadable_approve``) or one of the outcome kinds
-    (``manual_restore``, ``approved``, ``restored``, ``restore_pr``,
+    ``stale``, ``not_alone``, or ``unreadable_approve``) or one of the outcome
+    kinds (``manual_restore``, ``approved``, ``restored``, ``restore_pr``,
     ``stale_pr``, ``restore_body``, ``reopened``, ``investigate``,
     ``investigate_latest``). Unknown kinds raise ``SyncError``. So do the
     decision values ``approve``, ``restore``, and ``no_command``, which the
     command classifier returns but which have no comment of their own.
+
+    Every body ends with ``BOT_REPLY_MARKER`` on its own line, so the bot never
+    reads its own comment as a command.
     """
+    return _comment_text(kind, error=error, pr_url=pr_url) + BOT_REPLY_MARKER + "\n"
+
+
+def _comment_text(kind: str, *, error: str | None = None, pr_url: str | None = None) -> str:
+    """Return the visible text of a bot comment, without the hidden marker."""
+    if kind == DECISION_NOT_ALONE:
+        return "Nothing changed. " + _ONE_COMMAND_SENTENCE + "\n"
     if kind == DECISION_UNAUTHORIZED:
         return "Only an authorized maintainer can use `/restore` or `/approve`.\n"
     if kind == DECISION_BOTH:
@@ -966,22 +993,28 @@ def classify_command(
 ) -> CommandDecision:
     """Classify one issue comment without acting on it.
 
-    Checks run in order: authorization, ambiguity, no instruction, stale
-    snapshot, then readability for ``/approve``. Naming both commands anywhere
-    in an authorized comment is ambiguous and never acts, even when only one of
-    them stands alone on a line. A command must be the only text on its line to
-    count as an instruction, so prose that mentions ``/restore`` does not move
-    the snapshot. A stale snapshot (current bytes differ from the bytes shown in
-    the issue) never yields an action, so an outdated version is not acted on.
+    Checks run in order: the bot's own reply marker, whether the comment names a
+    command at all, authorization, ambiguity, a mention without an instruction,
+    stale snapshot, then readability for ``/approve``. A comment that names no
+    command is ``no_command`` for anyone, so ordinary discussion gets no reply.
+    Naming both commands anywhere in an authorized comment is ambiguous and never
+    acts, even when only one of them stands alone on a line. A command must be the
+    only text on its line to count as an instruction, so prose that mentions
+    ``/restore`` does not move the snapshot; an authorized comment that only
+    mentions one is ``not_alone`` and gets a reply saying why nothing changed. A
+    stale snapshot (current bytes differ from the bytes shown in the issue) never
+    yields an action, so an outdated version is not acted on.
     """
     has_restore, has_approve = parse_commands(body)
     issued_restore, issued_approve = parse_instructions(body)
+    if BOT_REPLY_MARKER in body or (not has_restore and not has_approve):
+        return CommandDecision(decision=DECISION_NO_COMMAND, has_restore=has_restore, has_approve=has_approve)
     if not is_authorized(association, author):
         return CommandDecision(decision=DECISION_UNAUTHORIZED, has_restore=has_restore, has_approve=has_approve)
     if (has_restore and has_approve) or (issued_restore and issued_approve):
         return CommandDecision(decision=DECISION_BOTH, has_restore=has_restore, has_approve=has_approve)
     if not issued_restore and not issued_approve:
-        return CommandDecision(decision=DECISION_NO_COMMAND, has_restore=has_restore, has_approve=has_approve)
+        return CommandDecision(decision=DECISION_NOT_ALONE, has_restore=has_restore, has_approve=has_approve)
     if not bytes_equal(current_bytes, latest_bytes):
         return CommandDecision(decision=DECISION_STALE, has_restore=has_restore, has_approve=has_approve)
     if issued_approve:

@@ -1320,8 +1320,13 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('--current "$SNAPSHOT"', step)
         self.assertIn('--latest "$RUNNER_TEMP/issue-snapshot.json"', step)
         self.assertIn('git show "$latest_sha:$SNAPSHOT" > "$RUNNER_TEMP/issue-snapshot.json"', step)
-        for decision in ("unauthorized", "both", "stale", "unreadable_approve", "no_command"):
+        for decision in ("unauthorized", "both", "stale", "not_alone", "unreadable_approve", "no_command"):
             self.assertIn(decision, step, f"the workflow ignores the {decision} decision")
+        self.assertIn(
+            'if [[ "$decision" != "no_command" ]]; then',
+            step,
+            "only a comment that names no command may stay silent",
+        )
         self.assertIn("exit 0", step, "a resolved command must not fall through into another branch")
 
     def test_closing_the_review_issue_by_hand_does_not_unpause_the_bot(self):

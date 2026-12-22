@@ -781,6 +781,24 @@ class ResolutionTests(unittest.TestCase):
 
 
 class RenderIssueBodyTests(unittest.TestCase):
+    def test_issue_body_says_a_command_must_stand_alone_when_one_is_offered(self):
+        body = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]", "[U:1:2]"),
+            current_bytes=snapshot_bytes("[U:1:2]", "[U:1:3]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertIn(
+            "Put one command on a line of its own; a comment that only mentions a command does nothing.",
+            body,
+        )
+        self.assertLess(
+            body.index("- Reply `/approve`"),
+            body.index("Put one command on a line of its own"),
+        )
+
     def test_human_readable_change_offers_both_commands(self):
         body = render_issue_body(
             previous_bytes=snapshot_bytes("[U:1:1]", "[U:1:2]"),
@@ -1371,6 +1389,7 @@ class RenderCommentTests(unittest.TestCase):
             "unauthorized",
             "both",
             "stale",
+            "not_alone",
             "unreadable_approve",
             "manual_restore",
             "approved",
@@ -1384,8 +1403,16 @@ class RenderCommentTests(unittest.TestCase):
         ):
             with self.subTest(kind=kind):
                 text = render_comment(kind, error="broken", pr_url="https://example.invalid/pr/1")
-                self.assertTrue(text.endswith("\n"))
+                self.assertTrue(text.endswith(snapshot_review.BOT_REPLY_MARKER + "\n"))
                 self.assertGreater(len(text), 10)
+
+    def test_not_alone_says_nothing_changed_and_why(self):
+        text = render_comment("not_alone")
+        self.assertIn("Nothing changed.", text)
+        self.assertIn(
+            "Put one command on a line of its own; a comment that only mentions a command does nothing.",
+            text,
+        )
 
     def test_investigate_names_the_snapshot_whose_identifier_is_bad(self):
         previous = render_comment("investigate")
@@ -1466,6 +1493,68 @@ class ClassifyCommandTests(unittest.TestCase):
             latest_bytes=self.latest,
         )
         self.assertEqual(decision.decision, "no_command")
+
+    def test_comment_naming_no_command_gets_no_reply_from_anyone(self):
+        for association in ("OWNER", "MEMBER", "COLLABORATOR", "NONE"):
+            with self.subTest(association=association):
+                decision = classify_command(
+                    body="thanks, this looks right",
+                    association=association,
+                    author="someone",
+                    current_bytes=self.current,
+                    latest_bytes=self.latest,
+                )
+                self.assertEqual(decision.decision, "no_command")
+
+    def test_non_owner_naming_a_command_is_refused(self):
+        for body in ("/restore", "/approve please", "thanks, /restore"):
+            with self.subTest(body=body):
+                decision = classify_command(
+                    body=body,
+                    association="MEMBER",
+                    author="someone",
+                    current_bytes=self.current,
+                    latest_bytes=self.latest,
+                )
+                self.assertEqual(decision.decision, "unauthorized")
+
+    def test_owner_command_mentioned_inline_is_not_alone(self):
+        for body in ("/restore please", "**/restore**", "/restore, thanks", "- /restore", "/approve."):
+            with self.subTest(body=body):
+                decision = classify_command(
+                    body=body,
+                    association="OWNER",
+                    author="maintainer",
+                    current_bytes=self.current,
+                    latest_bytes=self.latest,
+                )
+                self.assertEqual(decision.decision, "not_alone")
+                self.assertTrue(decision.has_restore or decision.has_approve)
+
+    def test_quoted_command_is_no_command(self):
+        decision = classify_command(
+            body="> /restore",
+            association="OWNER",
+            author="maintainer",
+            current_bytes=self.current,
+            latest_bytes=self.latest,
+        )
+        self.assertEqual(decision.decision, "no_command")
+
+    def test_bot_reply_is_never_read_as_a_command(self):
+        # The bot's own replies name commands, so they would re-trigger the
+        # workflow when BOT_TOKEN makes them visible to it. The marker stops that.
+        for kind in ("unauthorized", "both", "not_alone", "stale"):
+            for association, author in (("OWNER", "maintainer"), ("NONE", "github-actions[bot]")):
+                with self.subTest(kind=kind, association=association):
+                    decision = classify_command(
+                        body=render_comment(kind),
+                        association=association,
+                        author=author,
+                        current_bytes=self.current,
+                        latest_bytes=self.latest,
+                    )
+                    self.assertEqual(decision.decision, "no_command")
 
     def test_stale_snapshot_never_acts(self):
         decision = classify_command(
@@ -1558,7 +1647,7 @@ class DocstringAccuracyTests(unittest.TestCase):
         self.assertEqual(returned, documented, "the documented exit codes differ from the ones main() returns")
 
     def test_documented_comment_kinds_are_the_kinds_the_renderer_accepts(self):
-        source = inspect.getsource(snapshot_review.render_comment)
+        source = inspect.getsource(snapshot_review._comment_text)
         accepted = set(re.findall(r'kind == "([a-z_]+)"', source))
         documented = set(re.findall(r"``([a-z_]+)``", snapshot_review.render_comment.__doc__))
         decisions = {
@@ -1568,7 +1657,7 @@ class DocstringAccuracyTests(unittest.TestCase):
             for value in (getattr(snapshot_review, name),)
             if isinstance(value, str)
         }
-        self.assertTrue(accepted, "render_comment no longer matches kinds by literal")
+        self.assertTrue(accepted, "_comment_text no longer matches kinds by literal")
         self.assertEqual(
             accepted,
             documented - decisions - {"kind"},
