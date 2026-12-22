@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import contextlib
 import dataclasses
+import errno
 import io
 import json
 import os
@@ -309,7 +310,8 @@ class UntouchedPathTests(TempDirTestCase):
     def test_a_two_link_symlink_loop_is_refused_and_both_links_are_preserved(self):
         """A loop through two links is a named write error, and neither link is replaced.
 
-        Resolving the path returns the first link itself, which is still a symlink.
+        On Python 3.14, resolving the path returns the first link itself, which is
+        still a symlink. Python 3.11 raises RuntimeError there instead.
         Replacing it would overwrite the link, so the write must be refused.
         """
         first = self.root / "first.json"
@@ -322,6 +324,21 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertIn("first.json", str(caught.exception))
         self.assertTrue(first.is_symlink())
         self.assertTrue(second.is_symlink())
+
+    def test_a_resolve_that_raises_runtime_error_is_refused_as_a_loop_and_link_preserved(self):
+        """Python 3.11 raises RuntimeError from resolve() for a loop; it is reported as ELOOP.
+
+        Python 3.14 does not raise here, so this simulates the 3.11 behavior.
+        """
+        link = self.root / "loop.json"
+        link.symlink_to(link)
+        with (
+            mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop")),
+            self.assertRaises(OSError) as caught,
+        ):
+            sync_module._atomic_write_bytes(link, b"new\n")
+        self.assertEqual(caught.exception.errno, errno.ELOOP)
+        self.assertTrue(link.is_symlink())
 
     @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
     def test_atomic_write_refuses_a_fifo_instead_of_replacing_it(self):

@@ -357,9 +357,14 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
     # Resolve a symlink so the replacement lands on its target, not on the link itself.
     target = path
     if path.is_symlink():
-        target = path.resolve(strict=False)
-        # A symlink loop resolves to itself and is still a symlink. Replacing it would
-        # overwrite the link, so refuse with the same ELOOP error the caller reports.
+        try:
+            target = path.resolve(strict=False)
+        except RuntimeError as exc:
+            # Python 3.11 reports a symlink loop as RuntimeError. Convert it to the same
+            # ELOOP error the caller reports; 3.14 does not raise here.
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), os.fspath(path)) from exc
+        # A symlink loop can resolve to a link that is still a symlink. Replacing it would
+        # overwrite the link, so refuse with the same ELOOP error.
         if target.is_symlink():
             raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), os.fspath(path))
     # Use unique, short temp names to avoid collisions and keep long basenames valid.
