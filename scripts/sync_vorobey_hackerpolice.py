@@ -484,7 +484,7 @@ def _same_file(first: Path, second: Path) -> bool:
         except FileNotFoundError:
             second_status = None
         return first_status is not None and second_status is not None and os.path.samestat(first_status, second_status)
-    except (OSError, ValueError, RuntimeError) as exc:
+    except (OSError, ValueError) as exc:
         raise SyncError("cannot verify whether output and input paths refer to the same file") from exc
 
 
