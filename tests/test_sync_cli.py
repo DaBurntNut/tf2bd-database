@@ -82,10 +82,8 @@ class WriteSnapshotTests(TempDirTestCase):
 
 
 # A symlink loop makes Path.resolve(strict=False) raise OSError (ELOOP) on Python
-# 3.14, the supported minimum, and the write path refuses it. Python 3.11 raises
-# RuntimeError instead, which that path does not catch. The loop tests state the
-# 3.14 contract and are skipped below it.
-_ELOOP_SKIP_REASON = "the symlink-loop refusal is the Python 3.14 contract; 3.11 is not supported"
+# 3.14, the only interpreter this project runs, and the write path refuses it.
+# The loop tests assert that contract unconditionally.
 
 
 class UntouchedPathTests(TempDirTestCase):
@@ -304,7 +302,6 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertEqual(real.read_bytes(), b"new\n")
         self.assertTrue(link.is_symlink() and middle.is_symlink())
 
-    @unittest.skipUnless(sys.version_info >= (3, 14), _ELOOP_SKIP_REASON)
     def test_a_self_referential_symlink_is_refused_and_preserved(self):
         """Reject a self-referential symlink with ``SyncError`` and preserve the link."""
         link = self.root / "loop.json"
@@ -314,7 +311,6 @@ class UntouchedPathTests(TempDirTestCase):
         self.assertIn("too many levels of symbolic links", str(caught.exception).lower())
         self.assertTrue(link.is_symlink())
 
-    @unittest.skipUnless(sys.version_info >= (3, 14), _ELOOP_SKIP_REASON)
     def test_a_two_link_symlink_loop_is_refused_and_both_links_are_preserved(self):
         """A loop through two links is a named write error, and neither link is replaced.
 
