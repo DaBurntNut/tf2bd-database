@@ -387,14 +387,14 @@ def classify_push_detail(
     maintainer which proof was missing: the run log that held the details may
     never be opened, and the review issue is the only durable record.
 
-    ``snapshot_in_push`` is the workflow's git answer to "did this push change the
-    snapshot file", and ``None`` means no such answer exists. Commit records in the
-    event payload can lack file lists, which leaves a push unattributed by the payload
-    alone. When git supplies the answer and the push holds exactly one commit, that
-    commit's author is the author of the change, so attribution proceeds. With several
-    commits it does not: only the payload's own per-commit file lists can show which
-    commit made the change, so an unlisted multi-commit push stays unverifiable and
-    says so.
+    ``snapshot_in_push`` is an optional git answer to "did this push change the snapshot
+    file". The sync workflow passes none (its push path reads git's full history through
+    ``classify_push_from_evidence``), and ``None`` means no such answer was supplied. Commit
+    records in the event payload can lack file lists, which leaves a push unattributed by
+    the payload alone. When git supplies the answer and the push holds exactly one commit,
+    that commit's author is the author of the change, so attribution proceeds. With several
+    commits it does not: only the payload's own per-commit file lists can show which commit
+    made the change, so an unlisted multi-commit push stays unverifiable and says so.
     """
     if not isinstance(payload, Mapping):
         return ORIGIN_UNVERIFIABLE, "the push payload is not a JSON object"
