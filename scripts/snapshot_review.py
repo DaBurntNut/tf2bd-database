@@ -669,7 +669,7 @@ def _command_scan(body: str) -> tuple[set[str], set[str]]:
 
 
 def parse_commands(body: str) -> tuple[bool, bool]:
-    """Return ``(mentions_restore, mentions_approve)`` anywhere in a comment.
+    """Return ``(mentions_restore, mentions_approve)`` for commands named anywhere on an unquoted line.
 
     A mention is used only to detect an ambiguous comment. Call
     ``parse_instructions`` to learn which command a maintainer actually issued.
@@ -867,9 +867,9 @@ def render_issue_body(
 
     The added and removed SteamIDs are deliberately not listed here: the
     comparison link is the only place they appear, so do not re-add the counts
-    or the ID blocks. This is a trade-off the maintainer accepted. Without the
-    ID blocks, an unreadable previous snapshot removes the ``/restore`` option
-    rather than offering one that cannot be checked. A command that is not
+    or the ID blocks. They were left out for the reviewed layout. An unreadable
+    previous snapshot removes the ``/restore`` option rather than offering one
+    that cannot be checked. A command that is not
     offered gets one sentence after the commands, saying which snapshot could
     not be read and why.
 
@@ -974,9 +974,8 @@ def render_issue_body(
     paragraphs.append(
         "The bot tries to close every open bot pull request and delete its branch. If that fails, the workflow "
         "run shows a warning and says not to merge the affected bot pull request. Do not merge an old bot pull "
-        "request while this issue is open. The bot closes those pull requests about 45 to 50 seconds after an "
-        "edit reaches the default branch. A merge or a deliberate branch restore clicked before then still "
-        "succeeds, so wait for the close before merging."
+        "request while this issue is open. The bot closes those pull requests in the same run that pauses the "
+        "sync. A merge clicked before that close finishes still succeeds, so wait for the close before merging."
     )
     for paragraph in paragraphs:
         lines.append("")

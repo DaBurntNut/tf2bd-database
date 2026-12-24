@@ -824,9 +824,8 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertIn(render_marker(SHA_A, SHA_B), body)
         self.assertIn("tries to close every open bot pull request and delete its branch", body)
         self.assertIn(
-            "The bot closes those pull requests about 45 to 50 seconds after an edit reaches the default branch. "
-            "A merge or a deliberate branch restore clicked before then still succeeds, so wait for the close "
-            "before merging.",
+            "The bot closes those pull requests in the same run that pauses the sync. "
+            "A merge clicked before that close finishes still succeeds, so wait for the close before merging.",
             body,
         )
         self.assertNotIn("was closed", body)
@@ -924,7 +923,10 @@ class RenderIssueBodyTests(unittest.TestCase):
 
     def test_next_step_is_shown_only_when_neither_command_is_offered(self):
         edit = "Next step: Edit the latest snapshot file so it can be read. Each change to the file updates this issue."
-        add_back = "Next step: Add the latest snapshot file back so it can be read. Each change to the file updates this issue."
+        add_back = (
+            "Next step: Add the latest snapshot file back so it can be read. "
+            "Each change to the file updates this issue."
+        )
         cases = {
             "both readable": (snapshot_bytes("[U:1:1]"), snapshot_bytes("[U:1:2]"), None),
             "latest unreadable": (snapshot_bytes("[U:1:1]"), b"not json", None),

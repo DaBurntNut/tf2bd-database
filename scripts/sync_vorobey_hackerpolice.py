@@ -855,7 +855,7 @@ def run(args: argparse.Namespace) -> int:
         snapshot_removed=removed_count,
         # Publish only a mass-demotion veto as "blocked": the workflow uses
         # this output to add its warning. It is set only when demotion is on,
-        # a snapshot exists, removal candidates exist, and none were applied.
+        # a snapshot exists, upstream removals exist, and none were applied.
         # Runs with demotion off and the first-run "no snapshot yet" note (which
         # also begins with "skipped") are excluded, because neither vetoes
         # candidates. This is an expected refusal, not a failure, so the sync

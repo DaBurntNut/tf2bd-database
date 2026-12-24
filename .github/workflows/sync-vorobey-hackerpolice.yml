@@ -35,7 +35,8 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "How to apply changes: pull-request opens a pull request with them (default); commit pushes them directly to the default branch"
+        description: "How to apply changes: pull-request opens a pull request with them (default);
+          commit pushes them directly to the default branch"
         type: choice
         options:
           - pull-request
@@ -238,7 +239,8 @@ jobs:
           }
 
           # True only when the restore commit is present and has no snapshot file: a
-          # verified absence. A commit that cannot be fetched is not proof of absence.
+          # verified absence. This function fetches nothing; a commit that is not
+          # present returns failure, so it is never read as absence.
           restore_snapshot_absent() {
             local sha="$1"
             git cat-file -e "$sha^{commit}" 2>/dev/null || return 1
@@ -299,11 +301,12 @@ jobs:
             [[ "$(git rev-parse "$head_sha:$SNAPSHOT" 2>/dev/null)" == "$(git rev-parse "$sha:$SNAPSHOT" 2>/dev/null)" ]]
           }
 
-          # Attribute a push to the bot when the payload or a merged bot pull
-          # request proves it. A single commit that changed the snapshot is
-          # attributed by its author: bot or human. Leave every other push
-          # unverifiable, so the issue never claims a human made a change the
-          # bot cannot account for.
+          # Attribute a push from git's history, whatever its number of commits.
+          # Each commit that changed the snapshot is attributed by its author: bot
+          # or human. The push is bot only if every such commit is the bot's; any
+          # other author makes it human. A merge that changed the snapshot, a change
+          # that no commit made, or an unreadable history is unverifiable, so the
+          # issue never claims a human made a change the bot cannot account for.
           # push_origin runs in a command substitution, so an assignment inside it
           # cannot reach the caller. The reason travels in a file instead, and each
           # call starts by clearing it: an empty file means nothing failed. The issue
@@ -333,6 +336,7 @@ jobs:
               --snapshot "$SNAPSHOT" --before "$PUSH_BEFORE" --after "$PUSH_AFTER" \
               >"$RUNNER_TEMP/git-evidence.json" 2>"$RUNNER_TEMP/git-evidence.err"; then
               detail=$(tr -d '\n' <"$RUNNER_TEMP/git-evidence.err")
+              detail=${detail#error: }   # the CLI prefixes its message; the reason should not repeat it
               printf 'git could not list the commits of this push: %s' "$detail" >"$push_reason_file"
               printf 'unverifiable\n'
               return
@@ -341,6 +345,7 @@ jobs:
               --git-evidence "$RUNNER_TEMP/git-evidence.json" \
               2>"$RUNNER_TEMP/classify-push.err"); then
               detail=$(tr -d '\n' <"$RUNNER_TEMP/classify-push.err")
+              detail=${detail#error: }   # the CLI prefixes its message; the reason should not repeat it
               printf 'the git evidence could not be classified: %s' "$detail" >"$push_reason_file"
               printf 'unverifiable\n'
               return
@@ -499,8 +504,8 @@ jobs:
             # validating both event SHAs; the Git helper remains configured for
             # later steps in this job.
             gh auth setup-git --hostname github.com
-            # Fetch the full history back to the push's start, not one commit:
-            # git must list every commit in the push. The blobless filter keeps the
+            # Fetch the full history of both push ends, not one commit: git must list
+            # every commit in the push. The blobless filter keeps the
             # download small, and file contents arrive only when something reads them.
             unshallow=()
             if [[ -f "$(git rev-parse --git-path shallow)" ]]; then
@@ -655,9 +660,10 @@ jobs:
             restore_known=false
             rm -f "$restored_snapshot"
             # A commit that is present but has no snapshot file is a verified absence.
-            # Anything else, such as a failed fetch, leaves the state unknown, and the
-            # issue must not say the file is missing. A malformed SHA is not a restore
-            # point at all, so it stays "unknown" rather than "cannot be read".
+            # Any other failure for a well-formed SHA, such as a failed fetch, means the
+            # snapshot cannot be read, and the issue must not say the file is missing. A
+            # malformed SHA is not a restore point at all, so nothing was read and the
+            # issue does not say it cannot be read.
             if [[ "$restore_sha" =~ $sha_pattern ]] && ! restore_snapshot_absent "$restore_sha"; then
               restore_unavailable=true
             fi
@@ -907,8 +913,8 @@ jobs:
 
           case "$decision" in
             unauthorized | both | stale | not_alone | unreadable_approve | no_command)
-              # Only a comment that names no command is silent; every other
-              # refusal says why nothing changed.
+              # Only a comment that names no command, or a reply the bot rendered
+              # itself, is silent; every other refusal says why nothing changed.
               if [[ "$decision" != "no_command" ]]; then
                 reply "$decision" "$command_error" "" || pause_review "Could not report the review command result."
               fi
