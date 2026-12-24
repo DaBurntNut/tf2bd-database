@@ -119,7 +119,8 @@ ORIGIN_HUMAN = "human"
 ORIGIN_UNVERIFIABLE = "unverifiable"
 
 # GitHub author associations that may use /restore and /approve: the repository
-# owner only. This is a deliberate maintainer decision (commit 58f5a81, 2026-12-13).
+# owner only. This is a deliberate maintainer decision, recorded in commit 58f5a81
+# (committed 2026-12-13).
 # Members, collaborators, and bot accounts are refused on purpose, so a review
 # stays paused until the owner acts. The accepted cost: if the owner is unavailable,
 # nobody else can resolve a review and the pause continues. Do not widen this set

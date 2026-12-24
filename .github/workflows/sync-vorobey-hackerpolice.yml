@@ -507,6 +507,9 @@ jobs:
             # Fetch the full history of both push ends, not one commit: git must list
             # every commit in the push. The blobless filter keeps the
             # download small, and file contents arrive only when something reads them.
+            # The history is not cut at a fixed depth: a short fetch can list fewer
+            # commits than the push holds, with no error (a depth-50 fetch of a
+            # 5,000-commit push listed 50). The sync job's time limit bounds the cost.
             unshallow=()
             if [[ -f "$(git rev-parse --git-path shallow)" ]]; then
               unshallow=(--unshallow)

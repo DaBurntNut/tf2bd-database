@@ -166,6 +166,25 @@ limit and its file lists can be missing (on a live run they were). A push that r
 history, or a merge commit that changed the snapshot, cannot be pinned on one author, so
 the issue reports it as unverifiable.
 
+Four causes pause a push, and each one files the review issue with its reason in the
+body. What you see is the same each time: the issue names the cause, and `/restore` or
+`/approve` resolves it as usual.
+
+- **Rewritten history** (a force-push or another non-fast-forward push). The issue says
+  the push is unverifiable. Check the snapshot content, then choose `/restore` or `/approve`.
+- **A merge that changed the snapshot.** No single author can be named, so the issue says
+  it is unverifiable. The one exception is a merged pull request from the bot's own
+  branch whose snapshot matches that branch's snapshot: the change is accepted.
+- **A changed snapshot commit with no author name or email.** The issue says it is
+  unverifiable, not human. Ask who made the commit before choosing.
+- **History that git cannot read,** for example a commit the fetch did not bring. The issue
+  says it is unverifiable.
+
+A push whose history fetch fails or times out is different. Nothing is published, and the
+run stops red with the summary *Could not fetch the history of this push*, but that run
+files no review issue. The next daily run reads the snapshot's history and files the
+review then, so the review arrives on that run rather than on this one.
+
 Closing the review issue is **not** a decision. If the snapshot still matches the
 version the issue described, the bot reopens the issue on the next run and stays
 paused, because a hand-closed issue would otherwise accept the edit silently and
@@ -439,7 +458,9 @@ runs, inspect the workflow's history for runs triggered by the `schedule` event.
 
 A red sync run whose summary says *Maintainer review required* is not a broken
 sync: someone changed the snapshot outside a bot update and the bot is waiting for
-a decision. Open the linked **Snapshot changed — review required** issue and reply
+a decision. (The one exception is a summary that says *Could not fetch the history of
+this push*: the review issue is filed by the next daily run, as described under
+"A snapshot edit pauses the bot".) Open the linked **Snapshot changed — review required** issue and reply
 `/restore` or `/approve` on a line of their own, or restore the exact previous
 snapshot yourself. Only the repository owner's commands count. A comment from anyone
 else that names a command gets a reply and nothing changes, and so does an owner's
