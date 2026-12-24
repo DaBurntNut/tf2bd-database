@@ -559,7 +559,9 @@ def classify_push_from_evidence(evidence: object) -> tuple[str, str]:
     the push, so the payload cap does not apply. A merge that changed the snapshot,
     or a push where no commit did, cannot be pinned on one author, so it is
     unverifiable. ``bot`` needs every touching commit to carry the bot identity;
-    any other author makes the change ``human``. Malformed evidence raises
+    a touching commit with another name or email makes the change ``human``, and
+    a touching commit with an empty name or email makes it unverifiable, because
+    no author can be named. Malformed evidence raises
     ``SyncError``; the workflow reports that as ``unverifiable``, so the review
     stays open rather than reading as a bot update.
     """

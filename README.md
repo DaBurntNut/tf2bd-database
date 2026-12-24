@@ -132,8 +132,9 @@ own.
 The gap this leaves is time, not permission. The guard closes the pull request
 in the same run that pauses the sync, with one API call for each pull request,
 so the window is as long as that run takes to reach the close. A merge clicked
-inside that window still succeeds, and so does a deliberate branch restore. Both stay revertible, because the review issue holds the restore point
-until a decision is recorded. A hard block would need branch protection with a
+inside that window still succeeds, and so does a deliberate branch restore.
+Both stay revertible, because the review issue holds the restore point until a
+decision is recorded. A hard block would need branch protection with a
 required status check. Requiring pull requests there would also refuse the manual
 `commit` mode, which pushes to the default branch directly.
 
