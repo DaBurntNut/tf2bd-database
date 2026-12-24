@@ -1205,12 +1205,12 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("PUSH_AFTER: ${{ github.sha }}", step)
         self.assertIn("gh auth setup-git --hostname github.com", step)
         self.assertLess(
-            step.index("gh auth setup-git"), step.index('git fetch --no-tags --depth=1 origin "$PUSH_BEFORE"')
+            step.index("gh auth setup-git"), step.index('git fetch --no-tags --filter=blob:none "${unshallow[@]}"')
         )
         self.assertIn('git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"', step)
         self.assertIn('git diff --quiet "$PUSH_AFTER" HEAD -- "$SNAPSHOT"', step)
         self.assertIn("Could not verify the checked-out snapshot", step)
-        self.assertIn("Could not fetch both ends of this push", step)
+        self.assertIn("Could not fetch the history of this push", step)
         # The issue is filed from the helper's single title constant, then kept
         # current instead of stacking duplicates.
         self.assertIn("python3 scripts/snapshot_review.py issue-title", step)
@@ -2304,21 +2304,38 @@ class RepositoryDataTests(unittest.TestCase):
                 self.assertTrue(wrote_reason, f"unverifiable answer without a recorded reason: {stripped}")
         self.assertGreaterEqual(answers, 4)
 
-    def test_the_push_diff_answers_for_missing_payload_file_lists(self):
-        """The classifier must be told what git already proved about the push.
+    def test_the_push_path_asks_git_for_every_commit_not_the_payload(self):
+        """Who changed the snapshot in a push comes from git's history, not the payload.
 
-        A live run showed the push payload can omit every commit's file lists, which
-        left the guard unable to say who changed the snapshot. The step computes the
-        push-level diff for its own pause decision anyway, so that answer has to reach
-        ``classify-push``. If the flag is dropped, human edits go back to being reported
-        as unverifiable with no extra cost anywhere else in CI.
+        The payload's commit list is cut at GitHub's 2048-commit limit and its file
+        lists can be missing, so the push path must not read it. It fetches the full
+        history of both ends, lists the push's commits with ``git-evidence``, and
+        classifies that answer. If the payload came back into this path, a long or
+        incomplete push could again be judged by the commits the payload happened to
+        keep.
         """
         workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
-        self.assertIn('--snapshot-in-push "$snapshot_in_push" ' + chr(92), workflow)
-        self.assertIn("snapshot_in_push=yes", workflow)
-        self.assertIn("snapshot_in_push=no", workflow)
-        # The answer comes from the diff the step already runs, not a new git call.
-        self.assertNotIn("git diff-tree", workflow)
+        push = workflow[workflow.index("push_origin() {") : workflow.index("snapshot_history_state() {")]
+        self.assertIn("scripts/snapshot_review.py git-evidence", push)
+        self.assertIn('--git-evidence "$RUNNER_TEMP/git-evidence.json"', push)
+        self.assertLess(push.index("git-evidence"), push.index("classify-push"))
+        self.assertNotIn("--event-file", push)
+        self.assertNotIn("EVENT_PATH", workflow)
+        self.assertNotIn("--snapshot-in-push", workflow)
+        self.assertNotIn("snapshot_in_push", workflow)
+        # The history fetch runs before the push path needs it, and it is a full
+        # history (blobless, unshallowed when the checkout is shallow), not depth 1.
+        self.assertIn(
+            'git fetch --no-tags --filter=blob:none "${unshallow[@]}" origin "$PUSH_BEFORE" "$PUSH_AFTER"', workflow
+        )
+        self.assertIn("unshallow=(--unshallow)", workflow)
+        self.assertLess(
+            workflow.index('git fetch --no-tags --filter=blob:none "${unshallow[@]}"'),
+            workflow.index("origin=$(push_origin)"),
+        )
+        # The answer about the whole push's snapshot diff still decides whether the
+        # push path runs at all.
+        self.assertIn('git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"', workflow)
 
     def test_the_origin_reason_reaches_the_issue_body(self):
         """``push_origin`` runs in a command substitution, so a variable it sets is lost.

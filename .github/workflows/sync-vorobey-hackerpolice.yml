@@ -198,7 +198,6 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
           REPOSITORY: ${{ github.repository }}
-          EVENT_PATH: ${{ github.event_path }}
           GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
         run: |
           set -euo pipefail
@@ -319,29 +318,36 @@ jobs:
               printf 'unverifiable\n'
               return
             fi
-            if [[ ! -f "$EVENT_PATH" ]]; then
-              printf 'the push event payload file was not readable' >"$push_reason_file"
-              printf 'unverifiable\n'
-              return
-            fi
             # Content first: a merge or squash names a human author even though
             # the snapshot is exactly what the bot published.
             if merged_bot_pull_matches_head "$PUSH_AFTER"; then
               printf 'bot\n'
               return
             fi
+            # Git lists every commit in the push and reads each one, so the
+            # payload's 2048-commit cap and its missing file lists cannot hide a
+            # commit from this check. The push block fetched the full history of
+            # both ends before this function runs. A rewritten history makes git
+            # fail here, and that is reported as unverifiable.
+            if ! python3 scripts/snapshot_review.py git-evidence \
+              --snapshot "$SNAPSHOT" --before "$PUSH_BEFORE" --after "$PUSH_AFTER" \
+              >"$RUNNER_TEMP/git-evidence.json" 2>"$RUNNER_TEMP/git-evidence.err"; then
+              detail=$(tr -d '\n' <"$RUNNER_TEMP/git-evidence.err")
+              printf 'git could not list the commits of this push: %s' "$detail" >"$push_reason_file"
+              printf 'unverifiable\n'
+              return
+            fi
             if ! classified=$(python3 scripts/snapshot_review.py classify-push \
-              --event-file "$EVENT_PATH" --snapshot "$SNAPSHOT" --before "$PUSH_BEFORE" --after "$PUSH_AFTER" \
-              --snapshot-in-push "$snapshot_in_push" \
+              --git-evidence "$RUNNER_TEMP/git-evidence.json" \
               2>"$RUNNER_TEMP/classify-push.err"); then
               detail=$(tr -d '\n' <"$RUNNER_TEMP/classify-push.err")
-              printf 'the push payload could not be classified: %s' "$detail" >"$push_reason_file"
+              printf 'the git evidence could not be classified: %s' "$detail" >"$push_reason_file"
               printf 'unverifiable\n'
               return
             fi
             classified_origin=$(field "$classified" origin)
             if [[ -z "$classified_origin" ]]; then
-              printf 'the push payload classifier returned no origin' >"$push_reason_file"
+              printf 'the git evidence classifier returned no origin' >"$push_reason_file"
               printf 'unverifiable\n'
               return
             fi
@@ -352,7 +358,7 @@ jobs:
               if [[ -z "$reason_detail" ]]; then
                 reason_detail="the classifier gave no detail"
               fi
-              printf 'the push payload does not prove who changed the snapshot: %s' "$reason_detail" >"$push_reason_file"
+              printf 'git does not prove who changed the snapshot: %s' "$reason_detail" >"$push_reason_file"
             fi
             printf '%s\n' "$classified_origin"
           }
@@ -475,13 +481,6 @@ jobs:
           changed=false
           latest_sha=""
           push_verified=true
-          # Whether this push changed the snapshot file, in the words the classifier
-          # expects. GitHub's push payload can carry commit records with no file lists
-          # (seen live on 2026-12-13), and those lists are the classifier's only
-          # per-commit proof, so every human push came back unattributed. The diff
-          # below already answers the question for the whole push, so pass it along and
-          # spend no extra fetch on it. Empty means this event has no push diff.
-          snapshot_in_push=""
           if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
             if [[ ! "$PUSH_BEFORE" =~ $sha_pattern ]] || [[ ! "$PUSH_AFTER" =~ $sha_pattern ]]; then
               pause_run "Could not verify this push's snapshot diff; stopping for maintainer review."
@@ -500,8 +499,15 @@ jobs:
             # validating both event SHAs; the Git helper remains configured for
             # later steps in this job.
             gh auth setup-git --hostname github.com
-            if ! git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" "$PUSH_AFTER"; then
-              pause_run "Could not fetch both ends of this push; stopping for maintainer review."
+            # Fetch the full history back to the push's start, not one commit:
+            # git must list every commit in the push. The blobless filter keeps the
+            # download small, and file contents arrive only when something reads them.
+            unshallow=()
+            if [[ -f "$(git rev-parse --git-path shallow)" ]]; then
+              unshallow=(--unshallow)
+            fi
+            if ! git fetch --no-tags --filter=blob:none "${unshallow[@]}" origin "$PUSH_BEFORE" "$PUSH_AFTER"; then
+              pause_run "Could not fetch the history of this push; stopping for maintainer review."
             fi
 
             set +e
@@ -513,9 +519,6 @@ jobs:
             fi
             if [[ "$diff_status" -eq 1 ]]; then
               changed=true
-              snapshot_in_push=yes
-            else
-              snapshot_in_push=no
             fi
 
             # A queued push can start after a later commit changes the default

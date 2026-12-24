@@ -91,8 +91,8 @@ If the previous snapshot is also unreadable, neither command is offered.
 When the origin of a change cannot be established, the issue says **I can't verify
 this change** instead of claiming a maintainer edited it, and it does not offer a
 restore from a guessed baseline. The bot's own snapshot writes are recognized two
-ways: the push payload names `github-actions[bot]` as the author of every
-snapshot commit, or the new snapshot matches, byte for byte, the snapshot in a
+ways: every snapshot commit in the push is authored by `github-actions[bot]`, or
+the new snapshot matches, byte for byte, the snapshot in a
 merged pull request from the bot branch. A scheduled or manually dispatched run
 also pauses while a review issue stays open.
 
@@ -160,11 +160,13 @@ says so and names the proof that was missing. It still offers `/restore` wheneve
 the earlier snapshot could be read: an unattributed change is not an unrecoverable
 one, and only who made it is unknown.
 
-A push with a single commit is attributed from the push diff and that commit's author,
-without waiting for the event payload to list the changed files: on a live run the
-payload carried commit records with no file lists at all, which left every such edit
-unattributed. A push with several commits still needs the per-commit lists, because
-only those show which commit made the change.
+A push is attributed from git's own history of the push, not from the event payload.
+The bot fetches the full history back to the push's starting commit and asks git which
+commits changed the snapshot and who wrote them, so a push of any size is covered. The
+payload is not the evidence, because its commit list is cut short at GitHub's 2,048-commit
+limit and its file lists can be missing (on a live run they were). A push that rewrote
+history, or a merge commit that changed the snapshot, cannot be pinned on one author, so
+the issue reports it as unverifiable.
 
 Closing the review issue is **not** a decision. If the snapshot still matches the
 version the issue described, the bot reopens the issue on the next run and stays

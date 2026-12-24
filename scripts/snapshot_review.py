@@ -39,6 +39,7 @@ import json
 import logging
 import os
 import re
+import subprocess  # nosec B404 - git runs with fixed arguments and no shell
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -83,6 +84,8 @@ __all__ = [
     "bytes_equal",
     "classify_command",
     "classify_push",
+    "classify_push_from_evidence",
+    "collect_git_evidence",
     "compare_snapshots",
     "is_authorized",
     "is_readable",
@@ -127,14 +130,11 @@ AUTHORIZED_ASSOCIATIONS = frozenset({"OWNER"})
 # commits ("The array includes a maximum of 2048 commits"; see
 # https://docs.github.com/en/webhooks/webhook-events-and-payloads#push). The
 # payload has no total-count field, so a list of that length may be cut short
-# and cannot prove who made the commits it leaves out.
-#
-# Residual risk: the push section documents only this limit. It does not say
-# how a list shorter than 2048 is handled if the payload is cut short. If that
-# can happen, a multi-commit push whose visible commits are all bot-authored
-# could still be classified as bot and skip review. Requiring git's snapshot
-# answer to agree would not close that gap, because git answers for the whole
-# push. The complete fix is to fetch the full list from the Commits API.
+# and cannot prove who made the commits it leaves out. The payload path
+# (classify_push_detail) therefore refuses a list of that length. The workflow's
+# push path no longer reads the list: it asks git for every commit in the push
+# (collect_git_evidence). The payload path remains only for the snapshot-history
+# check, whose payload holds a single commit.
 MAX_PUSH_COMMITS = 2048
 
 # Bound the snapshot bytes this helper will parse. Kept as a module alias so a
@@ -470,7 +470,9 @@ def classify_push(
     verify the change instead of claiming a human made it.
 
     ``classify_push_detail`` returns the same value together with the sentence
-    naming the check that could not establish it.
+    naming the check that could not establish it. The workflow does not call this
+    for a push that git says changed the snapshot: it uses
+    ``classify_push_from_evidence`` on git's own commit list instead.
     """
     origin, _ = classify_push_detail(
         payload,
@@ -480,6 +482,117 @@ def classify_push(
         snapshot_in_push=snapshot_in_push,
     )
     return origin
+
+
+def _git(*args: str) -> subprocess.CompletedProcess[str]:
+    """Run one git command in the current directory and capture its output."""
+    # Arguments are fixed or validated SHAs and paths; there is no shell. Undecodable
+    # bytes in a commit name are replaced, so such a name never equals the bot's.
+    return subprocess.run(  # nosec B603 B607 - fixed git arguments, no shell, git from PATH
+        ["git", *args], check=False, capture_output=True, encoding="utf-8", errors="replace"
+    )
+
+
+def collect_git_evidence(*, before: str, after: str, snapshot_path: str) -> dict[str, object]:
+    """Read one push's commits from git, which a payload can truncate.
+
+    Run in the checkout, which must hold the full history back to ``before``.
+    A push that is not a fast-forward rewrote history, so the commits between its
+    two ends do not describe its change, and that raises ``SyncError``. So does
+    any git failure. The result counts the commits in the push, lists the
+    non-merge commits that changed the snapshot with their author identities, and
+    counts merge commits that changed it relative to any parent.
+    """
+    if not validate_sha(before) or not validate_sha(after):
+        raise SyncError("the push ends are not full commit SHAs")
+    ancestry = _git("merge-base", "--is-ancestor", before, after)
+    if ancestry.returncode == 1:
+        raise SyncError("the push rewrote history, so its commits do not describe its change")
+    if ancestry.returncode != 0:
+        raise SyncError("git could not compare the two ends of the push")
+    counted = _git("rev-list", "--count", f"{before}..{after}")
+    if counted.returncode != 0 or not counted.stdout.strip().isdigit():
+        raise SyncError("git could not count the commits in the push")
+    merges = _git("rev-list", "--merges", f"{before}..{after}")
+    if merges.returncode != 0:
+        raise SyncError("git could not list the merge commits in the push")
+    merges_touching = 0
+    for merge in merges.stdout.split():
+        parents = _git("rev-list", "--parents", "-n", "1", merge)
+        if parents.returncode != 0:
+            raise SyncError("git could not read a merge commit's parents")
+        for parent in parents.stdout.split()[1:]:
+            diff = _git("diff", "--quiet", parent, merge, "--", snapshot_path)
+            if diff.returncode not in (0, 1):
+                raise SyncError("git could not compare a merge commit with its parent")
+            if diff.returncode == 1:
+                merges_touching += 1
+                break
+    # --full-history keeps git from pruning side-branch commits that changed the file.
+    log = _git(
+        "log",
+        "--no-merges",
+        "--full-history",
+        "--format=%H%x1f%an%x1f%ae",
+        f"{before}..{after}",
+        "--",
+        snapshot_path,
+    )
+    if log.returncode != 0:
+        raise SyncError("git could not list the commits that changed the snapshot")
+    touching: list[dict[str, str]] = []
+    for line in log.stdout.splitlines():
+        if not line:
+            continue
+        fields = line.split("\x1f")
+        if len(fields) != 3:
+            raise SyncError("git printed a commit record in an unexpected form")
+        sha, name, email = fields
+        touching.append({"sha": sha, "name": name, "email": email})
+    return {"commits": int(counted.stdout), "merges_touching": merges_touching, "touching": touching}
+
+
+def classify_push_from_evidence(evidence: object) -> tuple[str, str]:
+    """Return a push's origin and, when unverifiable, the sentence that says why.
+
+    ``evidence`` comes from ``collect_git_evidence``. Git lists every commit in
+    the push, so the payload cap does not apply. A merge that changed the snapshot,
+    or a push where no commit did, cannot be pinned on one author, so it is
+    unverifiable. ``bot`` needs every touching commit to carry the bot identity;
+    any other author makes the change ``human``. Malformed evidence raises
+    ``SyncError``; the workflow reports that as ``unverifiable``, so the review
+    stays open rather than reading as a bot update.
+    """
+    if not isinstance(evidence, Mapping):
+        raise SyncError("the git evidence is not a JSON object")
+    commits = evidence.get("commits")
+    merges_touching = evidence.get("merges_touching")
+    touching = evidence.get("touching")
+    if not isinstance(commits, int) or isinstance(commits, bool) or commits < 0:
+        raise SyncError("the git evidence has no valid commit count")
+    if not isinstance(merges_touching, int) or isinstance(merges_touching, bool) or merges_touching < 0:
+        raise SyncError("the git evidence has no valid merge count")
+    if not isinstance(touching, list):
+        raise SyncError("the git evidence has no list of touching commits")
+    if len(touching) > commits:
+        raise SyncError("the git evidence lists more touching commits than the push holds")
+    if commits == 0:
+        return ORIGIN_UNVERIFIABLE, "the push holds no commits"
+    if merges_touching:
+        return ORIGIN_UNVERIFIABLE, "a merge commit changed the snapshot file, so no single author can be named"
+    if not touching:
+        return ORIGIN_UNVERIFIABLE, "git reports that the push changed the snapshot file, but no commit in it did"
+    bot_flags: list[bool] = []
+    for entry in touching:
+        if not isinstance(entry, Mapping):
+            raise SyncError("the git evidence has a commit record that is not an object")
+        sha, name, email = entry.get("sha"), entry.get("name"), entry.get("email")
+        if not isinstance(sha, str) or not isinstance(name, str) or not isinstance(email, str):
+            raise SyncError("the git evidence has a commit record without string fields")
+        if not name or not email:
+            return ORIGIN_UNVERIFIABLE, f"commit {sha[:7]} changed the snapshot without an author identity"
+        bot_flags.append(name == BOT_AUTHOR_NAME and email == BOT_AUTHOR_EMAIL)
+    return (ORIGIN_BOT if all(bot_flags) else ORIGIN_HUMAN), ""
 
 
 def select_issue(
@@ -1185,11 +1298,28 @@ def build_parser() -> argparse.ArgumentParser:
     manual.add_argument("--current", required=True, metavar="PATH", help="current snapshot file")
     manual.add_argument("--restore", required=True, metavar="PATH", help="restore-point snapshot file")
 
+    evidence = subparsers.add_parser(
+        "git-evidence",
+        help="list the commits of a push from git's full history, run in a checkout that holds it",
+    )
+    evidence.add_argument("--snapshot", required=True, metavar="PATH", help="snapshot path in the repository")
+    evidence.add_argument("--before", required=True, metavar="SHA", help="push before SHA")
+    evidence.add_argument("--after", required=True, metavar="SHA", help="push after SHA")
+
     push = subparsers.add_parser("classify-push", help="classify the origin of a push's snapshot change")
-    push.add_argument("--event-file", required=True, metavar="PATH", help="GitHub event payload file")
-    push.add_argument("--snapshot", required=True, metavar="PATH", help="snapshot path as the event lists it")
-    push.add_argument("--before", required=True, metavar="SHA", help="push before SHA")
-    push.add_argument("--after", required=True, metavar="SHA", help="push after SHA")
+    push.add_argument(
+        "--event-file",
+        metavar="PATH",
+        help="GitHub event payload file; used when no --git-evidence file is given",
+    )
+    push.add_argument(
+        "--git-evidence",
+        metavar="PATH",
+        help="JSON from git-evidence; when given, git decides and the payload is not read",
+    )
+    push.add_argument("--snapshot", metavar="PATH", help="snapshot path as the event lists it (event-file path)")
+    push.add_argument("--before", metavar="SHA", help="push before SHA (event-file path)")
+    push.add_argument("--after", metavar="SHA", help="push after SHA (event-file path)")
     push.add_argument(
         "--snapshot-in-push",
         default="",
@@ -1279,15 +1409,28 @@ def _run_check_manual_restore(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_git_evidence(args: argparse.Namespace) -> int:
+    evidence = collect_git_evidence(before=args.before, after=args.after, snapshot_path=args.snapshot)
+    print(json.dumps(evidence, sort_keys=True))
+    return 0
+
+
 def _run_classify_push(args: argparse.Namespace) -> int:
-    payload = _read_json_file(Path(args.event_file))
-    origin, reason = classify_push_detail(
-        payload,
-        snapshot_path=args.snapshot,
-        before=args.before,
-        after=args.after,
-        snapshot_in_push={"yes": True, "no": False}.get(args.snapshot_in_push),
-    )
+    if args.git_evidence is not None:
+        origin, reason = classify_push_from_evidence(_read_json_file(Path(args.git_evidence)))
+    elif args.event_file is not None:
+        if args.snapshot is None or args.before is None or args.after is None:
+            raise SyncError("classify-push with --event-file needs --snapshot, --before, and --after")
+        payload = _read_json_file(Path(args.event_file))
+        origin, reason = classify_push_detail(
+            payload,
+            snapshot_path=args.snapshot,
+            before=args.before,
+            after=args.after,
+            snapshot_in_push={"yes": True, "no": False}.get(args.snapshot_in_push),
+        )
+    else:
+        raise SyncError("classify-push needs --git-evidence or --event-file")
     _write_github_outputs(origin=origin)
     print(f"origin={origin}")
     if reason:
@@ -1333,6 +1476,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_render_comment(args)
         if args.command == "check-manual-restore":
             return _run_check_manual_restore(args)
+        if args.command == "git-evidence":
+            return _run_git_evidence(args)
         if args.command == "classify-push":
             return _run_classify_push(args)
         if args.command == "select-issue":
