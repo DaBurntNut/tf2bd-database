@@ -509,7 +509,9 @@ jobs:
             # download small, and file contents arrive only when something reads them.
             # The history is not cut at a fixed depth: a short fetch can list fewer
             # commits than the push holds, with no error (a depth-50 fetch of a
-            # 5,000-commit push listed 50). The sync job's time limit bounds the cost.
+            # 5,000-commit push listed 50). The only ceiling is this sync job's
+            # 10-minute timeout-minutes. A timeout files no review on this run; the next
+            # scheduled run does.
             # Measured in the sandbox over local transport: a 10,000-commit history took
             # about 0.26 s to unshallow, and this repository's remote took 0.48 to 0.85 s.
             unshallow=()
