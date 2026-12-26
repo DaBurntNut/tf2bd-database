@@ -77,8 +77,10 @@ association) may use them, and a comment holding both commands does nothing
 and asks for one choice. A command only counts when it is the **only text on its
 line** of an unquoted comment, so writing "let's not /restore yet" cannot move the snapshot and
 quoting the issue's own reply text back cannot either; a comment that mentions both
-commands anywhere is treated as ambiguous and asks for one choice. Separate comments are handled one run at a time, so the
-first successfully processed choice wins; the run that resolves the review opens a
+commands anywhere is treated as ambiguous and asks for one choice. Do not copy the bot's hidden marker
+(`<!-- snapshot-review-bot-reply -->`) into a comment: a comment that contains it is
+treated as the bot's own, so its commands are ignored. Separate comments are handled
+one run at a time, so the first successfully processed choice wins; the run that resolves the review opens a
 fresh bot pull request when the new baseline needs changes.
 
 Approving accepts the edited snapshot as the starting point. If the edit removed
