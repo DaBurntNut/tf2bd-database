@@ -962,9 +962,9 @@ class WorkflowContractTests(unittest.TestCase):
     def test_a_new_job_cannot_inherit_a_write_token(self):
         """Workflow-level permissions default to empty; jobs opt in individually.
 
-        The previous workflow granted ``contents: read`` globally, which any
-        future job would silently inherit (and which is the wrong reading of
-        "read-only": it still exposes a token). ``permissions: {}`` makes every
+        A workflow-level ``contents: read`` would be silently inherited by any
+        future job, and calling that "read-only" is misleading: the token still
+        exists. ``permissions: {}`` makes every
         job's grants explicit. The checks job requests read access; the sync job
         requests the write permissions needed for publishing.
         """
@@ -1205,12 +1205,12 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("PUSH_AFTER: ${{ github.sha }}", step)
         self.assertIn("gh auth setup-git --hostname github.com", step)
         self.assertLess(
-            step.index("gh auth setup-git"), step.index('git fetch --no-tags --depth=1 origin "$PUSH_BEFORE"')
+            step.index("gh auth setup-git"), step.index('git fetch --no-tags --filter=blob:none "${unshallow[@]}"')
         )
         self.assertIn('git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"', step)
         self.assertIn('git diff --quiet "$PUSH_AFTER" HEAD -- "$SNAPSHOT"', step)
         self.assertIn("Could not verify the checked-out snapshot", step)
-        self.assertIn("Could not fetch both ends of this push", step)
+        self.assertIn("Could not fetch the history of this push", step)
         # The issue is filed from the helper's single title constant, then kept
         # current instead of stacking duplicates.
         self.assertIn("python3 scripts/snapshot_review.py issue-title", step)
@@ -1320,8 +1320,13 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('--current "$SNAPSHOT"', step)
         self.assertIn('--latest "$RUNNER_TEMP/issue-snapshot.json"', step)
         self.assertIn('git show "$latest_sha:$SNAPSHOT" > "$RUNNER_TEMP/issue-snapshot.json"', step)
-        for decision in ("unauthorized", "both", "stale", "unreadable_approve", "no_command"):
+        for decision in ("unauthorized", "both", "stale", "not_alone", "unreadable_approve", "no_command"):
             self.assertIn(decision, step, f"the workflow ignores the {decision} decision")
+        self.assertIn(
+            'if [[ "$decision" != "no_command" ]]; then',
+            step,
+            "only a comment that names no command may stay silent",
+        )
         self.assertIn("exit 0", step, "a resolved command must not fall through into another branch")
 
     def test_closing_the_review_issue_by_hand_does_not_unpause_the_bot(self):
@@ -1359,8 +1364,8 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertEqual(len(listings), 3, "the guard files, reopens, and re-checks reviews")
         for line in listings:
             self.assertIn("--limit 500", line)
-        # Searching is deliberately avoided: a freshly filed issue is not in the
-        # search index for a few seconds, and a miss would un-pause the bot.
+        # Searching is deliberately avoided: a freshly filed issue may not yet appear
+        # in search results, and a miss would un-pause the bot.
         self.assertNotIn('gh issue list --repo "$REPOSITORY" --search', guard)
 
     def test_an_unreadable_closed_review_reopens_instead_of_resuming(self):
@@ -1418,6 +1423,16 @@ class WorkflowContractTests(unittest.TestCase):
         # that is what keeps an outdated decision from being applied.
         latest_gate = review.index("does not record the snapshot version it describes")
         self.assertLess(latest_gate, review.index("snapshot_review.py parse-command"))
+
+    def test_a_failed_restore_read_is_told_apart_from_a_missing_file(self):
+        """A restore commit that cannot be fetched is not proof that its snapshot file is absent."""
+        step = self.guard_step()
+        helper = step.split("restore_snapshot_absent() {", 1)[1].split(chr(10) + "          }", 1)[0]
+        self.assertIn('git cat-file -e "$sha^{commit}" 2>/dev/null || return 1', helper)
+        self.assertIn('! git cat-file -e "$sha:$SNAPSHOT" 2>/dev/null', helper)
+        self.assertIn('if [[ "$restore_sha" =~ $sha_pattern ]] && ! restore_snapshot_absent "$restore_sha"; then', step)
+        self.assertIn("compare_extra+=(--previous-unavailable)", step)
+        self.assertIn('"${compare_extra[@]}"', step)
 
     def test_a_clean_event_asks_who_last_changed_the_snapshot(self):
         """An empty event diff may not settle whether a review is owed.
@@ -1534,14 +1549,12 @@ class WorkflowContractTests(unittest.TestCase):
 
 
 # These tests use Git to verify that temporary files remain unstaged and
-# shipped JSON retains its exact bytes. CI always runs in a Git checkout. When
-# tests run from a source archive or without Git, the Git commands previously
-# failed with exit 128, obscuring that these checks require a checkout. Skip
-# only when the Git executable or checkout metadata is unavailable.
+# shipped JSON retains its exact bytes. CI always runs in a Git checkout. Without
+# a Git executable or checkout metadata, the Git commands would fail with exit
+# 128 and hide the real requirement, so these tests skip with a stated reason.
 #
 # Check for Git and ``.git`` before starting a subprocess. This skip does not
-# cover older Python versions; the project targets Python 3.14 and uses PEP 758
-# exception syntax.
+# cover older Python versions; the project targets Python 3.14.
 _GIT_CHECKOUT = bool(shutil.which("git")) and (Path(__file__).resolve().parents[1] / ".git").exists()
 _NEEDS_GIT = "needs a git checkout: this asks git what it would do with the shipped files"
 
@@ -1594,7 +1607,9 @@ class RepositoryDataTests(unittest.TestCase):
         )
 
     def test_the_actions_output_helpers_are_not_forked(self):
-        """Keep the `$GITHUB_OUTPUT` writers in the two CLIs byte-identical.
+        """Keep the `$GITHUB_OUTPUT` writers in the two CLIs identical as code.
+
+        The comparison uses parsed syntax, so comments and formatting may differ.
 
         ``snapshot_review.py`` and ``sync_vorobey_hackerpolice.py`` each carry a private
         copy of the same two helpers: the one that opens the output file only if it is a
@@ -1667,7 +1682,7 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertEqual([value for value in marker_values if not is_racist_proof(value)], [])
 
     #: British spellings mapped to their US English forms.
-    #: Checked in each Python file and bot-owned workflow listed in OWN_SOURCES.
+    #: Checked in every file listed in OWN_SOURCES.
     BRITISH_SPELLINGS: ClassVar[dict[str, str]] = {
         "afterwards": "afterward",
         "backwards": "backward",
@@ -1745,16 +1760,249 @@ class RepositoryDataTests(unittest.TestCase):
         "colours": "colors",
         "coloured": "colored",
         "colouring": "coloring",
+        "authorise": "authorize",
+        "authorises": "authorizes",
+        "authorised": "authorized",
+        "authorising": "authorizing",
+        "authorisation": "authorization",
+        "categorise": "categorize",
+        "categorises": "categorizes",
+        "categorised": "categorized",
+        "categorising": "categorizing",
+        "categorisation": "categorization",
+        "customise": "customize",
+        "customises": "customizes",
+        "customised": "customized",
+        "customising": "customizing",
+        "customisation": "customization",
+        "optimise": "optimize",
+        "optimises": "optimizes",
+        "optimised": "optimized",
+        "optimising": "optimizing",
+        "optimisation": "optimization",
+        "realise": "realize",
+        "realises": "realizes",
+        "realised": "realized",
+        "realising": "realizing",
+        "synchronise": "synchronize",
+        "synchronises": "synchronizes",
+        "synchronised": "synchronized",
+        "synchronising": "synchronizing",
+        "synchronisation": "synchronization",
+        "sanitise": "sanitize",
+        "sanitises": "sanitizes",
+        "sanitised": "sanitized",
+        "sanitising": "sanitizing",
+        "finalise": "finalize",
+        "finalises": "finalizes",
+        "finalised": "finalized",
+        "finalising": "finalizing",
+        "localise": "localize",
+        "localises": "localizes",
+        "localised": "localized",
+        "localising": "localizing",
+        "localisation": "localization",
+        "modularise": "modularize",
+        "modularises": "modularizes",
+        "modularised": "modularized",
+        "modularising": "modularizing",
+        "memorise": "memorize",
+        "memorises": "memorizes",
+        "memorised": "memorized",
+        "memorising": "memorizing",
+        "criticise": "criticize",
+        "criticises": "criticizes",
+        "criticised": "criticized",
+        "criticising": "criticizing",
+        "apologise": "apologize",
+        "apologises": "apologizes",
+        "apologised": "apologized",
+        "apologising": "apologizing",
+        "organisation": "organization",
+        "organisations": "organizations",
+        "initialisation": "initialization",
+        "normalisation": "normalization",
+        "serialisation": "serialization",
+        "summarisation": "summarization",
+        "utilisation": "utilization",
+        "favour": "favor",
+        "favours": "favors",
+        "favoured": "favored",
+        "favouring": "favoring",
+        "favourite": "favorite",
+        "favourites": "favorites",
+        "neighbour": "neighbor",
+        "neighbours": "neighbors",
+        "neighbourhood": "neighborhood",
+        "labour": "labor",
+        "labours": "labors",
+        "laboured": "labored",
+        "labouring": "laboring",
+        "labourer": "laborer",
+        "humour": "humor",
+        "rumour": "rumor",
+        "rumours": "rumors",
+        "vapour": "vapor",
+        "harbour": "harbor",
+        "harbours": "harbors",
+        "harboured": "harbored",
+        "harbouring": "harboring",
+        "armour": "armor",
+        "endeavour": "endeavor",
+        "endeavours": "endeavors",
+        "endeavoured": "endeavored",
+        "endeavouring": "endeavoring",
+        "fervour": "fervor",
+        "clamour": "clamor",
+        "clamours": "clamors",
+        "clamoured": "clamored",
+        "clamouring": "clamoring",
+        "splendour": "splendor",
+        "rigour": "rigor",
+        "vigour": "vigor",
+        "candour": "candor",
+        "odour": "odor",
+        "parlour": "parlor",
+        "tumour": "tumor",
+        "glamour": "glamor",
+        "valour": "valor",
+        "saviour": "savior",
+        "savour": "savor",
+        "savours": "savors",
+        "savoured": "savored",
+        "savouring": "savoring",
+        "flavour": "flavor",
+        "flavours": "flavors",
+        "flavoured": "flavored",
+        "flavouring": "flavoring",
+        "colourful": "colorful",
+        "colourless": "colorless",
+        "centre": "center",
+        "centres": "centers",
+        "centred": "centered",
+        "metre": "meter",
+        "metres": "meters",
+        "litre": "liter",
+        "litres": "liters",
+        "theatre": "theater",
+        "fibre": "fiber",
+        "fibres": "fibers",
+        "spectre": "specter",
+        "sombre": "somber",
+        "calibre": "caliber",
+        "lustre": "luster",
+        "mitre": "miter",
+        "sabre": "saber",
+        "sceptre": "scepter",
+        "meagre": "meager",
+        "ochre": "ocher",
+        "kilometre": "kilometer",
+        "kilometres": "kilometers",
+        "centimetre": "centimeter",
+        "millimetre": "millimeter",
+        "sceptic": "skeptic",
+        "sceptical": "skeptical",
+        "catalogue": "catalog",
+        "catalogues": "catalogs",
+        "programme": "program",
+        "programmes": "programs",
+        "offence": "offense",
+        "offences": "offenses",
+        "pretence": "pretense",
+        "practise": "practice",
+        "practises": "practices",
+        "practised": "practiced",
+        "practising": "practicing",
+        "travelled": "traveled",
+        "travelling": "traveling",
+        "traveller": "traveler",
+        "travellers": "travelers",
+        "modelled": "modeled",
+        "modelling": "modeling",
+        "modeller": "modeler",
+        "signalled": "signaled",
+        "signalling": "signaling",
+        "marvelled": "marveled",
+        "marvelling": "marveling",
+        "counsellor": "counselor",
+        "counsellors": "counselors",
+        "fuelled": "fueled",
+        "fuelling": "fueling",
+        "levelled": "leveled",
+        "levelling": "leveling",
+        "quarrelled": "quarreled",
+        "rivalled": "rivaled",
+        "tunnelled": "tunneled",
+        "channelled": "channeled",
+        "equalled": "equaled",
+        "dialled": "dialed",
+        "enquire": "inquire",
+        "enquiries": "inquiries",
+        "focussed": "focused",
+        "focussing": "focusing",
+        "fulfil": "fulfill",
+        "fulfils": "fulfills",
+        "fulfilment": "fulfillment",
+        "enrol": "enroll",
+        "enrols": "enrolls",
+        "enrolment": "enrollment",
+        "instil": "instill",
+        "distil": "distill",
+        "skilful": "skillful",
+        "wilful": "willful",
+        "judgement": "judgment",
+        "acknowledgement": "acknowledgment",
+        "ageing": "aging",
+        "mould": "mold",
+        "moulds": "molds",
+        "plough": "plow",
+        "draught": "draft",
+        "cosy": "cozy",
+        "pyjamas": "pajamas",
+        "tyre": "tire",
+        "tyres": "tires",
+        "kerb": "curb",
+        "storey": "story",
+        "aluminium": "aluminum",
+        "sulphur": "sulfur",
+        "aeroplane": "airplane",
+        "learnt": "learned",
+        "dreamt": "dreamed",
+        "burnt": "burned",
+        "spoilt": "spoiled",
+        "leapt": "leaped",
+        "knelt": "kneeled",
+        "amongst": "among",
+        "paediatric": "pediatric",
+        "anaesthetic": "anesthetic",
+        "oesophagus": "esophagus",
+        "haemoglobin": "hemoglobin",
+        "oedema": "edema",
+        "foetus": "fetus",
+        "orthopaedic": "orthopedic",
+        "encyclopaedia": "encyclopedia",
+        "manoeuvre": "maneuver",
+        "archaeology": "archeology",
+        "diarrhoea": "diarrhea",
+        "grey": "gray",
+        "greying": "graying",
     }
 
-    #: Python files and bot-owned workflows/action files included in the US-English check.
-    #: Do not glob workflow directories; they may also contain maintainer-owned files.
+    #: Text files included in the US-English check: Python sources, the root Markdown
+    #: and TOML files, root ``.git*`` dotfiles, the GitHub YAML config directly under
+    #: .github (including dependabot.yml), and the bot-owned workflow and action files.
+    #: Do not glob the workflow directories: a glob would also match any maintainer-owned
+    #: workflow added later, so each bot-owned file is listed by name.
     OWN_SOURCES: ClassVar[tuple[tuple[str, str], ...]] = (
         ("scripts", "*.py"),
         ("tests", "*.py"),
         (".github/workflows", "python-version-check.yml"),
         (".github/workflows", "sync-vorobey-hackerpolice.yml"),
         (".github/actions/ci-checks", "action.yml"),
+        (".github", "*.yml"),
+        ("", "*.md"),
+        ("", "*.toml"),
+        ("", ".git*"),
     )
 
     def test_the_british_spelling_table_covers_every_inflection(self):
@@ -1781,13 +2029,14 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertEqual(offenders, [], "add every inflection to BRITISH_SPELLINGS so no form slips through")
 
     def test_the_project_is_written_in_us_english(self):
-        """Check US English spellings in Python and bot-owned action/workflow files.
+        """Check US English spellings in the text files listed in OWN_SOURCES.
 
         The scan includes comments and docstrings as well as executable text.
-        Its scope is ``OWN_SOURCES``: maintainer-owned workflows, README, rules
-        data, and Dependabot configuration are intentionally excluded. Other
-        workflow files are checked only for bot-owned entry-point paths by the
-        ownership test.
+        Its scope is ``OWN_SOURCES``. The JSON data files (the player database,
+        the snapshot, and the rules data) and the LICENSE text are intentionally
+        excluded: they hold recorded data or legal wording, not project prose.
+        Other workflow files are checked only for bot-owned entry-point paths by
+        the ownership test.
 
         Paths are included only when the matching file exists. The scanner reads
         those selected text files as UTF-8; unrelated assets, binaries, and data
@@ -1801,8 +2050,9 @@ class RepositoryDataTests(unittest.TestCase):
         )
         self.assertGreater(len(paths), 10, "the files this guards have disappeared")
 
-        # The table above spells every British word once, by necessity. Skip
-        # exactly those source lines so the guard cannot flag its own keys.
+        # Each table key is a British spelling, so the table's own lines would
+        # match. Skip exactly those lines by their text so the guard cannot flag
+        # its own keys.
         own_entries = {f'"{british}": "{american}",' for british, american in self.BRITISH_SPELLINGS.items()}
 
         offenders = []
@@ -1826,7 +2076,8 @@ class RepositoryDataTests(unittest.TestCase):
     # rules.garou3299.json is deliberately outside these repository-data checks.
     # It belongs to TF2BD's detector, not this sync, so this tool's formatting
     # rules must not make its edits fail. README.md and the Dependabot config
-    # are also not read by tests. pyproject.toml is a separate, optional input
+    # are not checked for repository data or formatting; the US-English scan
+    # reads their text. pyproject.toml is a separate, optional input
     # to the monthly version-check integration test described above.
 
     # Redaction patterns and public refusal messages are shared across
@@ -1843,8 +2094,8 @@ class RepositoryDataTests(unittest.TestCase):
         ("_URL_TOO_DEEPLY_ENCODED", "[URL omitted: too deeply encoded to inspect safely]"),
         ("NOT_A_REGULAR_FILE", "not a regular file"),
         ("DEFAULT_SNAPSHOT_PATH", '"snapshot/playerlist.vorobey-hackerpolice.json"'),
-        # Count quotation marks so a duplicated value is detected without matching
-        # the identifier used at each substitution site.
+        # Count the quoted literal, so the quotation marks keep the count from matching
+        # the identifier that names the value at each use site.
         ("REDACTED", '"REDACTED"'),
     )
 
@@ -2053,21 +2304,38 @@ class RepositoryDataTests(unittest.TestCase):
                 self.assertTrue(wrote_reason, f"unverifiable answer without a recorded reason: {stripped}")
         self.assertGreaterEqual(answers, 4)
 
-    def test_the_push_diff_answers_for_missing_payload_file_lists(self):
-        """The classifier must be told what git already proved about the push.
+    def test_the_push_path_asks_git_for_every_commit_not_the_payload(self):
+        """Who changed the snapshot in a push comes from git's history, not the payload.
 
-        A live run showed the push payload can omit every commit's file lists, which
-        left the guard unable to say who changed the snapshot. The step computes the
-        push-level diff for its own pause decision anyway, so that answer has to reach
-        ``classify-push``. If the flag is dropped, human edits go back to being reported
-        as unverifiable with no extra cost anywhere else in CI.
+        The payload's commit list is cut at GitHub's 2048-commit limit and its file
+        lists can be missing, so the push path must not read it. It fetches the full
+        history of both ends, lists the push's commits with ``git-evidence``, and
+        classifies that answer. If the payload came back into this path, a long or
+        incomplete push could again be judged by the commits the payload happened to
+        keep.
         """
         workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
-        self.assertIn('--snapshot-in-push "$snapshot_in_push" ' + chr(92), workflow)
-        self.assertIn("snapshot_in_push=yes", workflow)
-        self.assertIn("snapshot_in_push=no", workflow)
-        # The answer comes from the diff the step already runs, not a new git call.
-        self.assertNotIn("git diff-tree", workflow)
+        push = workflow[workflow.index("push_origin() {") : workflow.index("snapshot_history_state() {")]
+        self.assertIn("scripts/snapshot_review.py git-evidence", push)
+        self.assertIn('--git-evidence "$RUNNER_TEMP/git-evidence.json"', push)
+        self.assertLess(push.index("git-evidence"), push.index("classify-push"))
+        self.assertNotIn("--event-file", push)
+        self.assertNotIn("EVENT_PATH", workflow)
+        self.assertNotIn("--snapshot-in-push", workflow)
+        self.assertNotIn("snapshot_in_push", workflow)
+        # The history fetch runs before the push path needs it, and it is a full
+        # history (blobless, unshallowed when the checkout is shallow), not depth 1.
+        self.assertIn(
+            'git fetch --no-tags --filter=blob:none "${unshallow[@]}" origin "$PUSH_BEFORE" "$PUSH_AFTER"', workflow
+        )
+        self.assertIn("unshallow=(--unshallow)", workflow)
+        self.assertLess(
+            workflow.index('git fetch --no-tags --filter=blob:none "${unshallow[@]}"'),
+            workflow.index("origin=$(push_origin)"),
+        )
+        # The answer about the whole push's snapshot diff still decides whether the
+        # push path runs at all.
+        self.assertIn('git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"', workflow)
 
     def test_the_origin_reason_reaches_the_issue_body(self):
         """``push_origin`` runs in a command substitution, so a variable it sets is lost.

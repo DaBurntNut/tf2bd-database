@@ -451,7 +451,10 @@ class DocumentHandlingTests(unittest.TestCase):
         self.assertEqual(player_name({}), "")
 
     def test_a_malformed_name_never_prints_python_syntax(self):
-        """Treat unsupported name values as missing instead of formatting their Python representation."""
+        """Treat unsupported name values as missing, and never print their Python representation.
+
+        Integers display as decimal text, or as a placeholder when too large to print.
+        """
         for value in ({"a": 1}, ["x"], 1.5, True, None):
             self.assertEqual(player_name({"last_seen": {"player_name": value}}), "", value)
         self.assertEqual(player_name({"last_seen": {"player_name": 12345}}), "12345")
@@ -955,7 +958,7 @@ class DisplayPathTests(unittest.TestCase):
                 self.assertEqual(display_path(value), value)
 
     def test_an_empty_quoted_value_does_not_shadow_the_real_secret(self):
-        # ``password=''SECRET`` used to redact the empty body and leave SECRET.
+        # An empty quoted value must not hide the secret after it: ``password=''SECRET`` must redact SECRET.
         for value, secret in (
             ("access_token:''EMPTY_QUOTED_SECRET'", "EMPTY_QUOTED_SECRET"),
             ('access_token=""EMPTY_DQUOTED_SECRET"', "EMPTY_DQUOTED_SECRET"),
@@ -1168,6 +1171,31 @@ class DisplayPathTests(unittest.TestCase):
         encoded_secret = "".join(f"%{byte:02x}" for byte in secret.encode())
         value = f"?x={encoded_secret}%40evil.example"
         self.assertEqual(redact_diagnostic_text(value), value)
+
+    def test_a_second_at_sign_in_the_authority_cannot_expose_the_password(self):
+        """Userinfo runs to the last delimiter in the authority, as ``urlsplit`` reads it.
+
+        With two ``@`` signs before the host, the text between them is still
+        userinfo. Redacting only up to the first ``@`` leaves the password in
+        the diagnostic, so the whole run must go.
+        """
+        secret = "DIAGNOSTIC_SECOND_AT_SECRET"
+        for template in (
+            f"https://user@{secret}@h.invalid/p",
+            f"see https://user:pw@{secret}@h.invalid/p now",
+            f"https:user@{secret}@h.invalid/p",
+            f"see https://user%40{secret}%40h.invalid/p now",
+            f"https://u x@{secret}@h.invalid/p",
+        ):
+            with self.subTest(template=template):
+                shown = playerlist_module.redact_diagnostic_text(template)
+                self.assertNotIn(secret, shown)
+                self.assertIn("REDACTED@h.invalid", shown)
+
+    def test_an_at_sign_after_the_authority_is_left_alone_in_a_diagnostic(self):
+        for text in ("https://h.invalid/a@b", "see https://h.invalid/x and jane@example.com"):
+            with self.subTest(text=text):
+                self.assertEqual(text, playerlist_module.redact_diagnostic_text(text))
 
     def test_a_blank_in_userinfo_cannot_hide_a_password_from_a_diagnostic(self):
         """A blank ends the single-token scan before its ``@``; the span must still go.
@@ -1820,8 +1848,8 @@ class ShippedDatabaseSchemaShapeTests(unittest.TestCase):
     """
 
     ROOT = Path(__file__).resolve().parent.parent
-    # Check only the database owned by this sync. Other repository lists are
-    # maintainer-managed and fall outside this bot's write contract.
+    # Check only the database this sync writes. Other repository files, such as
+    # rules.garou3299.json, are outside the sync's write contract.
     DATABASE = "playerlist.garou3299.json"
     SCHEMA_URL = "https://raw.githubusercontent.com/PazerOP/tf2_bot_detector/master/schemas/v3/playerlist.schema.json"
     # The v3 playerlist schema sets additionalProperties:false at the top level.

@@ -35,9 +35,11 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import json
 import logging
 import os
 import re
+import subprocess  # nosec B404 - git runs with fixed arguments and no shell
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -57,7 +59,7 @@ from playerlist import (
     strict_json_loads,
     write_error_message,
 )
-from report import diagnostic_code, plural
+from report import diagnostic_code
 from sources import (
     HackerpoliceIndex,
     SyncError,
@@ -71,7 +73,6 @@ __all__ = [
     "BOT_AUTHOR_EMAIL",
     "BOT_AUTHOR_NAME",
     "ISSUE_TITLE",
-    "MAX_DIFF_IDS_SHOWN",
     "MAX_SNAPSHOT_BYTES",
     "ORIGIN_BOT",
     "ORIGIN_HUMAN",
@@ -83,6 +84,8 @@ __all__ = [
     "bytes_equal",
     "classify_command",
     "classify_push",
+    "classify_push_from_evidence",
+    "collect_git_evidence",
     "compare_snapshots",
     "is_authorized",
     "is_readable",
@@ -115,12 +118,25 @@ ORIGIN_BOT = "bot"
 ORIGIN_HUMAN = "human"
 ORIGIN_UNVERIFIABLE = "unverifiable"
 
-# GitHub author associations that count as an authorized maintainer.
-AUTHORIZED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+# GitHub author associations that may use /restore and /approve: the repository
+# owner only. This is a deliberate maintainer decision, recorded in commit 58f5a81
+# (committed 2026-12-13).
+# Members, collaborators, and bot accounts are refused on purpose, so a review
+# stays paused until the owner acts. The accepted cost: if the owner is unavailable,
+# nobody else can resolve a review and the pause continues. Do not widen this set
+# to restore the earlier OWNER, MEMBER, and COLLABORATOR rule.
+AUTHORIZED_ASSOCIATIONS = frozenset({"OWNER"})
 
-# Bound the SteamID lists shown in the issue body; the comparison link
-# carries the full diff.
-MAX_DIFF_IDS_SHOWN = 20
+# GitHub's push webhook documents its commits array as holding at most 2048
+# commits ("The array includes a maximum of 2048 commits"; see
+# https://docs.github.com/en/webhooks/webhook-events-and-payloads#push). The
+# payload has no total-count field, so a list of that length may be cut short
+# and cannot prove who made the commits it leaves out. The payload path
+# (classify_push_detail) therefore refuses a list of that length. The workflow's
+# push path no longer reads the list: it asks git for every commit in the push
+# (collect_git_evidence). The payload path remains only for the snapshot-history
+# check, whose payload holds a single commit.
+MAX_PUSH_COMMITS = 2048
 
 # Bound the snapshot bytes this helper will parse. Kept as a module alias so a
 # test can exercise the oversized path without writing a 64 MiB file.
@@ -136,25 +152,27 @@ _MARKER_RE = re.compile(
     re.ASCII,
 )
 # Decisions that resolve a review. A closed issue whose marker names one of these
-# was ended by the bot acting on a command, so a later run must not reopen it; a
-# closed issue without one was ended by hand and does not count as a decision.
+# was ended by the bot acting on a decision (a maintainer command, or an exact
+# manual restore that the bot recorded as "undone"), so a later run must not
+# reopen it. A closed issue without one was ended by hand and does not count.
 RESOLUTIONS = frozenset({"approved", "restored", "undone"})
 # Commands are read two ways. A *mention* may appear anywhere on an unquoted
 # line and is only used to notice ambiguity, so `/restore and /approve` in one
-# sentence still asks for a single choice. An *instruction* must open its line,
-# so prose like "let's not /restore yet" can never rewrite the default branch.
-# Markdown emphasis and list markers are allowed in front of an instruction
-# because they wrap it; a `>` quote is ignored entirely, since quoting the bot's
-# own "reply /restore" text back is not a decision. The patterns also use re.ASCII,
-# so a look-alike command that swaps a Latin letter for a Cyrillic one matches
-# neither a mention nor an instruction.
+# sentence still asks for a single choice. An *instruction* is a command that is
+# the only text on its line, apart from surrounding whitespace, so prose like
+# "let's not /restore yet" can never rewrite the default branch. Markdown
+# emphasis, list markers, and quote marks are not stripped: "**/restore**",
+# "- /restore", and "> /restore" are not instructions. A `>` line is ignored
+# entirely for mentions too, since quoting the bot's own "reply /restore" text
+# back is not a decision. The patterns also use re.ASCII, so a look-alike command
+# that swaps a Latin letter for a Cyrillic one matches neither a mention nor an
+# instruction.
 _COMMAND_PATTERNS: dict[str, re.Pattern[str]] = {
     # The lookbehind keeps a path or word from naming a command: a comment about
     # "docs/restore.md" must not be read as mentioning `/restore`.
     "restore": re.compile(r"(?<![A-Za-z0-9_./-])/restore\b", re.IGNORECASE | re.ASCII),
     "approve": re.compile(r"(?<![A-Za-z0-9_./-])/approve\b", re.IGNORECASE | re.ASCII),
 }
-_PREFIX_RE = re.compile(r"[ \t*>+-]*")
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", re.ASCII)
 
 # Command decisions written to GITHUB_OUTPUT by the parse-command subcommand.
@@ -165,6 +183,14 @@ DECISION_UNAUTHORIZED = "unauthorized"
 DECISION_BOTH = "both"
 DECISION_STALE = "stale"
 DECISION_UNREADABLE_APPROVE = "unreadable_approve"
+# A comment that names a command without issuing it, such as "/restore please".
+DECISION_NOT_ALONE = "not_alone"
+
+# Hidden marker appended to every comment the bot renders. A comment carrying it
+# is never read as a command, so the bot's own replies cannot trigger another reply.
+BOT_REPLY_MARKER = "<!-- snapshot-review-bot-reply -->"
+
+_ONE_COMMAND_SENTENCE = "Put one command on a line of its own; a comment that only mentions a command does nothing."
 
 
 @dataclass(frozen=True)
@@ -173,6 +199,10 @@ class SnapshotParse:
 
     index: HackerpoliceIndex | None
     error: str | None
+    # Short phrase after "the previous snapshot" or "the latest snapshot" that
+    # says why the file could not be read, for example "is not valid JSON
+    # (line 1, column 1)". ``None`` when the snapshot was read.
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -209,10 +239,15 @@ def is_null_sha(value: str) -> bool:
     """Return whether ``value`` is the all-zero SHA that stands for a missing commit.
 
     GitHub reports it as ``before`` when a push creates a branch and as ``after``
-    when a push deletes one. Neither event has a real previous commit to compare
-    against, so no origin can be attributed to it.
+    when a push deletes one. Neither event gives a real before and after pair of
+    commits to compare, so no origin can be attributed to it.
     """
     return _NULL_SHA_RE.fullmatch(value) is not None
+
+
+# The reason a snapshot file is absent. The previous snapshot phrases it as "does not
+# exist at the restore point"; the latest snapshot keeps the plain reason.
+MISSING_SNAPSHOT_REASON = "could not be found"
 
 
 def parse_snapshot_bytes(data: bytes | None, label: str) -> SnapshotParse:
@@ -223,36 +258,49 @@ def parse_snapshot_bytes(data: bytes | None, label: str) -> SnapshotParse:
     returned error is plain text; rendering sanitizes it for Markdown.
     """
     if data is None:
-        return SnapshotParse(index=None, error=f"{label} is missing")
+        return SnapshotParse(index=None, error=f"{label} is missing", reason=MISSING_SNAPSHOT_REASON)
     if len(data) > MAX_SNAPSHOT_BYTES:
         # Report it as an unreadable snapshot instead of failing the step that
         # renders the review, so the maintainer still gets a review issue. Which
-        # commands that issue offers depends on which side is unreadable: a
+        # commands that issue offers depends on which side is unreadable: an
         # unreadable latest snapshot withholds `/approve`, and an unreadable
         # previous snapshot withholds `/restore`.
-        return SnapshotParse(index=None, error=size_limit_message(label, MAX_SNAPSHOT_BYTES))
+        return SnapshotParse(
+            index=None,
+            error=size_limit_message(label, MAX_SNAPSHOT_BYTES),
+            reason=f"is larger than the {MAX_SNAPSHOT_BYTES:,}-byte size limit",
+        )
     try:
         text = data.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        return SnapshotParse(index=None, error=f"{label} is not valid UTF-8: {exc.reason} at byte {exc.start:,}")
+        return SnapshotParse(
+            index=None,
+            error=f"{label} is not valid UTF-8: {exc.reason} at byte {exc.start:,}",
+            reason="is not valid UTF-8 text",
+        )
     try:
         document = strict_json_loads(text)
     except (RecursionError, ValueError) as exc:
         detail = _one_line(str(exc))
+        reason = "is nested too deeply" if isinstance(exc, RecursionError) else "is not valid JSON"
+        if isinstance(exc, json.JSONDecodeError):
+            reason = f"is not valid JSON (line {exc.lineno}, column {exc.colno})"
         if "duplicate key " in detail:
             # The rejection quotes a key from the file. The name is not needed to
             # review the change, so report the failure without echoing that text.
             detail = "a key repeats in the same JSON object; the key name is not shown"
+            reason = "repeats a key in the same object"
         return SnapshotParse(
             index=None,
             error=(f"{label} is not valid JSON: {detail}. Parsing stops at the first problem, so there may be others."),
+            reason=reason,
         )
     if not isinstance(document, dict):
-        return SnapshotParse(index=None, error=not_a_json_object_message(label))
+        return SnapshotParse(index=None, error=not_a_json_object_message(label), reason="is not a JSON object")
     try:
         index = HackerpoliceIndex.build(document, what=label)
     except SyncError as exc:
-        return SnapshotParse(index=None, error=_one_line(str(exc)))
+        return SnapshotParse(index=None, error=_one_line(str(exc)), reason="has no 'players' array")
     return SnapshotParse(index=index, error=None)
 
 
@@ -340,22 +388,22 @@ def classify_push_detail(
     maintainer which proof was missing: the run log that held the details may
     never be opened, and the review issue is the only durable record.
 
-    ``snapshot_in_push`` is the workflow's git answer to "did this push change the
-    snapshot file", and ``None`` means no such answer exists. A live run on 2026-12-13
-    showed GitHub's event payload can carry commit records with no file lists at all,
-    which left every human push unattributed. When git supplies the answer and the
-    push holds exactly one commit, that commit's author is the author of the change,
-    so attribution proceeds. With several commits it does not: only the payload's own
-    per-commit file lists can show which commit made the change, so an unlisted
-    multi-commit push stays unverifiable and says so.
+    ``snapshot_in_push`` is an optional git answer to "did this push change the snapshot
+    file". The sync workflow passes none (its push path reads git's full history through
+    ``classify_push_from_evidence``), and ``None`` means no such answer was supplied. Commit
+    records in the event payload can lack file lists, which leaves a push unattributed by
+    the payload alone. When git supplies the answer and the push holds exactly one commit,
+    that commit's author is the author of the change, so attribution proceeds. With several
+    commits it does not: only the payload's own per-commit file lists can show which commit
+    made the change, so an unlisted multi-commit push stays unverifiable and says so.
     """
     if not isinstance(payload, Mapping):
         return ORIGIN_UNVERIFIABLE, "the push payload is not a JSON object"
     if not validate_sha(before) or not validate_sha(after):
         return ORIGIN_UNVERIFIABLE, "either end of the push is not a full commit SHA"
     # A branch creation can carry a commit list that looks exactly like a bot
-    # update, and a deletion carries one that names a snapshot that no longer
-    # exists. Neither has a previous commit to restore, so the push proves nothing.
+    # update, and a deletion has no commit on the after side. Neither gives a
+    # before and after pair to compare, so the push proves nothing.
     if is_null_sha(before) or is_null_sha(after):
         return ORIGIN_UNVERIFIABLE, "the push created or deleted the branch, so there is no previous commit"
     if payload.get("before") != before or payload.get("after") != after:
@@ -363,6 +411,11 @@ def classify_push_detail(
     commits = payload.get("commits")
     if not isinstance(commits, list) or not commits:
         return ORIGIN_UNVERIFIABLE, "the payload carries no list of commits"
+    if len(commits) >= MAX_PUSH_COMMITS:
+        return (
+            ORIGIN_UNVERIFIABLE,
+            f"the payload holds GitHub's maximum of {MAX_PUSH_COMMITS:,} commits, so the list may be truncated",
+        )
     head_commit = payload.get("head_commit")
     if not isinstance(head_commit, Mapping) or head_commit.get("id") != after:
         return ORIGIN_UNVERIFIABLE, "the payload head commit is not the commit at the end of the push"
@@ -412,13 +465,15 @@ def classify_push(
     commit that names the snapshot carries the bot identity, so a verified bot
     update can continue syncing without review. It is ``human`` when at least
     one snapshot commit carries a different author. Anything the payload
-    cannot establish — a branch creation or deletion, a force push that omits
-    commits, a truncated commit list, or a snapshot change no commit claims —
-    returns ``unverifiable`` so the workflow pauses and says it cannot verify
-    the change instead of claiming a human made it.
+    cannot establish — a branch creation or deletion, a commit list at GitHub's
+    2048-commit maximum (which may be truncated), or a snapshot change no commit
+    claims — returns ``unverifiable`` so the workflow pauses and says it cannot
+    verify the change instead of claiming a human made it.
 
     ``classify_push_detail`` returns the same value together with the sentence
-    naming the check that could not establish it.
+    naming the check that could not establish it. The workflow does not call this
+    for a push that git says changed the snapshot: it uses
+    ``classify_push_from_evidence`` on git's own commit list instead.
     """
     origin, _ = classify_push_detail(
         payload,
@@ -428,6 +483,119 @@ def classify_push(
         snapshot_in_push=snapshot_in_push,
     )
     return origin
+
+
+def _git(*args: str) -> subprocess.CompletedProcess[str]:
+    """Run one git command in the current directory and capture its output."""
+    # Arguments are fixed or validated SHAs and paths; there is no shell. Undecodable
+    # bytes in a commit name are replaced, so such a name never equals the bot's.
+    return subprocess.run(  # nosec B603 B607 - fixed git arguments, no shell, git from PATH
+        ["git", *args], check=False, capture_output=True, encoding="utf-8", errors="replace"
+    )
+
+
+def collect_git_evidence(*, before: str, after: str, snapshot_path: str) -> dict[str, object]:
+    """Read one push's commits from git, which a payload can truncate.
+
+    Run in the checkout, which must hold the full history back to ``before``.
+    A push that is not a fast-forward rewrote history, so the commits between its
+    two ends do not describe its change, and that raises ``SyncError``. So does
+    any git failure. The result counts the commits in the push, lists the
+    non-merge commits that changed the snapshot with their author identities, and
+    counts merge commits that changed it relative to any parent.
+    """
+    if not validate_sha(before) or not validate_sha(after):
+        raise SyncError("the push ends are not full commit SHAs")
+    ancestry = _git("merge-base", "--is-ancestor", before, after)
+    if ancestry.returncode == 1:
+        raise SyncError("the push rewrote history, so its commits do not describe its change")
+    if ancestry.returncode != 0:
+        raise SyncError("git could not compare the two ends of the push")
+    counted = _git("rev-list", "--count", f"{before}..{after}")
+    if counted.returncode != 0 or not counted.stdout.strip().isdigit():
+        raise SyncError("git could not count the commits in the push")
+    merges = _git("rev-list", "--merges", f"{before}..{after}")
+    if merges.returncode != 0:
+        raise SyncError("git could not list the merge commits in the push")
+    merges_touching = 0
+    for merge in merges.stdout.split():
+        parents = _git("rev-list", "--parents", "-n", "1", merge)
+        if parents.returncode != 0:
+            raise SyncError("git could not read a merge commit's parents")
+        for parent in parents.stdout.split()[1:]:
+            diff = _git("diff", "--quiet", parent, merge, "--", snapshot_path)
+            if diff.returncode not in (0, 1):
+                raise SyncError("git could not compare a merge commit with its parent")
+            if diff.returncode == 1:
+                merges_touching += 1
+                break
+    # --full-history keeps git from pruning side-branch commits that changed the file.
+    log = _git(
+        "log",
+        "--no-merges",
+        "--full-history",
+        "--format=%H%x1f%an%x1f%ae",
+        f"{before}..{after}",
+        "--",
+        snapshot_path,
+    )
+    if log.returncode != 0:
+        raise SyncError("git could not list the commits that changed the snapshot")
+    touching: list[dict[str, str]] = []
+    for line in log.stdout.splitlines():
+        if not line:
+            continue
+        fields = line.split("\x1f")
+        if len(fields) != 3:
+            raise SyncError("git printed a commit record in an unexpected form")
+        sha, name, email = fields
+        touching.append({"sha": sha, "name": name, "email": email})
+    return {"commits": int(counted.stdout), "merges_touching": merges_touching, "touching": touching}
+
+
+def classify_push_from_evidence(evidence: object) -> tuple[str, str]:
+    """Return a push's origin and, when unverifiable, the sentence that says why.
+
+    ``evidence`` comes from ``collect_git_evidence``. Git lists every commit in
+    the push, so the payload cap does not apply. A merge that changed the snapshot,
+    or a push where no commit did, cannot be pinned on one author, so it is
+    unverifiable. ``bot`` needs every touching commit to carry the bot identity;
+    a touching commit with another name or email makes the change ``human``, and
+    a touching commit with an empty name or email makes it unverifiable, because
+    no author can be named. Malformed evidence raises
+    ``SyncError``; the workflow reports that as ``unverifiable``, so the review
+    stays open rather than reading as a bot update.
+    """
+    if not isinstance(evidence, Mapping):
+        raise SyncError("the git evidence is not a JSON object")
+    commits = evidence.get("commits")
+    merges_touching = evidence.get("merges_touching")
+    touching = evidence.get("touching")
+    if not isinstance(commits, int) or isinstance(commits, bool) or commits < 0:
+        raise SyncError("the git evidence has no valid commit count")
+    if not isinstance(merges_touching, int) or isinstance(merges_touching, bool) or merges_touching < 0:
+        raise SyncError("the git evidence has no valid merge count")
+    if not isinstance(touching, list):
+        raise SyncError("the git evidence has no list of touching commits")
+    if len(touching) > commits:
+        raise SyncError("the git evidence lists more touching commits than the push holds")
+    if commits == 0:
+        return ORIGIN_UNVERIFIABLE, "the push holds no commits"
+    if merges_touching:
+        return ORIGIN_UNVERIFIABLE, "a merge commit changed the snapshot file, so no single author can be named"
+    if not touching:
+        return ORIGIN_UNVERIFIABLE, "git reports that the push changed the snapshot file, but no commit in it did"
+    bot_flags: list[bool] = []
+    for entry in touching:
+        if not isinstance(entry, Mapping):
+            raise SyncError("the git evidence has a commit record that is not an object")
+        sha, name, email = entry.get("sha"), entry.get("name"), entry.get("email")
+        if not isinstance(sha, str) or not isinstance(name, str) or not isinstance(email, str):
+            raise SyncError("the git evidence has a commit record without string fields")
+        if not name or not email:
+            return ORIGIN_UNVERIFIABLE, f"commit {sha[:7]} changed the snapshot without an author identity"
+        bot_flags.append(name == BOT_AUTHOR_NAME and email == BOT_AUTHOR_EMAIL)
+    return (ORIGIN_BOT if all(bot_flags) else ORIGIN_HUMAN), ""
 
 
 def select_issue(
@@ -443,9 +611,11 @@ def select_issue(
     instead of acting on an unreadable state. When no review issue matches,
     this returns ``None``.
 
-    Open reviews take the lowest number so a duplicate cannot steal the state.
-    Closed ones take the newest (``newest=True``), since an older closed review
-    belongs to a snapshot that has long since moved on.
+    By default the lowest-numbered match wins, so a duplicate open review cannot
+    take over the state. The workflow passes ``newest=True`` for the closed list,
+    where the highest number wins, since an older closed review belongs to a
+    snapshot that has long since moved on. The flag applies to whatever list it
+    is given; the function does not tell open from closed reviews.
 
     ``unresolved_only=True`` skips issues whose marker already records an
     outcome. Without it, one decided review closed after an older hand-closed
@@ -481,9 +651,9 @@ def _command_scan(body: str) -> tuple[set[str], set[str]]:
     """Return ``(mentions, instructions)`` for one comment body.
 
     ``mentions`` holds every command named anywhere on an unquoted line.
-    ``instructions`` holds only commands that open their line. Both are case-
-    insensitive and require a word boundary after the command, so ``/restores``
-    counts as neither.
+    ``instructions`` holds only commands that are the entire line, ignoring
+    surrounding whitespace. Both are case-insensitive and require a word
+    boundary after the command, so ``/restores`` counts as neither.
     """
     mentions: set[str] = set()
     instructions: set[str] = set()
@@ -492,17 +662,17 @@ def _command_scan(body: str) -> tuple[set[str], set[str]]:
         # A quoted line repeats someone else's words; it is never an instruction.
         if line.startswith(">"):
             continue
-        rest = _PREFIX_RE.sub("", line, count=1)
+        alone = raw_line.strip()
         for name, pattern in _COMMAND_PATTERNS.items():
             if pattern.search(line):
                 mentions.add(name)
-            if pattern.match(rest):
+            if pattern.fullmatch(alone):
                 instructions.add(name)
     return mentions, instructions
 
 
 def parse_commands(body: str) -> tuple[bool, bool]:
-    """Return ``(mentions_restore, mentions_approve)`` anywhere in a comment.
+    """Return ``(mentions_restore, mentions_approve)`` for commands named anywhere on an unquoted line.
 
     A mention is used only to detect an ambiguous comment. Call
     ``parse_instructions`` to learn which command a maintainer actually issued.
@@ -512,7 +682,7 @@ def parse_commands(body: str) -> tuple[bool, bool]:
 
 
 def parse_instructions(body: str) -> tuple[bool, bool]:
-    """Return ``(issued_restore, issued_approve)`` for commands that start a line.
+    """Return ``(issued_restore, issued_approve)`` for commands alone on a line.
 
     Prose that mentions a command without issuing it returns ``(False, False)``.
     """
@@ -521,7 +691,7 @@ def parse_instructions(body: str) -> tuple[bool, bool]:
 
 
 def is_authorized(association: str | None, author: str | None = None) -> bool:
-    """Return whether a comment author counts as an authorized maintainer.
+    """Return whether a comment author may use ``/restore`` or ``/approve``.
 
     Bot accounts never count, even when their association would otherwise
     qualify. A missing association never counts.
@@ -544,9 +714,11 @@ def _last_marker(body: str) -> re.Match[str] | None:
 def parse_marker(body: str) -> tuple[str | None, str | None]:
     """Extract ``(restore_sha, latest_sha)`` from an issue body marker.
 
-    Returns ``(None, None)`` when the marker is missing or either SHA is
-    invalid, so the caller fails closed and asks a maintainer to
-    investigate rather than guessing a restore point.
+    Returns ``(None, None)`` when the marker is missing, when its latest SHA is
+    missing or invalid, or when a restore SHA is present but invalid, so the
+    caller fails closed and asks a maintainer to investigate rather than
+    guessing a restore point. An empty restore SHA means no restore point and
+    comes back as ``None`` beside a valid latest SHA.
 
     The **last** marker in the body wins: the bot always appends its live
     marker at the end, so a marker pasted earlier in the text cannot decide
@@ -623,37 +795,6 @@ def _compare_url(repository: str, restore_sha: str | None, latest_sha: str | Non
     return f"https://github.com/{repository}/compare/{restore_sha}...{latest_sha}"
 
 
-def _steamid_list(steamids: tuple[str, ...]) -> str:
-    """Render a bounded list of SteamIDs as inline code, with an overflow note."""
-    shown = steamids[:MAX_DIFF_IDS_SHOWN]
-    text = ", ".join(f"`{steamid}`" for steamid in shown)
-    hidden = len(steamids) - len(shown)
-    if hidden > 0:
-        text += f", and {hidden:,} more (see the comparison link for the full list)"
-    return text
-
-
-def _unusable_lines(parsed: SnapshotParse, label: str) -> list[str]:
-    """Render the unusable-row summary for one parsed snapshot, if any."""
-    if parsed.index is None or parsed.index.skipped == 0:
-        return []
-    count = parsed.index.skipped
-    lines = [f"- Unusable {plural(count, 'ID', 'IDs')} in {label}: {count:,}"]
-    if parsed.index.skipped_examples:
-        examples = ", ".join(diagnostic_code(example) for example in parsed.index.skipped_examples)
-        lines.append(f"  - Examples: {examples}")
-    lines.append(
-        "  - The bot does not assume an unusable ID was a manual mistake; upstream itself may have supplied it."
-    )
-    return lines
-
-
-def _usable_line(label: str, index: HackerpoliceIndex) -> str:
-    """Render ``- {label}: N usable SteamID(s)`` with correct pluralization."""
-    count = len(index.by_steamid)
-    return f"- {label}: {count:,} {plural(count, 'usable SteamID', 'usable SteamIDs')}"
-
-
 _PATH_BREAK_CHARS = ("`", chr(13), chr(10), chr(9), chr(92))
 _MAX_SNAPSHOT_PATH_CHARS = 200
 
@@ -662,8 +803,10 @@ def _pause_notice(snapshot_path: str) -> str | None:
     """Return the opening pause sentence, or ``None`` if the path is unusable.
 
     The path comes from the job's own configuration rather than from anyone's
-    comment, but it is still rendered into Markdown, so anything that could end
-    the inline code span or add a line is refused rather than rewritten.
+    comment, but it is still rendered into Markdown. A path that is empty, longer
+    than the limit, absolute (starting with ``/`` or ``~``), or containing a
+    backtick, carriage return, line feed, tab, or backslash is refused rather
+    than rewritten.
     """
     candidate = snapshot_path.strip()
     if not candidate or len(candidate) > _MAX_SNAPSHOT_PATH_CHARS:
@@ -685,12 +828,15 @@ def _origin_reason_line(reason: str) -> str | None:
     """Render why the origin could not be verified, or ``None`` if unusable.
 
     The text comes from this workflow's own checks, not from a comment, but it
-    can quote a payload error, so it is collapsed to one line, stripped of
-    backticks, and bounded before it reaches the issue body.
+    can quote a payload error, so it is collapsed to one line, has each
+    backtick replaced by an apostrophe, and is bounded before it reaches the
+    issue body.
     """
     collapsed = " ".join(reason.split())
     if not collapsed:
         return None
+    if collapsed[-1] not in ".!?":
+        collapsed += "."
     if len(collapsed) > _MAX_ORIGIN_REASON_CHARS:
         collapsed = collapsed[: _MAX_ORIGIN_REASON_CHARS - 1] + "."
     return f"Why this is unverifiable: {collapsed.replace('`', chr(39))}"
@@ -706,19 +852,29 @@ def render_issue_body(
     origin: str,
     snapshot_path: str = "",
     origin_reason: str = "",
+    previous_unavailable: bool = False,
 ) -> str:
     """Render the snapshot-review issue body for one snapshot change.
 
     ``origin`` is ``"human"`` when the change is verified as outside a bot
     update, or ``"unverifiable"`` when its origin cannot be verified. The
-    unverifiable variant never claims a human made the change. The third value
-    ``classify_push`` can return, ``bot``, never reaches this renderer: a
-    verified bot update opens no review.
+    unverifiable variant never claims a human made the change. Any value other
+    than ``"unverifiable"`` is rendered as the human variant. The third value
+    ``classify_push`` can return, ``bot``, must never reach this renderer: the
+    workflow maps it to no review, because a verified bot update opens none.
 
     Both variants offer ``/restore`` only when the previous snapshot was read,
     so a restore is never advertised from a guessed previous state. When that
     snapshot is readable, an unattributed change still says so: the unknown is
     who edited the file, not what the file used to contain.
+
+    The added and removed SteamIDs are deliberately not listed here: the
+    comparison link is the only place they appear, so do not re-add the counts
+    or the ID blocks. They were left out for the reviewed layout. An unreadable
+    previous snapshot removes the ``/restore`` option rather than offering one
+    that cannot be checked. A command that is not
+    offered gets one sentence after the commands, saying which snapshot could
+    not be read and why.
 
     ``origin_reason`` names the check that could not attribute the change. It
     is shown only for ``"unverifiable"``, and empty or unusable values add
@@ -727,11 +883,19 @@ def render_issue_body(
     ``snapshot_path`` is the configured snapshot file. When it is usable it is
     named in the pause notice, so a maintainer reading a notification knows
     which file is waiting without opening the run.
+
+    ``previous_unavailable`` is set when the restore point could not be read
+    for a reason other than a verified absence, such as a failed fetch. The
+    previous snapshot is then reported as unreadable, never as missing, because
+    the bot did not establish that the file is absent.
     """
     diff = compare_snapshots(previous_bytes, current_bytes)
     previous_ok = diff.previous.index is not None
     current_ok = diff.current.index is not None
     unverifiable = origin == "unverifiable"
+    restore_known = restore_sha is not None and validate_sha(restore_sha)
+    # Set when the investigate sentence belongs after the command sentence, not in the opening.
+    investigate_after_commands = False
     lines: list[str] = ["## Snapshot changed — review required", ""]
 
     pause_notice = _pause_notice(snapshot_path)
@@ -741,14 +905,24 @@ def render_issue_body(
 
     if unverifiable:
         lines.append("I can't verify this change. The bot is paused.")
-        lines.append("")
         if previous_ok:
+            lines.append("")
             lines.append(
                 "The snapshot before this change was read, so this edit can be undone. "
                 "What is unknown is who made the change, not what it replaced."
             )
+        elif not restore_known:
+            lines.append("")
+            lines.append("The previous snapshot cannot be identified. Please investigate rather than guessing.")
+        elif previous_bytes is None and not previous_unavailable:
+            # The command sentence below already says the file does not exist at the restore point,
+            # so the investigate sentence follows it instead of coming first.
+            investigate_after_commands = True
         else:
-            lines.append("The previous snapshot cannot be safely identified. Please investigate rather than guessing.")
+            lines.append("")
+            lines.append(
+                "The previous snapshot at the restore point cannot be read. Please investigate rather than guessing."
+            )
         reason = _origin_reason_line(origin_reason)
         if reason is not None:
             lines.append("")
@@ -762,94 +936,118 @@ def render_issue_body(
         lines.append(f"Review what changed: [comparison link]({compare_url})")
 
     lines.append("")
-    if current_ok or previous_ok:
-        lines.append("Put one command on a line of its own; a comment that only mentions a command does nothing.")
-        lines.append("")
     if previous_ok:
         lines.append("- Reply `/restore` to restore the previous snapshot and run a fresh sync.")
     if current_ok:
         lines.append("- Reply `/approve` to accept this snapshot and run a fresh sync.")
-    elif previous_ok:
+    if previous_ok or current_ok:
         lines.append("")
-        lines.append("`/approve` is not available while the latest snapshot cannot be read as-is.")
-    lines.append("")
-    lines.append(
-        "Before approving: If players were removed from the snapshot, the bot may no longer be able to tell "
-        "that they disappeared from the upstream list."
+        lines.append(_ONE_COMMAND_SENTENCE)
+    command_reasons = _command_reason_lines(
+        diff,
+        previous_looked_up=previous_bytes is not None or restore_known,
+        # Without a valid restore point nothing was read, so "cannot be read" would be wrong.
+        previous_unavailable=previous_unavailable and restore_known,
     )
-    if not unverifiable:
+    if command_reasons:
+        if previous_ok or current_ok:
+            lines.append("")
+        lines.extend(command_reasons)
+    paragraphs: list[str] = []
+    if investigate_after_commands:
+        paragraphs.append("Please investigate rather than guessing.")
+    if not previous_ok and not current_ok:
+        # A missing latest file has nothing to edit, so the step is to add it back.
+        if current_bytes is None:
+            step = "Next step: Add the latest snapshot file back so it can be read."
+        else:
+            step = "Next step: Edit the latest snapshot file so it can be read."
+        paragraphs.append(f"{step} Each change to the file updates this issue.")
+    if current_ok:
+        paragraphs.append(
+            "Before approving: If players were removed from the snapshot, the bot may no longer be able to tell "
+            "that they disappeared from the upstream list."
+        )
+    # With neither snapshot readable, the "Next step" paragraph already says each change updates the issue.
+    if not unverifiable and (previous_ok or current_ok):
+        again = "If the snapshot changes again, this issue will be updated and you'll need to review the new version."
+        if previous_ok:
+            again += " If you manually restore the exact previous snapshot, the bot can resume and close this issue."
+        paragraphs.append(again)
+    paragraphs.append(
+        "The bot tries to close every open bot pull request and delete its branch. If that fails, the workflow "
+        "run shows a warning and says not to merge the affected bot pull request. Do not merge an old bot pull "
+        "request while this issue is open. The bot closes those pull requests in the same run that pauses the "
+        "sync. A merge clicked before that close finishes still succeeds, so wait for the close before merging."
+    )
+    for paragraph in paragraphs:
         lines.append("")
-        lines.append(
-            "If the snapshot changes again, this issue will be updated and you'll need to review the new version. "
-            "If you manually restore the exact previous snapshot, the bot can resume and close this issue."
-        )
-
-    lines.append("")
-    lines.append("### What changed")
-    lines.append("")
-    previous_index = diff.previous.index
-    current_index = diff.current.index
-    if previous_index is not None and current_index is not None:
-        lines.append(_usable_line("Previous snapshot", previous_index))
-        lines.append(_usable_line("Latest snapshot", current_index))
-        lines.append(
-            f"- Added since the previous snapshot: {len(diff.added):,} {plural(len(diff.added), 'SteamID', 'SteamIDs')}"
-        )
-        lines.append(
-            f"- Removed since the previous snapshot: {len(diff.removed):,} "
-            f"{plural(len(diff.removed), 'SteamID', 'SteamIDs')}"
-        )
-        if diff.added:
-            lines.append(f"- Added IDs: {_steamid_list(diff.added)}")
-        if diff.removed:
-            lines.append(f"- Removed IDs: {_steamid_list(diff.removed)}")
-    elif previous_index is not None:
-        lines.append(_usable_line("Previous snapshot", previous_index))
-        lines.append("- Latest snapshot: cannot be read as-is")
-        if diff.current.error is not None:
-            lines.append(f"- Latest snapshot error: {diagnostic_code(diff.current.error)}")
-    elif current_index is not None:
-        lines.append("- Previous snapshot: cannot be safely identified")
-        if diff.previous.error is not None:
-            lines.append(f"- Previous snapshot error: {diagnostic_code(diff.previous.error)}")
-        lines.append(_usable_line("Latest snapshot", current_index))
-    else:
-        lines.append("- Previous snapshot: cannot be safely identified")
-        if diff.previous.error is not None:
-            lines.append(f"- Previous snapshot error: {diagnostic_code(diff.previous.error)}")
-        lines.append("- Latest snapshot: cannot be read as-is")
-        if diff.current.error is not None:
-            lines.append(f"- Latest snapshot error: {diagnostic_code(diff.current.error)}")
-
-    lines.extend(_unusable_lines(diff.previous, "the previous snapshot"))
-    lines.extend(_unusable_lines(diff.current, "the latest snapshot"))
-
-    lines.append("")
-    lines.append("### Snapshot commits")
-    lines.append("")
-    restore_display = restore_sha if restore_sha is not None and validate_sha(restore_sha) else "unknown"
-    latest_display = latest_sha if latest_sha is not None and validate_sha(latest_sha) else "unknown"
-    lines.append(f"- Restore point (before the first edit): `{restore_display}`")
-    lines.append(f"- Latest snapshot: `{latest_display}`")
-    lines.append("")
-    lines.append(
-        "Any open bot pull request was closed and its branch deleted, so it has no merge button. Do not merge an "
-        "old bot pull request while this issue is open: restoring that branch is deliberate, and the check that "
-        "closes it runs about 45 to 50 seconds after an edit reaches the default branch."
-    )
+        lines.append(paragraph)
     lines.append("")
     lines.append(render_marker(restore_sha, latest_sha))
     return "\n".join(lines) + "\n"
 
 
+def _command_reason_lines(
+    diff: SnapshotDiff, *, previous_looked_up: bool, previous_unavailable: bool = False
+) -> list[str]:
+    """Render one sentence saying why ``/restore`` or ``/approve`` is not offered.
+
+    Nothing is rendered when both snapshots can be read. Otherwise the sentence
+    names each unreadable side and the reason it could not be read. When no
+    restore point is known and no previous snapshot was provided, the previous
+    snapshot was never looked up, so the sentence says the restore point is
+    unknown instead of that the file was not found. When the restore point could
+    not be read (``previous_unavailable``), the previous snapshot is described as
+    unreadable, not missing.
+    """
+    previous_ok = diff.previous.index is not None
+    current_ok = diff.current.index is not None
+    if previous_ok and current_ok:
+        return []
+    if not previous_ok and previous_unavailable:
+        previous = "the previous snapshot at the restore point cannot be read"
+    elif previous_ok or previous_looked_up:
+        if diff.previous.reason == MISSING_SNAPSHOT_REASON:
+            previous = "the previous snapshot does not exist at the restore point"
+        else:
+            previous = f"the previous snapshot {_read_reason(diff.previous)}"
+    else:
+        previous = "the restore point is unknown"
+    latest = f"the latest snapshot {_read_reason(diff.current)}"
+    if not previous_ok and not current_ok:
+        return [f"Neither command is offered: {previous}, and {latest}."]
+    if not previous_ok:
+        return [f"`/restore` is not offered because {previous}."]
+    return [f"`/approve` is not offered because {latest}."]
+
+
+def _read_reason(parsed: SnapshotParse) -> str:
+    """Return the reason phrase for one unreadable snapshot."""
+    return parsed.reason or "cannot be read"
+
+
 def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = None) -> str:
     """Render a bot comment body for one command outcome.
 
-    ``kind`` is one of the decision strings plus the resolution outcomes
-    (``manual_restore``, ``approved``, ``restored``, ``restore_pr``,
-    ``stale_pr``, ``restore_body``, ``reopened``, ``investigate``). Unknown
-    kinds raise ``SyncError``.
+    ``kind`` is one of the rejected decisions (``unauthorized``, ``both``,
+    ``stale``, ``not_alone``, or ``unreadable_approve``) or one of the outcome
+    kinds (``manual_restore``, ``approved``, ``restored``, ``restore_pr``,
+    ``stale_pr``, ``restore_body``, ``reopened``, ``investigate``,
+    ``investigate_latest``). Unknown kinds raise ``SyncError``. So do the
+    decision values ``approve``, ``restore``, and ``no_command``, which the
+    command classifier returns but which have no comment of their own.
+
+    Every body ends with ``BOT_REPLY_MARKER`` on its own line, so the bot never
+    reads its own comment as a command.
     """
+    return _comment_text(kind, error=error, pr_url=pr_url) + BOT_REPLY_MARKER + "\n"
+
+
+def _comment_text(kind: str, *, error: str | None = None, pr_url: str | None = None) -> str:
+    """Return the visible text of a bot comment, without the hidden marker."""
+    if kind == DECISION_NOT_ALONE:
+        return "Nothing changed. " + _ONE_COMMAND_SENTENCE + "\n"
     if kind == DECISION_UNAUTHORIZED:
         return "Only an authorized maintainer can use `/restore` or `/approve`.\n"
     if kind == DECISION_BOTH:
@@ -902,8 +1100,12 @@ def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = 
         )
     if kind == "investigate":
         return (
-            "The previous snapshot cannot be safely identified. "
+            "The previous snapshot cannot be identified. "
             "Please investigate rather than guessing; the bot stays paused.\n"
+        )
+    if kind == "investigate_latest":
+        return (
+            "The latest snapshot cannot be identified. Please investigate rather than guessing; the bot stays paused.\n"
         )
     raise SyncError(f"unknown comment kind: {kind}")
 
@@ -918,22 +1120,28 @@ def classify_command(
 ) -> CommandDecision:
     """Classify one issue comment without acting on it.
 
-    Checks run in order: authorization, ambiguity, no instruction, stale
-    snapshot, then readability for ``/approve``. Naming both commands anywhere
-    in an authorized comment is ambiguous and never acts, even when only one of
-    them opens a line. A command must open a line to count as an instruction, so
-    prose that mentions ``/restore`` does not move the snapshot. A stale
-    snapshot (current bytes differ from the bytes shown in the issue) never
+    Checks run in order: the bot's own reply marker, whether the comment names a
+    command at all, authorization, ambiguity, a mention without an instruction,
+    stale snapshot, then readability for ``/approve``. A comment that names no
+    command is ``no_command`` for anyone, so ordinary discussion gets no reply.
+    Naming both commands anywhere in an authorized comment is ambiguous and never
+    acts, even when only one of them stands alone on a line. A command must be the
+    only text on its line to count as an instruction, so prose that mentions
+    ``/restore`` does not move the snapshot; an authorized comment that only
+    mentions one is ``not_alone`` and gets a reply saying why nothing changed. A
+    stale snapshot (current bytes differ from the bytes shown in the issue) never
     yields an action, so an outdated version is not acted on.
     """
     has_restore, has_approve = parse_commands(body)
     issued_restore, issued_approve = parse_instructions(body)
+    if BOT_REPLY_MARKER in body or (not has_restore and not has_approve):
+        return CommandDecision(decision=DECISION_NO_COMMAND, has_restore=has_restore, has_approve=has_approve)
     if not is_authorized(association, author):
         return CommandDecision(decision=DECISION_UNAUTHORIZED, has_restore=has_restore, has_approve=has_approve)
     if (has_restore and has_approve) or (issued_restore and issued_approve):
         return CommandDecision(decision=DECISION_BOTH, has_restore=has_restore, has_approve=has_approve)
     if not issued_restore and not issued_approve:
-        return CommandDecision(decision=DECISION_NO_COMMAND, has_restore=has_restore, has_approve=has_approve)
+        return CommandDecision(decision=DECISION_NOT_ALONE, has_restore=has_restore, has_approve=has_approve)
     if not bytes_equal(current_bytes, latest_bytes):
         return CommandDecision(decision=DECISION_STALE, has_restore=has_restore, has_approve=has_approve)
     if issued_approve:
@@ -1060,6 +1268,11 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="TEXT",
         help="why the origin could not be verified, shown only for an unattributed change",
     )
+    compare.add_argument(
+        "--previous-unavailable",
+        action="store_true",
+        help="the restore point could not be read for a reason other than a verified absence",
+    )
     compare.add_argument("--output", required=True, metavar="PATH", help="issue body output file")
 
     marker = subparsers.add_parser("parse-marker", help="extract restore and latest SHAs from an issue body")
@@ -1087,11 +1300,28 @@ def build_parser() -> argparse.ArgumentParser:
     manual.add_argument("--current", required=True, metavar="PATH", help="current snapshot file")
     manual.add_argument("--restore", required=True, metavar="PATH", help="restore-point snapshot file")
 
+    evidence = subparsers.add_parser(
+        "git-evidence",
+        help="list the commits of a push from git's full history, run in a checkout that holds it",
+    )
+    evidence.add_argument("--snapshot", required=True, metavar="PATH", help="snapshot path in the repository")
+    evidence.add_argument("--before", required=True, metavar="SHA", help="push before SHA")
+    evidence.add_argument("--after", required=True, metavar="SHA", help="push after SHA")
+
     push = subparsers.add_parser("classify-push", help="classify the origin of a push's snapshot change")
-    push.add_argument("--event-file", required=True, metavar="PATH", help="GitHub event payload file")
-    push.add_argument("--snapshot", required=True, metavar="PATH", help="snapshot path as the event lists it")
-    push.add_argument("--before", required=True, metavar="SHA", help="push before SHA")
-    push.add_argument("--after", required=True, metavar="SHA", help="push after SHA")
+    push.add_argument(
+        "--event-file",
+        metavar="PATH",
+        help="GitHub event payload file; used when no --git-evidence file is given",
+    )
+    push.add_argument(
+        "--git-evidence",
+        metavar="PATH",
+        help="JSON from git-evidence; when given, git decides and the payload is not read",
+    )
+    push.add_argument("--snapshot", metavar="PATH", help="snapshot path as the event lists it (event-file path)")
+    push.add_argument("--before", metavar="SHA", help="push before SHA (event-file path)")
+    push.add_argument("--after", metavar="SHA", help="push after SHA (event-file path)")
     push.add_argument(
         "--snapshot-in-push",
         default="",
@@ -1126,6 +1356,7 @@ def _run_compare(args: argparse.Namespace) -> int:
         origin=args.origin,
         snapshot_path=args.snapshot,
         origin_reason=args.origin_reason,
+        previous_unavailable=args.previous_unavailable,
     )
     _write_text_file(Path(args.output), body)
     return 0
@@ -1180,15 +1411,28 @@ def _run_check_manual_restore(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_git_evidence(args: argparse.Namespace) -> int:
+    evidence = collect_git_evidence(before=args.before, after=args.after, snapshot_path=args.snapshot)
+    print(json.dumps(evidence, sort_keys=True))
+    return 0
+
+
 def _run_classify_push(args: argparse.Namespace) -> int:
-    payload = _read_json_file(Path(args.event_file))
-    origin, reason = classify_push_detail(
-        payload,
-        snapshot_path=args.snapshot,
-        before=args.before,
-        after=args.after,
-        snapshot_in_push={"yes": True, "no": False}.get(args.snapshot_in_push),
-    )
+    if args.git_evidence is not None:
+        origin, reason = classify_push_from_evidence(_read_json_file(Path(args.git_evidence)))
+    elif args.event_file is not None:
+        if args.snapshot is None or args.before is None or args.after is None:
+            raise SyncError("classify-push with --event-file needs --snapshot, --before, and --after")
+        payload = _read_json_file(Path(args.event_file))
+        origin, reason = classify_push_detail(
+            payload,
+            snapshot_path=args.snapshot,
+            before=args.before,
+            after=args.after,
+            snapshot_in_push={"yes": True, "no": False}.get(args.snapshot_in_push),
+        )
+    else:
+        raise SyncError("classify-push needs --git-evidence or --event-file")
     _write_github_outputs(origin=origin)
     print(f"origin={origin}")
     if reason:
@@ -1234,6 +1478,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_render_comment(args)
         if args.command == "check-manual-restore":
             return _run_check_manual_restore(args)
+        if args.command == "git-evidence":
+            return _run_git_evidence(args)
         if args.command == "classify-push":
             return _run_classify_push(args)
         if args.command == "select-issue":

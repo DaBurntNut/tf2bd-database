@@ -6,8 +6,10 @@ import base64
 import dataclasses
 import http.client
 import io
+import itertools
 import json
 import os
+import random
 import ssl
 import subprocess
 import sys
@@ -52,6 +54,40 @@ from sources import (
     load_first_available_raw,
     load_snapshot,
 )
+
+# Seeded generator for the second-pass secrecy check. Each input is a recognized
+# credential URL -- a scheme, a userinfo separator, a secret, an "@" or "%40"
+# before the host, and a sensitive query or fragment -- with prose around it.
+# The secret is always planted, so any appearance in the output is a leak.
+REDACTION_FUZZ_SECRET = "FZSECRET"
+REDACTION_FUZZ_SEED = 7
+REDACTION_FUZZ_CASES = 3000
+
+
+def seeded_credential_url(rng: random.Random) -> str:
+    """Return one generated credential-bearing URL with the planted secret."""
+    scheme = rng.choice(("https", "http", "ftp", "ftps", "sftp", "scp")) + rng.choice(("://", ":", "://"))
+    user = rng.choice(("user", "u", "a.b", "tok%20en", "x")) + rng.choice((":", "%3A", "%3a"))
+    user += REDACTION_FUZZ_SECRET + ("" if rng.random() < 0.6 else rng.choice(("1", "%41", "é")))
+    host = rng.choice(("h.invalid", "example.invalid:21", "[::1]"))
+    tail = rng.choice(
+        (
+            "/p",
+            "/x/y",
+            "",
+            "/p?token={s}",
+            "/p?a=b&token={s}",
+            "/p#token={s}",
+            "/p?password={s}&z=1",
+            "/p?api_key={s}",
+        )
+    ).format(s=REDACTION_FUZZ_SECRET)
+    url = scheme + user + rng.choice(("@", "%40", "%40")) + host + tail
+    if rng.random() < 0.2:
+        url = url.replace("@", rng.choice(("@@", "%40")), 1)
+    prose = rng.choice(("", "see ", "Context: ", "(", '"', "note ", "\n"))
+    end = rng.choice(("", ".", ")", " ok", "\n", "é"))
+    return prose + url + end
 
 
 class HackerpoliceIndexTests(unittest.TestCase):
@@ -478,6 +514,21 @@ class SourceFetchTests(unittest.TestCase):
         self.assertIn("[query omitted: too many parameters to inspect safely]", shown)
         self.assertNotIn("BOUNDARY_SECRET", shown)
 
+    def test_the_parser_field_limit_is_one_more_than_the_length_guard(self):
+        """The real parser admits every input the length guard allows, and rejects one more separator.
+
+        ``parse_qsl`` counts separators, so a string of L characters has at most
+        L + 1 fields. ``_query_pairs`` sets its field limit to the length guard
+        plus one. The test uses a string of ``&`` separators, which produces the
+        most fields, so an input at the guard parses and one character longer
+        raises. Unlike the mocked test above, this uses the real parser: if the
+        field limit changes so that this boundary moves, the test fails.
+        """
+        limit = sources._MAX_URL_PARSE_CHARS
+        self.assertEqual(sources._query_pairs("&" * limit), [])
+        with self.assertRaises(ValueError):
+            sources._query_pairs("&" * (limit + 1))
+
     def test_malformed_http_components_with_ambiguous_encoded_delimiters_fail_closed(self):
         self.assertEqual(sources.redact_url("https:/example.invalid/a%20b"), "https:/example.invalid/a%20b")
         self.assertEqual(sources.redact_url("https://host%20name.invalid/path"), "https://host%20name.invalid/path")
@@ -693,7 +744,7 @@ class SourceFetchTests(unittest.TestCase):
                 self.assertIn("REDACTED", redacted)
 
     def test_percent_encoded_controls_cannot_split_a_sensitive_parameter_name(self):
-        """A URL-decoded line break or zero-width character must not hide `token`."""
+        """A URL-decoded line break, space, or zero-width character must not hide ``token``."""
         for separator in ("%0A", "%0D", "%09", "%20", "%E2%80%8B", "%E2%80%8D", "%250A"):
             with self.subTest(separator=separator):
                 redacted = sources.redact_url(f"https://example.invalid/x?to{separator}ken=ENCODED_NAME_SECRET")
@@ -928,9 +979,10 @@ class SourceFetchTests(unittest.TestCase):
     def test_nested_inspection_refuses_at_exactly_the_depth_limit(self):
         """Depth ``_MAX_NESTED_URL_DEPTH`` is already too deep, not the last allowed step.
 
-        Checked by equality rather than by the absence of the secret: one layer
-        past the limit the credential is stripped anyway, so only the marker
-        itself proves the guard, not the inspection, produced the result.
+        Checked by equality rather than by the absence of the secret: the marker
+        is returned at this depth and at every deeper depth, so only the exact
+        marker shows that the depth check, not an incidental strip, produced the
+        result.
         """
         nested = "https://user:AT_LIMIT_SECRET@client.invalid/callback"
         for _ in range(6):
@@ -1003,7 +1055,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual(shown, "https://ok.invalid/p?access_token=REDACTED&ref=main")
 
     def test_userinfo_hidden_in_a_scheme_only_path_is_omitted_whole(self):
-        """``https:user%40host/p`` has no authority, so the ``@`` hides in the path.
+        """``https:user%3AP4SSWORD%40host/path`` has no authority, so the encoded ``@`` hides in the path.
 
         It cannot be shown to be safe, so the whole URL goes rather than a
         tidied-up version that implies it was understood.
@@ -1018,6 +1070,119 @@ class SourceFetchTests(unittest.TestCase):
         shown = sources.redact_urls_in_text("to:ken:PROSE_COLON_SECRET")
         self.assertNotIn("PROSE_COLON_SECRET", shown)
         self.assertIn("REDACTED", shown)
+
+    def test_accented_credential_names_are_redacted_like_ascii_names(self):
+        for text in (
+            "tökén=ACCENT_SECRET",
+            "to\u006b\u0065\u0301n=ACCENT_SECRET",
+            "https://h/x?tökén=ACCENT_SECRET",
+        ):
+            with self.subTest(text=text):
+                shown = sources.redact_urls_in_text(text)
+                self.assertNotIn("ACCENT_SECRET", shown)
+
+    def test_accented_non_credential_names_are_not_redacted(self):
+        text = "https://h/x?tkén=PLAIN_VALUE"
+        self.assertEqual(text, sources.redact_urls_in_text(text))
+
+    def test_file_transfer_userinfo_without_double_slash_is_redacted(self):
+        for text in (
+            "ftp:user:FTP_SECRET@h",
+            "ftps:user:FTP_SECRET@h/x",
+            "sftp:user:FTP_SECRET@h",
+            "scp:user:FTP_SECRET@h",
+            "ftp::FTP_SECRET@h",
+            "ftp:%3AFTP_SECRET%40h",
+            "ftp:user%3AFTP_SECRET@h",
+            "sftp:user:FTP_SECRET%40h",
+        ):
+            with self.subTest(text=text):
+                shown = sources.redact_urls_in_text(text)
+                self.assertNotIn("FTP_SECRET", shown)
+                self.assertIn("REDACTED@h", shown)
+
+    def test_file_transfer_prose_without_colon_userinfo_is_unchanged(self):
+        for text in (
+            "ftp:host@x",
+            "xftp:a:b@c",
+            "note: jane doe@example.com",
+            "ftp:host%40x",
+            "ftp:host%3A8080",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(text, sources.redact_urls_in_text(text))
+
+    def test_a_second_redaction_pass_never_reveals_a_secret(self):
+        # Redaction is not guaranteed to be a fixed point, so a second pass may
+        # rewrite the text. The guarantee is that no pass reveals the secret.
+        for text in (
+            "scp:https:user:SECRET_A@h",
+            "ftp:user:SECRET_A@h",
+            "ftps:https:user:SECRET_A@h",
+            "https://u:SECRET_A@h/x?token=SECRET_A",
+            "to:ken:SECRET_A",
+            "tökén=SECRET_A",
+            "ftps:user:SECRET_A@h/x?token=SECRET_A",
+            "ftp:%3ASECRET_A%40h",
+        ):
+            with self.subTest(text=text):
+                first = sources.redact_urls_in_text(text)
+                second = sources.redact_urls_in_text(first)
+                self.assertNotIn("SECRET_A", first)
+                self.assertNotIn("SECRET_A", second)
+
+    def test_a_second_redaction_pass_never_reveals_a_secret_in_any_recognized_shape(self):
+        # The fixed list above is a spot check. This grid crosses the recognized
+        # shapes: the scheme, the userinfo separator and its encoding, and the
+        # encoding of the "@" that ends the userinfo, with the secret placed in
+        # userinfo or in a sensitive query or fragment. Bare text with no scheme
+        # is not a recognized credential, so it is outside this guarantee.
+        secret = "GRID_SECRET"
+        schemes = ("https://", "ftp://", "https:", "ftp:", "sftp:", "scp:", "ftps:", "see https://")
+        userinfos = ("user:{s}", "u:{s}", "user%3A{s}", "user:{s}%40x", "user%3A{s}%40x")
+        tails = (
+            "@h.invalid/p",
+            "%40h.invalid/p",
+            "@h.invalid/p?token={s}",
+            "%40h.invalid/p?a=b&token={s}",
+            "@h.invalid/p#token={s}",
+        )
+        for scheme, userinfo, tail in itertools.product(schemes, userinfos, tails):
+            text = scheme + userinfo.format(s=secret) + tail.format(s=secret)
+            with self.subTest(text=text):
+                first = sources.redact_urls_in_text(text)
+                second = sources.redact_urls_in_text(first)
+                self.assertNotIn(secret, first)
+                self.assertNotIn(secret, second)
+
+    def test_seeded_credential_urls_never_leak_on_either_redaction_pass(self):
+        # A fixed seed makes the check repeatable in CI. The generator is shared
+        # with the measurement that the PR body reports, so the numbers there can
+        # be reproduced from this module.
+        rng = random.Random(REDACTION_FUZZ_SEED)
+        for _ in range(REDACTION_FUZZ_CASES):
+            text = seeded_credential_url(rng)
+            first = sources.redact_urls_in_text(text)
+            second = sources.redact_urls_in_text(first)
+            with self.subTest(text=text):
+                self.assertNotIn(REDACTION_FUZZ_SECRET, first)
+                self.assertNotIn(REDACTION_FUZZ_SECRET, second)
+
+    def test_a_second_at_sign_in_prose_userinfo_cannot_expose_the_password(self):
+        # The final pass lives in playerlist, whose userinfo pattern must read
+        # past an extra "@" or "%40" in the authority. Checking the public
+        # function here guards the whole prose path, not just the diagnostic one.
+        secret = "PROSE_SECOND_AT_SECRET"
+        for text in (
+            f"see https:user%40{secret}%40host/x now",
+            f"https://user@{secret}@host/x",
+            f"https://a@b@{secret}@host/x",
+        ):
+            with self.subTest(text=text):
+                first = sources.redact_urls_in_text(text)
+                second = sources.redact_urls_in_text(first)
+                self.assertNotIn(secret, first)
+                self.assertNotIn(secret, second)
 
     def test_redact_url_credentials_inside_prose_without_rewriting_the_prose(self):
         text = "Context: https://user:PROSE_PASSWORD@example.invalid/watch?token=PROSE_TOKEN."
@@ -1297,7 +1462,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertEqual("check 'https://corp.invalid", shown)
 
     def test_break_characters_before_userinfo_cannot_cause_catastrophic_backtracking(self):
-        """Use the first whitespace, quote, backtick, or angle bracket as the split point.
+        """The split point is the first whitespace, quote, backtick, or angle bracket.
 
         Run the adversarial inputs in a child process so a regression is
         stopped by the timeout rather than blocking the rest of the suite.
@@ -1708,7 +1873,7 @@ class SourceFetchTests(unittest.TestCase):
     def test_an_empty_list_falls_back_to_the_next_source(self):
         """A mirror answering 200 with an empty list must not stop the chain.
 
-        The nightly run would otherwise die on a stale or broken mirror while a
+        The daily run would otherwise die on a stale or broken mirror while a
         healthy source was still available.
         """
         with tempfile.TemporaryDirectory() as tmp:
@@ -1946,7 +2111,7 @@ class SourceFetchTests(unittest.TestCase):
         self.assertNotIn("URL_SECRET", str(caught.exception))
 
     def test_tls_failures_are_retried_and_not_mislabeled_as_malformed_urls(self):
-        """SSLError inherits ValueError, but a TLS failure is a network error.
+        """SSLCertVerificationError inherits ValueError, but a TLS failure is a network error.
 
         urllib wraps certificate-verification failures in URLError. Treating
         every ValueError reason as a malformed URL bypasses the retry path and
@@ -2351,9 +2516,9 @@ class SourceFetchTests(unittest.TestCase):
     def test_the_in_prose_nested_walk_refuses_at_exactly_the_depth_limit(self):
         """The second place the depth limit is enforced, reached from prose.
 
-        ``_redacted_encoded_urls`` is pinned at the same boundary. This is the
-        other guard against the same constant, and one step out it inspects a
-        layer deeper than the limit allows.
+        ``_redact_nested_url``, which prose query values reach, enforces the same
+        depth limit. One step inside the limit the inspection still runs, so the
+        boundary is exact on both sides.
         """
         nested = "https://user:PROSE_AT_LIMIT_SECRET@client.invalid/callback"
         for _ in range(6):
@@ -2509,7 +2674,7 @@ class SourceFetchTests(unittest.TestCase):
             path.write_bytes(payload)
             document, _, raw = load_first_available_raw([str(path)])
         self.assertEqual(document["players"][0]["steamid"], "[U:1:100]")
-        self.assertEqual(raw, payload)  # The mark survives into the snapshot unchanged.
+        self.assertEqual(raw, payload)  # The UTF-8 BOM survives into the snapshot unchanged.
 
     def test_recognized_non_http_url_schemes_are_not_reported_as_missing_files(self):
         """Known non-HTTP(S) schemes should not masquerade as missing local paths."""
@@ -2551,7 +2716,7 @@ class SnapshotReadTests(unittest.TestCase):
         secret = "SNAPSHOT_SECRET"
         path = Path("https:/user:" + secret + "x" * 180 + "@example.invalid/snapshot.json")
         with (
-            mock.patch.object(Path, "resolve", side_effect=OSError(13, "Permission denied", str(path))),
+            mock.patch.object(Path, "stat", side_effect=OSError(13, "Permission denied", str(path))),
             self.assertRaises(SyncError) as caught,
         ):
             sources.load_snapshot(path)
@@ -2570,20 +2735,16 @@ class SnapshotReadTests(unittest.TestCase):
             self.assertTrue("symbolic link loop" in message or "too many levels of symbolic links" in message)
             self.assertTrue(path.is_symlink())
 
-    def test_a_symlink_loop_from_path_resolve_is_a_read_error_not_a_missing_snapshot(self):
-        """Translate ``Path.resolve()`` loop errors into the standard read error.
-
-        The preceding test covers the filesystem's symlink-loop error. Mock
-        ``resolve()`` raising ``RuntimeError`` to cover that path independently
-        of platform-specific loop detection.
-        """
-        with (
-            mock.patch.object(Path, "resolve", side_effect=RuntimeError("Symlink loop from '/tmp/snap.json'")),
-            self.assertRaises(SyncError) as caught,
-        ):
-            sources.load_snapshot(Path("/tmp/snap.json"))
-        self.assertIn("cannot read", str(caught.exception))
-        self.assertIn("symbolic link loop", str(caught.exception))
+    def test_a_two_link_symlink_loop_is_a_read_error_not_a_missing_snapshot(self):
+        """A loop through two links is reported by stat(), never treated as absent."""
+        with tempfile.TemporaryDirectory() as tmp:
+            first = Path(tmp) / "first.json"
+            second = Path(tmp) / "second.json"
+            first.symlink_to(second)
+            second.symlink_to(first)
+            with self.assertRaises(SyncError) as caught:
+                sources.load_snapshot(first)
+            self.assertIn("cannot read", str(caught.exception))
 
     def test_a_path_the_os_cannot_stat_is_a_read_error_not_a_crash(self):
         """An overlong path is a read error, never a missing baseline."""
@@ -2692,9 +2853,9 @@ class CredentialVocabularyTests(unittest.TestCase):
                 self.assertFalse(playerlist_module._is_secret_field_name(name))
 
     # Credential names hidden by control/format characters, compatibility
-    # lookalikes, encoding, or punctuation. The soft hyphen was missing from a
-    # hand-written character list, and compatibility forms must fold onto the
-    # ASCII letters they imitate.
+    # lookalikes, encoding, or punctuation. Format characters such as the soft
+    # hyphen must be stripped before matching, and compatibility forms must fold
+    # onto the ASCII letters they imitate.
     DISGUISED_NAMES = (
         ("soft hyphen", "to\u00adken"),
         ("zero-width space", "to\u200bken"),

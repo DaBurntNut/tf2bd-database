@@ -55,7 +55,7 @@ That check is not limited to the commits arriving with the run. When a run's own
 diff does not touch the snapshot, the guard still asks which commit last changed
 the file, and accepts the content only if that commit was the bot's own write, the
 merge of a bot pull request, or a snapshot a closed review already decided on. An
-edit whose run never finished -- cancelled, or stopped by a failing check -- is
+edit whose run never finished -- canceled, or stopped by a failing check -- is
 caught by the next run instead of being synced over in silence, because every
 later diff of that file looks clean.
 
@@ -72,10 +72,10 @@ keep it. A reply chooses what happens next.
 Both commands recheck the snapshot first. If the file changed again since the
 issue was last updated, the command is refused and the issue asks for a review of
 the newer version, so an outdated decision is never applied. `/restore` and
-`/approve` are case-insensitive, only an authorized maintainer (`OWNER`, `MEMBER`,
-or `COLLABORATOR`) may use them, and a comment holding both commands does nothing
-and asks for one choice. A command only counts when it **starts a line** of an
-unquoted comment, so writing "let's not /restore yet" cannot move the snapshot and
+`/approve` are case-insensitive, only the repository owner (GitHub's `OWNER`
+association) may use them, and a comment holding both commands does nothing
+and asks for one choice. A command only counts when it is the **only text on its
+line** of an unquoted comment, so writing "let's not /restore yet" cannot move the snapshot and
 quoting the issue's own reply text back cannot either; a comment that mentions both
 commands anywhere is treated as ambiguous and asks for one choice. Separate comments are handled one run at a time, so the
 first successfully processed choice wins; the run that resolves the review opens a
@@ -85,22 +85,24 @@ Approving accepts the edited snapshot as the starting point. If the edit removed
 players who also disappeared upstream, the bot may no longer be able to tell that
 they disappeared, so those earlier removals can be missed. A snapshot that cannot
 be read, such as broken JSON, cannot be approved as-is; the issue reports the
-parse error and offers only `/restore`. An unusable SteamID is reported without
-assuming a human typed it: upstream itself may have supplied it.
+parse error. `/restore` is offered only when the previous snapshot can be read.
+If the previous snapshot is also unreadable, neither command is offered.
 
 When the origin of a change cannot be established, the issue says **I can't verify
 this change** instead of claiming a maintainer edited it, and it does not offer a
 restore from a guessed baseline. The bot's own snapshot writes are recognized two
-ways: the push payload names `github-actions[bot]` as the author of every
-snapshot commit, or the new snapshot matches, byte for byte, the snapshot in a
+ways: every snapshot commit in the push is authored by `github-actions[bot]`, or
+the new snapshot matches, byte for byte, the snapshot in a
 merged pull request from the bot branch. A scheduled or manually dispatched run
 also pauses while a review issue stays open.
 
-An edited issue body can leave the bot unable to read which snapshot version the
-review described. That never reads as approval: the review stays open, syncing
-stays paused, and `/approve` still resolves it because accepting the file present
-on the default branch needs no restore point. `/restore` does, so it refuses and
-asks you to investigate instead of guessing a baseline.
+An edited issue body can leave the bot unable to read a snapshot version the
+review depends on. That never reads as approval. If the issue no longer records
+a valid latest version, no command is applied: the bot asks for an investigation
+and stays paused. If it records no valid restore point, `/approve` still works,
+because accepting the file present on the default branch needs no restore point,
+while `/restore` is refused with the same request to investigate instead of
+guessing a baseline.
 
 `/restore` writes the snapshot back to the default branch directly when it can.
 Branch protection can refuse that write, so the same change is offered as a
@@ -127,17 +129,14 @@ lost by the delete: GitHub keeps the commits on the closed pull request, and the
 next successful sync re-pushes the branch and files a fresh pull request on its
 own.
 
-The gap this leaves is time, not permission. Measured from this workflow's own
-runs, the guard reaches that close about 45 to 50 seconds after the run starts
-(3 seconds to begin the checks job, 38 seconds of checks, 3 seconds to begin the
-sync job, and about 5 seconds to check out the repository and set up Python);
-the close itself is a single API call of a few hundred milliseconds. A merge
-clicked inside that window still succeeds, and so does a deliberate branch
-restore. Both stay revertible, because the review issue holds the restore point
-until a decision is recorded. A hard block would need branch protection with a
-required status check, which this repository does not enable — and requiring
-pull requests there would also refuse the manual `commit` mode, which pushes to
-the default branch directly.
+The gap this leaves is time, not permission. The guard closes the pull request
+in the same run that pauses the sync, with one API call for each pull request,
+so the window is as long as that run takes to reach the close. A merge clicked
+inside that window still succeeds, and so does a deliberate branch restore.
+Both stay revertible, because the review issue holds the restore point until a
+decision is recorded. A hard block would need branch protection with a
+required status check. Requiring pull requests there would also refuse the manual
+`commit` mode, which pushes to the default branch directly.
 
 Two more limits are worth knowing, both of which fail toward pausing rather
 than toward publishing. Both review lookups read at most **500 issues**,
@@ -159,11 +158,32 @@ says so and names the proof that was missing. It still offers `/restore` wheneve
 the earlier snapshot could be read: an unattributed change is not an unrecoverable
 one, and only who made it is unknown.
 
-A push with a single commit is attributed from the push diff and that commit's author,
-without waiting for the event payload to list the changed files: on a live run the
-payload carried commit records with no file lists at all, which left every such edit
-unattributed. A push with several commits still needs the per-commit lists, because
-only those show which commit made the change.
+A push is attributed from git's own history of the push, not from the event payload.
+The bot fetches the full history back to the push's starting commit and asks git which
+commits changed the snapshot and who wrote them, so a push of any size is covered. The
+payload is not the evidence, because its commit list is cut short at GitHub's 2,048-commit
+limit and its file lists can be missing (on a live run they were). A push that rewrote
+history, or a merge commit that changed the snapshot, cannot be pinned on one author, so
+the issue reports it as unverifiable.
+
+Four causes pause a push, and each one files the review issue with its reason in the
+body. What you see is the same each time: the issue names the cause, and `/restore` or
+`/approve` resolves it as usual.
+
+- **Rewritten history** (a force-push or another non-fast-forward push). The issue says
+  the push is unverifiable. Check the snapshot content, then choose `/restore` or `/approve`.
+- **A merge that changed the snapshot.** No single author can be named, so the issue says
+  it is unverifiable. The one exception is a merged pull request from the bot's own
+  branch whose snapshot matches that branch's snapshot: the change is accepted.
+- **A changed snapshot commit with no author name or email.** The issue says it is
+  unverifiable, not human. Ask who made the commit before choosing.
+- **History that git cannot read,** for example a commit the fetch did not bring. The issue
+  says it is unverifiable.
+
+A push whose history fetch fails or times out is different. Nothing is published, and the
+run stops red with the summary *Could not fetch the history of this push*, but that run
+files no review issue. The next daily run reads the snapshot's history and files the
+review then, so the review arrives on that run rather than on this one.
 
 Closing the review issue is **not** a decision. If the snapshot still matches the
 version the issue described, the bot reopens the issue on the next run and stays
@@ -294,7 +314,7 @@ budget. The CLI appends a trailing newline when needed; if the last-resort cut
 leaves a full-budget body without one, the output file can be one byte larger
 than the budget. Change tables initially stop at 150 rows, and the removed-ID
 table at 300; overflow notes count rows omitted by those caps. To fit the
-budget, the renderer first reduces the removed-ID table to 100 rows, then
+budget, the renderer first steps the removed-ID table down in 50-row steps (250, 200, 150) to 100 rows, then
 reduces change tables, and finally can reduce the removed-ID table further; the
 removed-proof table stays at its 100-row cap until the change-table limit falls
 below it, then shrinks with that limit. If the smallest tables still exceed the
@@ -438,10 +458,15 @@ runs, inspect the workflow's history for runs triggered by the `schedule` event.
 
 A red sync run whose summary says *Maintainer review required* is not a broken
 sync: someone changed the snapshot outside a bot update and the bot is waiting for
-a decision. Open the linked **Snapshot changed — review required** issue and reply
+a decision. (The one exception is a summary that says *Could not fetch the history of
+this push*: the review issue is filed by the next daily run, as described under
+"A snapshot edit pauses the bot".) Open the linked **Snapshot changed — review required** issue and reply
 `/restore` or `/approve` on a line of their own, or restore the exact previous
-snapshot yourself. Runs stay paused while that issue is open, and closing the issue
-without one of those three outcomes only makes the bot reopen it.
+snapshot yourself. Only the repository owner's commands count. A comment from anyone
+else that names a command gets a reply and nothing changes, and so does an owner's
+comment that mentions a command without putting it alone on a line. A comment that
+names no command gets no reply. Runs stay paused while that issue is open, and closing
+the issue without one of those three outcomes only makes the bot reopen it.
 
 ## Run it yourself
 
@@ -458,12 +483,12 @@ comment, and reports whether the snapshot was restored by hand:
 python3 scripts/snapshot_review.py compare --previous old.json --current new.json \
   --restore-sha SHA --latest-sha SHA --repo owner/repo --origin human --output issue.md
 python3 scripts/snapshot_review.py parse-command --comment-body-file reply.md \
-  --association MEMBER --author someone --current new.json --latest new.json
+  --association OWNER --author someone --current new.json --latest new.json
 ```
 
 The scripts use only Python's standard library. To run the coverage gate locally,
-install the same check tooling as CI first. The versions live in pyproject.toml,
-so this cannot drift from the workflow (pip 25.1+ is needed for `--group`):
+install the same check tooling as CI first. CI installs the versions pinned in
+pyproject.toml (pip 25.1+ is needed for `--group`):
 
 ```
 python3 -m pip install --upgrade "pip>=25.1"
@@ -479,8 +504,9 @@ python3 -X warn_default_encoding -W error::EncodingWarning -m unittest discover 
 ```
 
 The workflow pin is a CPython major.minor release with SSL support; see
-`PYTHON_VERSION` in `.github/workflows/sync-vorobey-hackerpolice.yml`. The sync
-script requires Python 3.14 or newer. The test
+`PYTHON_VERSION` in `.github/workflows/sync-vorobey-hackerpolice.yml`. CI runs
+the sync script on that version (3.14); the script itself has no runtime version
+check. The test
 `test_malformed_url_errors_do_not_echo_raw_credentials` in
 `tests/test_sources.py` relies on the standard-library HTTP client used by
 urllib rejecting a newline in the HTTPS request target before connecting. A
