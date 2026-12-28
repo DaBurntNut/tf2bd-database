@@ -68,7 +68,7 @@ __all__ = [
 # Initial row caps; the renderer can shrink tables further to meet the byte budget.
 MAX_CHANGE_TABLE_ROWS = 150
 MAX_REMOVED_TABLE_ROWS = 300
-# Bound closing-sentence SteamID lists to keep the summary readable.
+# Limit the SteamIDs the closing sentence names in each of its clauses.
 MAX_CLOSING_STEAMIDS = 150
 # Limit validation-warning messages shown in the report; additional messages
 # are represented by the overflow count.
@@ -76,7 +76,7 @@ MAX_DATABASE_WARNINGS = 20
 # Measure the shared report budget in UTF-8 bytes.
 MAX_REPORT_BYTES = 60_000
 # Appended when the report must be cut to fit the byte budget.
-_TRUNCATION_NOTE = "\n\n… report truncated to fit the pull request body limit."
+_TRUNCATION_NOTE = "\n\n… report truncated to fit the byte budget."
 # Bound player-name previews to reduce their contribution to the report size.
 MAX_NAME_CHARS = 80
 # Maximum rows in the "proof removed" table; larger lists get an overflow note.
@@ -88,7 +88,7 @@ MAX_ATTRIBUTE_CHARS = 40
 MAX_ATTRIBUTE_CELLS = 8
 
 # Percent-encode characters that can break a Markdown link target.
-# Escape pipes because GFM treats them as table separators.
+# Pipes are percent-encoded too, because GFM treats a raw pipe as a table separator.
 _LINK_ESCAPES = str.maketrans(
     {
         "(": "%28",
@@ -104,7 +104,7 @@ _LINK_ESCAPES = str.maketrans(
     }
 )
 
-# Use one text-escaping policy for table cells and running text.
+# Running text and table cells share _ESCAPES; cells also escape pipes.
 _ESCAPES = {
     # Escape entity introducers so HTML references cannot bypass sanitization.
     "&": "&amp;",
@@ -183,7 +183,8 @@ def _text(value: str, *, allow_autolinks: bool = False) -> str:
 
     ``<``/``>`` become entities, so they render identically but cannot open a
     tag. ASCII and C1 controls and Unicode line separators become spaces;
-    bidirectional controls and most format characters become U+FFFD.
+    bidirectional controls and all other format characters (category Cf) become
+    U+FFFD, except U+200C and U+200D, which are kept.
     ``[``/``]`` are escaped as well: this line carries a URL, and a URL holding
     ``[click](https://elsewhere.example)`` would otherwise render as a live
     link inside a bot-authored pull request. ``@`` becomes an entity for the
@@ -210,7 +211,7 @@ def _code(value: str, *, in_table: bool = False) -> str:
 
 
 def _code_span(text: str, *, in_table: bool = False) -> str:
-    """Wrap display-ready text in a code span without reprocessing its content."""
+    """Wrap display-ready text in a code span. Table mode escapes backslashes and pipes first."""
     if in_table:
         text = text.translate(_TABLE_CODE_ESCAPES)
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
@@ -225,8 +226,8 @@ def diagnostic_code(value: str) -> str:
     """Render a bounded, redacted diagnostic as inert inline Markdown code.
 
     Failure summaries are Markdown, and exception details can include values
-    from an invalid database. Redact before clipping, escape display controls,
-    neutralize invisible formatting, then fence the whole diagnostic so user
+    from an invalid database. Redact before clipping, neutralize display controls
+    and invisible formatting, then fence the whole diagnostic so user
     text cannot create links, mentions, HTML, or formatting in the summary.
     """
     text = display_raw(redact_urls_in_text(value))
@@ -508,7 +509,8 @@ def _overflow_note(total: int, limit: int, singular: str, plural_form: str) -> s
     """Return an omission note when a table exceeds ``limit`` rows.
 
     Table builders render only the requested prefix, then use this helper to
-    describe omitted rows. Hidden rows therefore do not need report-row text.
+    describe omitted rows. The note is the only text that describes them; no
+    table row stands in for an omitted row.
     """
     if total <= limit:
         return None
@@ -527,8 +529,8 @@ def _row(cells: Sequence[str]) -> str:
 def _table(header: Sequence[str], rows: Sequence[str], overflow_note: str | None) -> list[str]:
     """Render a Markdown table and an optional overflow note.
 
-    Callers pass ``None`` when no rows were omitted, so table completeness is
-    decided alongside the row limit rather than inferred here.
+    Callers pass the note from ``_overflow_note``, which is ``None`` when every
+    row fits. ``_table`` does not compare row counts with limits.
     """
     lines = [
         "| " + " | ".join(header) + " |",
@@ -653,12 +655,13 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
     Clauses appear in that order, with SteamIDs sorted numerically. An entry
     carrying both ``cheater`` and ``racist`` may survive demotion and appear in
     both the attribute and proof clauses if the run removes both its tag and
-    some proof values. The proof clause uses their count for singular or plural
-    wording and lists affected SteamIDs; the separate proof table shows previews,
-    subject to its row cap and the report byte limit. A non-empty ``database``
+    some proof values. The proof clause takes its verb from the number of proof
+    values and its "this SteamID" or "these SteamIDs" wording from the number of
+    affected SteamIDs, then lists those SteamIDs. The separate proof table shows
+    previews, subject to its row cap and the report byte limit. A non-empty ``database``
     label prefixes the sentence once; otherwise, the clauses stand alone.
-    With no changes, it returns ``Nothing has changed.`` or the prefixed
-    equivalent for a non-empty label.
+    With no changes, it returns ``Nothing has changed.``, or
+    ``Nothing has changed in the <label> database.`` for a non-empty label.
     """
     # Keep the clause order consistent with the report tables while retaining
     # only the IDs the closing sentence can display.
@@ -700,13 +703,13 @@ def render_closing(changes: Sequence[Change], database: str | None = None) -> st
         parts.append(clause(head, these(proof_steamids_count), proof_steamids, proof_steamids_count))
     if removed_count:
         head = plural(removed_count, "entry is removed", "entries are removed")
-        if database is None:
+        if not database:
             head += " from the database"
         parts.append(clause(head, these(removed_count), removed_steamids, removed_count))
 
     if not parts:
         # Avoid an empty clause when there are no changes.
-        return f"In the {_text(database)} database: nothing has changed." if database else "Nothing has changed."
+        return f"Nothing has changed in the {_text(database)} database." if database else "Nothing has changed."
     body = "; ".join(parts)
     if database:
         body = f"In the {_text(database)} database: {body}"
@@ -797,14 +800,14 @@ def _net_change_text(added: int, removed: int) -> str:
     return f"net {delta:+,d} distinct {plural(abs(delta), 'SteamID', 'SteamIDs')}"
 
 
-def _header_lines(info: RunInfo) -> list[str]:
+def _header_lines(info: RunInfo, warning_lines: Sequence[str] | None = None) -> list[str]:
     """Render the report header as ``- Key: value`` bullets."""
     source_note = f"{_count(info.source_total)} {plural(info.source_total, 'entry', 'entries')}"
     if info.source_skipped:
         source_note += f", {_count(info.source_skipped)} unusable"
     skipped_note = ""
     if info.source_skipped_examples:
-        # Use code spans so URI-like SteamID strings remain intact and searchable.
+        # Code spans stop URI-like skipped values from auto-linking; redaction still applies.
         shown = [_code(value) for value in info.source_skipped_examples]
         hidden = info.source_skipped - len(shown)
         label = plural(info.source_skipped, "Unusable ID", "Unusable IDs")
@@ -853,11 +856,12 @@ def _header_lines(info: RunInfo) -> list[str]:
             "**0 SteamIDs removed** (no previous snapshot; initial snapshot)"
         )
     if info.demotion_note:
-        # Escape data-derived paths included in the demotion note.
+        # Escape the demotion note, which can name the snapshot path.
         lines.append(f"- Demotion: **{_text(info.demotion_note)}**")
     if info.snapshot_note:
         # Preserve the Markdown in notes built from fixed wording, counts, and
-        # an optional date-shaped snapshot stamp. Sanitize new external values.
+        # an optional date-shaped snapshot stamp. Escape any other value with
+        # _text() or _code() before adding it here.
         lines.append(f"- Snapshot: {info.snapshot_note}")
     elif info.snapshot_changed:
         verb = "would be updated" if info.dry_run else "updated"
@@ -865,7 +869,8 @@ def _header_lines(info: RunInfo) -> list[str]:
         label = _code(snapshot_label)
         lines.append(f"- Snapshot: {label} {verb} to an exact copy of the current upstream file")
     lines.append("")
-    lines += _database_warning_lines(info)
+    # The shrink loop passes precomputed warning lines so each pass does not re-escape them.
+    lines += _database_warning_lines(info) if warning_lines is None else warning_lines
     return lines
 
 
@@ -905,8 +910,8 @@ def _database_warning_lines(info: RunInfo) -> list[str]:
         ),
         ">",
     ]
-    # Use code spans to keep SteamID-like text intact; their fences grow to
-    # accommodate embedded backticks in warning messages.
+    # Code spans stop URI-like text in warning messages from auto-linking; redaction
+    # still applies, and each fence grows past any backticks in the message.
     lines += [f"> - {_code(warning)}" for warning in shown]
     if hidden:
         lines.append(f"> - ...and {_count(hidden)} more")
@@ -960,9 +965,9 @@ def _change_table_lines(
 def _promotion_lines(promotions: Sequence[Change], limit: int, *, database: str) -> list[str]:
     """Render the "promoted to cheater" table block.
 
-    ``database`` is escaped here: it is derived from a file name, which is
-    data like any other -- a database called ``<b>x.json`` must not open a tag
-    in the report.
+    ``_change_table_lines`` escapes ``database`` with ``_text``: it is derived
+    from a file name, which is data like any other -- a database called
+    ``<b>x.json`` must not open a tag in the report.
     """
     return _change_table_lines(promotions, limit, PROMOTION_HEADER, _promotion_row, "promoted to `cheater`", database)
 
@@ -985,10 +990,14 @@ def _removed_proof_lines(demotions: Sequence[Change], limit: int, *, database: s
     The row limit may be lower than the usual cap of 100 when shrinking the body;
     an overflow note counts values omitted by the table cap. Only visible rows
     are rendered; hidden values contribute to counts without a temporary row
-    list. Demoting cheater+racist retains only single-line values matching the
-    exact prefix rule. Removed values may be links, notes or other records; their
-    authorship and meaning are not inferred. Each preview is paired with its
-    SteamID to give reviewers context about the data being removed.
+    list. Demoting a cheater+racist entry keeps only single-line values that match
+    the exact prefix rule. Every other proof value it held is removed. Each change
+    record keeps at most ``MAX_REMOVED_PROOF_EXAMPLES`` of the removed values (see
+    policy.py). This table shows rows up to its row limit, and the overflow note
+    counts the rest.
+    Removed values may be links, notes or other records; their authorship and
+    meaning are not inferred. Each preview is paired with its SteamID to give
+    reviewers context about the data being removed.
     """
     count = sum(len(change.removed_proofs) + change.removed_proofs_omitted for change in demotions)
     overflow = _overflow_note(count, limit, "proof value", "proof values")
@@ -1007,7 +1016,7 @@ def _removed_proof_lines(demotions: Sequence[Change], limit: int, *, database: s
         f"**{_count(count)} proof {plural(count, 'value', 'values')} removed from "
         f"{_count(entries)} demoted {plural(entries, 'entry', 'entries')} in the {_text(database)} database.** "
         "Only single-line values matching the exact racist-prefix rule are kept; "
-        "the table below lists values removed by that rule:"
+        "the table below lists the other values removed:"
     )
     return [
         headline,
@@ -1078,14 +1087,15 @@ def _render_body(
     demotions: Sequence[Change] | None = None,
     closing_sentence: str | None = None,
     removed_prefix: Sequence[str] | None = None,
+    warning_lines: Sequence[str] | None = None,
 ) -> str:
     """Render the body with at most ``change_limit``/``removed_limit`` rows per table.
 
     ``render_report`` passes prepared change sequences, the closing sentence,
-    and the sorted removed-ID prefix so repeated shrink passes reuse their order.
-    The defaults keep this helper usable on its own.
+    the sorted removed-ID prefix, and the warning block so repeated shrink
+    passes reuse that work. The defaults keep this helper usable on its own.
     """
-    lines = _header_lines(info)
+    lines = _header_lines(info, warning_lines)
     if promotions is None or demotions is None:
         promotions, demotions = _prepare_changes(info)
 
@@ -1143,11 +1153,13 @@ def _render_body(
     return "\n".join(lines)
 
 
-# Row-limit pairs tried in order when the report exceeds its byte budget.
-# First reduce upstream-removal rows to the 100-row floor while keeping the
-# change-row cap at its maximum. Then reduce change rows, followed by the
-# remaining removal-row cap. The initial 50-row steps avoid skipping
-# intermediate removal caps that may fit more rows than a lower limit.
+# (change-row cap, removed-ID cap) pairs tried in order when the initial render
+# exceeds the byte budget. The removed-ID cap first steps down by 50 rows (250,
+# 200, 150) and then reaches _REMOVED_TABLE_FLOOR (100), with change rows still at
+# their maximum, so the largest removal table that fits is kept. Then change rows
+# shrink to 1 at that cap, and finally the removal cap drops below 100 with change
+# rows at 1. _REMOVED_TABLE_FLOOR is a step value, not a minimum: later steps go
+# below it.
 _REMOVED_TABLE_FLOOR = 100
 _SHRINK_STEPS: tuple[tuple[int, int], ...] = (
     (MAX_CHANGE_TABLE_ROWS, 250),
@@ -1177,6 +1189,7 @@ def render_report(info: RunInfo) -> str:
     """
     promotions, demotions = _prepare_changes(info)
     closing_sentence = render_closing(info.changes, database=info.database_label)
+    warning_lines = _database_warning_lines(info)
     try:
         removed_prefix = _first_sorted_steamids(info.removed_upstream, MAX_REMOVED_TABLE_ROWS)
         text = _render_body(
@@ -1187,6 +1200,7 @@ def render_report(info: RunInfo) -> str:
             demotions=demotions,
             closing_sentence=closing_sentence,
             removed_prefix=removed_prefix,
+            warning_lines=warning_lines,
         )
         for change_limit, removed_limit in _SHRINK_STEPS:
             if _utf8_len(text) <= MAX_REPORT_BYTES:
@@ -1199,8 +1213,9 @@ def render_report(info: RunInfo) -> str:
                 demotions=demotions,
                 closing_sentence=closing_sentence,
                 removed_prefix=removed_prefix,
+                warning_lines=warning_lines,
             )
     finally:
-        # Clear cached proof text whether rendering succeeds or raises.
+        # Clear the proof-link status cache whether rendering succeeds or raises.
         _EVIDENCE_STATUS_CACHE.clear()
     return no_surrogates(_fit_body(text))

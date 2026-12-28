@@ -463,10 +463,11 @@ class BadInputTests(unittest.TestCase):
             checker.pinned_tools(f"[dependency-groups]\nci = [\n{pins}]\n")
 
     def test_exactly_the_maximum_number_of_pins_is_still_allowed(self):
-        """Reject values above the limit while accepting the exact limit.
+        """Accept a pin list of exactly ``MAX_TOOLS`` entries.
 
-        Testing only the rejecting boundary could miss an off-by-one error
-        that rejects a valid pin list at the documented maximum.
+        The test above refuses one entry more. Testing only the rejecting
+        boundary could miss an off-by-one error that rejects a valid pin list
+        at the documented maximum.
         """
         pins = "".join(f'    "tool{index}==1.0",\n' for index in range(checker.MAX_TOOLS))
         tools = checker.pinned_tools(f"[dependency-groups]\nci = [\n{pins}]\n")
@@ -1163,12 +1164,14 @@ class FailureToWriteTests(_support.TempDirTestCase):
             path.write_bytes(b"abcx")
             with self.assertRaisesRegex(SyncError, "3-byte safety limit"):
                 checker._read_report(path)
-            path.write_bytes(b"abc\nx")
-            with self.assertRaisesRegex(SyncError, "4-byte safety limit"):
-                checker._read_report(path)
-            path.write_bytes(b"abcx\n")
-            with self.assertRaisesRegex(SyncError, "4-byte safety limit"):
-                checker._read_report(path)
+            # Two or more bytes over the limit must name the real limit, not the internal read cap (4).
+            for oversize in (b"abc\nx", b"abcx\n", b"abcxy"):
+                with self.subTest(oversize=oversize):
+                    path.write_bytes(oversize)
+                    with self.assertRaises(SyncError) as caught:
+                        checker._read_report(path)
+                    self.assertIn("3-byte safety limit", str(caught.exception))
+                    self.assertNotIn("4-byte", str(caught.exception))
 
     def test_a_non_utf8_comparison_report_is_a_clean_input_error(self):
         path = self.root / "proposed.md"
@@ -1201,10 +1204,10 @@ class FailureToWriteTests(_support.TempDirTestCase):
     def test_a_path_cannot_forge_a_second_log_line(self):
         """Keep a newline in an operator-supplied path inside one diagnostic line.
 
-        A value such as ``--workflow $'missing.yml\\nerror: Pinned 3.99'``
-        previously split the error message and made the second line look like
-        a separate version-check result. The diagnostic must escape the path
-        instead of printing its newline literally.
+        An unescaped newline in a value such as
+        ``--workflow $'missing.yml\\nerror: Pinned 3.99'`` would make a second
+        line that looks like a separate version-check result. The diagnostic
+        must escape the path instead of printing its newline literally.
         """
         forged = "error: Pinned 3.99 in .github/workflows/sync.yml"
         with self.assertRaises(SyncError) as caught:
@@ -1257,7 +1260,11 @@ class FailureToWriteTests(_support.TempDirTestCase):
             self.assertEqual(checker.run(self.args(), self.fetch), 0)
 
     def test_an_oserror_is_an_exit_code_and_not_a_traceback(self):
-        """Without --compare, the exit mapping is the sync CLI's: 0 / 2 / 130, never a stack trace."""
+        """An OSError from the check is logged and returns exit status 2, not a traceback.
+
+        The sync CLI uses the same mapping. Other exit statuses are covered by
+        the KeyboardInterrupt and SyncError tests.
+        """
         with mock.patch.object(checker, "run", side_effect=OSError(28, "No space left on device")), quiet_logger():
             self.assertEqual(checker.main([]), 2)
 
@@ -1307,7 +1314,7 @@ class EntryPointTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
-    """The pull-request body is the human-readable upgrade summary."""
+    """The pull-request body is the human-readable proposal or hold report."""
 
     def decide(self, target, candidate="3.14", supported=True):
         verdicts = (checker.ToolVerdict("ruff", "0.17.6", supported), checker.ToolVerdict("mypy", "2.4.1", True))
@@ -1326,7 +1333,7 @@ class ReportTests(unittest.TestCase):
     def test_a_hold_says_how_many_tools_are_missing_and_when_it_retries(self):
         body = checker.render_report(self.decide(None, supported=False), "2026-12-01 06:00 UTC")
         self.assertIn("not yet — 1 of 2 tools does not support 3.14", body)
-        self.assertIn("Will check again next month", body)
+        self.assertIn("The next check runs next month.", body)
 
     def test_the_blocked_count_counts_the_tools_that_are_missing_not_the_ones_present(self):
         """Count tools without support, not tools with support.
@@ -1391,14 +1398,13 @@ class RealRepositoryTests(unittest.TestCase):
 
     root = Path(__file__).resolve().parent.parent
 
-    #: The pins file is maintainer-owned and is not read by the sync runtime;
-    #: the monthly version checker does consume it. This integration test
-    #: intentionally validates the real pins through checker.DEFAULT_PYPROJECT
-    #: rather than hard-coding the path, and skips when the file is absent.
-    #: The sync workflow's dependency install still requires project metadata,
-    #: so the skip only keeps this optional assertion from failing on its own.
+    #: The pins file (pyproject.toml) is read by the monthly version checker
+    #: and by the sync workflow's dependency install, but not by the sync
+    #: runtime in scripts/. This test validates the real pins through
+    #: checker.DEFAULT_PYPROJECT rather than a hard-coded path, and it skips
+    #: when the file is absent.
     _PINS = root / checker.DEFAULT_PYPROJECT
-    _NEEDS_PINS = "optional pins-file integration check; project metadata is normally supplied by CI"
+    _NEEDS_PINS = "the pins file is not present, so the optional integration check is skipped"
 
     @unittest.skipUnless(_PINS.is_file(), _NEEDS_PINS)
     def test_every_pinned_tool_is_a_name_and_an_exact_version(self):
@@ -1409,7 +1415,7 @@ class RealRepositoryTests(unittest.TestCase):
                 self.assertRegex(version, r"^\d[\w.]*$")
 
     def test_the_rewrite_leaves_the_real_workflow_otherwise_untouched(self):
-        """One line changes; the file the bot runs from is not reformatted."""
+        """Only the PYTHON_VERSION line changes; every other line keeps its position and text."""
         path = self.root / checker.DEFAULT_WORKFLOW
         original = path.read_text(encoding="utf-8")
         updated = checker.rewrite_version(original, "9.99")

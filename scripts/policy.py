@@ -85,7 +85,8 @@ def is_racist_proof(proof: str) -> bool:
     The value must contain no recognized line separator and must start at
     character zero with the case-sensitive ``RACIST_PROOF_PREFIX``. Padding
     is not stripped, and the text after the prefix is not otherwise validated.
-    The prefix alone qualifies because it includes the required trailing space.
+    The prefix alone qualifies: the rule requires only the full prefix, which
+    already ends with a space.
 
     This checks format only. It does not verify authorship, evidence quality,
     or the meaning of the text after the prefix.
@@ -129,8 +130,9 @@ def _shown_proof(value: Any) -> str:
     """Bound a proof preview before the report redacts it for display.
 
     Keep short strings verbatim; summarize non-string values with ``_shown``.
-    If clipping could expose a credential, or inspection cannot establish that
-    the prefix is safe, use an omission marker.
+    Long strings go through ``_shorten_preview``, which replaces a cut that could
+    expose a credential with an omission marker. The result is at most
+    ``MAX_REMOVED_PROOF_CHARS`` characters, plus one for the ellipsis.
     """
     text = value if isinstance(value, str) else _shown(value)
     return _shorten_preview(text, MAX_REMOVED_PROOF_CHARS)
@@ -287,8 +289,8 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
     are not a list of strings are left untouched. The CLI validator rejects
     these shapes and duplicate attributes before applying policy; unknown
     attribute strings produce warnings. On a surviving
-    racist entry, a non-list proof is discarded; a list retains only string
-    values that pass the retention rule, even if it also contains non-strings.
+    racist entry, a non-list proof is discarded; a list keeps only the string
+    values that pass the retention rule and drops any non-string values.
     The CLI validator rejects both malformed proof shapes before this function.
     """
     if not isinstance(player, dict):
@@ -352,12 +354,13 @@ def _demoted_entry(player: Player, removed: frozenset[str]) -> tuple[bool, Chang
 def demote(database: PlayerList, removed_ids: Collection[str]) -> list[Change]:
     """Remove ``cheater`` (or the whole entry) for IDs removed upstream.
 
-    ``removed_ids`` must contain only canonical SteamIDs in the previous
-    snapshot but absent from the current usable-ID index, computed by the
-    caller -- deliberately not every cheater missing from the current index.
-    The caller may pass a subset or an empty collection when demotions are
-    deferred. An ID outside the snapshot baseline is not a candidate,
-    regardless of how its local entry was created.
+    ``removed_ids`` must contain only canonical SteamIDs that are in the previous
+    snapshot but absent from the current usable-ID index. The caller computes
+    this set; it is deliberately not every cheater missing from the current
+    index. The caller may pass a subset or an empty collection when demotions are
+    deferred. The function does not check the snapshot: any ID passed here is
+    demoted, so callers must not pass an ID outside the snapshot baseline,
+    even when the local entry was added by hand.
 
     * ``cheater`` + ``racist`` -> remove ``cheater``, retain the other
       attributes, and filter proof values using :func:`is_racist_proof`.

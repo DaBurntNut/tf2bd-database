@@ -6,8 +6,8 @@ name: Sync Vorobey hackerpolice
 # Read-only checks gate the write-capable sync job.
 # A snapshot edit that reaches the default branch pauses syncing until a
 # maintainer replies `/restore` or `/approve` on the review issue it opens.
-# Comment runs use the default branch's workflow file and head; only an
-# OWNER, MEMBER, or COLLABORATOR may act, comment text stays in env vars, and
+# Comment runs use the default branch's workflow file and head; only the
+# repository OWNER may act, comment text stays in env vars, and
 # comments on pull requests are ignored, so a fork's review comment never
 # reaches the snapshot writer.
 # To create PRs with GITHUB_TOKEN, enable the repository setting; otherwise,
@@ -35,7 +35,8 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "What should happen when entries need updating?"
+        description: "How to apply changes: pull-request opens a pull request with them (default);
+          commit pushes them directly to the default branch"
         type: choice
         options:
           - pull-request
@@ -63,11 +64,14 @@ on:
       - "playerlist.garou3299.json"
       - "rules.garou3299.json"
       - "snapshot/playerlist.vorobey-hackerpolice.json"
-      # rules.garou3299.json and the Dependabot config are not read by tests,
-      # but changes to data or dependency tooling still run the checks. The
-      # pins file is also read by one optional integration test in
-      # tests/test_python_version_check.py and by the dependency install; that
-      # test skips when the file is absent. README.md is intentionally not listed.
+      # rules.garou3299.json is not read by tests. The Dependabot config is read
+      # only by the US-English scan, but changes to data or dependency tooling
+      # still run the checks.
+      # pyproject.toml, which pins the CI tools, is also read by the dependency
+      # install. Two tests read it when it is present: one in
+      # tests/test_python_version_check.py, which skips when it is absent, and one
+      # in tests/test_workflow.py, which checks it only when it exists.
+      # README.md is intentionally not listed.
       - ".github/dependabot.yml"
       # The ownership check scans workflows for references to our entry-point
       # scripts, and the CI suite is shared from a local composite action. Keep
@@ -76,8 +80,8 @@ on:
       - ".github/actions/**"
 
   # A reply on the snapshot review issue is how a maintainer resumes syncing
-  # after editing the snapshot by hand. Only `/restore` and `/approve` from an
-  # authorized maintainer act; every other comment leaves the bot paused.
+  # after editing the snapshot by hand. Only `/restore` and `/approve` from the
+  # repository owner act; every other comment leaves the bot paused.
   issue_comment:
     types:
       - created
@@ -156,7 +160,7 @@ jobs:
       DATABASE: playerlist.garou3299.json
       SNAPSHOT: snapshot/playerlist.vorobey-hackerpolice.json
       BOT_BRANCH: bot/vorobey-hackerpolice-sync
-      # Only branch protection can force the restore into a pull request.
+      # Receives the restore when a direct push to the default branch is refused; a pull request opens from it.
       RESTORE_BRANCH: bot/vorobey-hackerpolice-snapshot-restore
       BASE_BRANCH: ${{ github.event.repository.default_branch }}
       # Push and scheduled runs use pull-request mode; only manual runs select the mode.
@@ -185,8 +189,9 @@ jobs:
         # The saved snapshot is the demotion baseline. A snapshot edit the bot
         # cannot attribute to its own update must not drive demotions, so this
         # step runs before the sync: it opens (or updates) one review issue,
-        # closes any bot pull request built on the old baseline, and stops the
-        # run. An exact manual restore resolves the review without a command.
+        # closes every open bot pull request (any of them may be built on the old
+        # baseline), and stops the run. An exact manual restore resolves the
+        # review without a command.
         # Scheduled and dispatched runs pause while the review issue stays open.
         if: github.event_name != 'issue_comment'
         env:
@@ -194,7 +199,6 @@ jobs:
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
           REPOSITORY: ${{ github.repository }}
-          EVENT_PATH: ${{ github.event_path }}
           GH_TOKEN: ${{ secrets.BOT_TOKEN || github.token }}
         run: |
           set -euo pipefail
@@ -232,6 +236,15 @@ jobs:
               fi
             fi
             git show "$sha:$SNAPSHOT" > "$dest" 2>/dev/null
+          }
+
+          # True only when the restore commit is present and has no snapshot file: a
+          # verified absence. This function fetches nothing; a commit that is not
+          # present returns failure, so it is never read as absence.
+          restore_snapshot_absent() {
+            local sha="$1"
+            git cat-file -e "$sha^{commit}" 2>/dev/null || return 1
+            ! git cat-file -e "$sha:$SNAPSHOT" 2>/dev/null
           }
 
           # Decide whether a closed review is moot. It is moot only when the
@@ -288,9 +301,12 @@ jobs:
             [[ "$(git rev-parse "$head_sha:$SNAPSHOT" 2>/dev/null)" == "$(git rev-parse "$sha:$SNAPSHOT" 2>/dev/null)" ]]
           }
 
-          # bot only when the payload or a merged bot pull request proves it;
-          # unverifiable whenever neither can, so the issue never claims a human
-          # made a change the bot cannot account for.
+          # Attribute a push from git's history, whatever its number of commits.
+          # Each commit that changed the snapshot is attributed by its author: bot
+          # or human. The push is bot only if every such commit is the bot's; any
+          # other author makes it human. A merge that changed the snapshot, a change
+          # that no commit made, or an unreadable history is unverifiable, so the
+          # issue never claims a human made a change the bot cannot account for.
           # push_origin runs in a command substitution, so an assignment inside it
           # cannot reach the caller. The reason travels in a file instead, and each
           # call starts by clearing it: an empty file means nothing failed. The issue
@@ -305,29 +321,38 @@ jobs:
               printf 'unverifiable\n'
               return
             fi
-            if [[ ! -f "$EVENT_PATH" ]]; then
-              printf 'the push event payload file was not readable' >"$push_reason_file"
-              printf 'unverifiable\n'
-              return
-            fi
             # Content first: a merge or squash names a human author even though
             # the snapshot is exactly what the bot published.
             if merged_bot_pull_matches_head "$PUSH_AFTER"; then
               printf 'bot\n'
               return
             fi
+            # Git lists every commit in the push and reads each one, so the
+            # payload's 2048-commit cap and its missing file lists cannot hide a
+            # commit from this check. The push block fetched the full history of
+            # both ends before this function runs. A rewritten history makes git
+            # fail here, and that is reported as unverifiable.
+            if ! python3 scripts/snapshot_review.py git-evidence \
+              --snapshot "$SNAPSHOT" --before "$PUSH_BEFORE" --after "$PUSH_AFTER" \
+              >"$RUNNER_TEMP/git-evidence.json" 2>"$RUNNER_TEMP/git-evidence.err"; then
+              detail=$(tr -d '\n' <"$RUNNER_TEMP/git-evidence.err")
+              detail=${detail#error: }   # the CLI prefixes its message; the reason should not repeat it
+              printf 'git could not list the commits of this push: %s' "$detail" >"$push_reason_file"
+              printf 'unverifiable\n'
+              return
+            fi
             if ! classified=$(python3 scripts/snapshot_review.py classify-push \
-              --event-file "$EVENT_PATH" --snapshot "$SNAPSHOT" --before "$PUSH_BEFORE" --after "$PUSH_AFTER" \
-              --snapshot-in-push "$snapshot_in_push" \
+              --git-evidence "$RUNNER_TEMP/git-evidence.json" \
               2>"$RUNNER_TEMP/classify-push.err"); then
               detail=$(tr -d '\n' <"$RUNNER_TEMP/classify-push.err")
-              printf 'the push payload could not be classified: %s' "$detail" >"$push_reason_file"
+              detail=${detail#error: }   # the CLI prefixes its message; the reason should not repeat it
+              printf 'the git evidence could not be classified: %s' "$detail" >"$push_reason_file"
               printf 'unverifiable\n'
               return
             fi
             classified_origin=$(field "$classified" origin)
             if [[ -z "$classified_origin" ]]; then
-              printf 'the push payload classifier returned no origin' >"$push_reason_file"
+              printf 'the git evidence classifier returned no origin' >"$push_reason_file"
               printf 'unverifiable\n'
               return
             fi
@@ -338,7 +363,7 @@ jobs:
               if [[ -z "$reason_detail" ]]; then
                 reason_detail="the classifier gave no detail"
               fi
-              printf 'the push payload does not prove who changed the snapshot: %s' "$reason_detail" >"$push_reason_file"
+              printf 'git does not prove who changed the snapshot: %s' "$reason_detail" >"$push_reason_file"
             fi
             printf '%s\n' "$classified_origin"
           }
@@ -348,8 +373,8 @@ jobs:
           # died part way, or one whose read-only checks never reached the sync, can
           # leave a maintainer's edit that no later push ever mentions: every later
           # diff of this file is clean. This asks the API which commit last changed
-          # the file -- the checkout is shallow, so git log cannot answer -- and
-          # judges that commit by the same rules as a push. It prints
+          # the file, because the checkout is shallow and git log cannot answer. It
+          # then judges that commit by the same rules as a push. It prints
           # "accounted|human|unverifiable<TAB>commit<TAB>parent" and exits non-zero
           # when it cannot answer, which the caller treats as a pause.
           snapshot_history_state() {
@@ -363,11 +388,12 @@ jobs:
               rm -f "$commits"
               return 1
             fi
-            # Exactly one commit: an empty list would mean the file has no history
-            # here, and several would mean the API ignored the path filter. Either
-            # way the origin is unknown and the caller must pause. A record that
-            # carries no author is passed on instead, so the classifier reports the
-            # change unverifiable rather than the run failing without a review.
+            # Exactly one commit: an empty list means the file has no history here,
+            # and any other length means the response is not the single record
+            # requested. Either way the origin is unknown and the caller must
+            # pause. A record that carries no author is passed on instead, so the
+            # classifier reports the change unverifiable rather than the run
+            # failing without a review.
             if ! jq -e '
               type == "array" and length == 1 and
               ((.[0].sha // "") | type) == "string" and
@@ -383,9 +409,7 @@ jobs:
               return 1
             fi
             # The path filter is what proves this commit changed the snapshot, so the
-            # file list is written from the filter rather than from the commit record:
-            # a merge commit's own file list can come back empty even though the
-            # merge did change the file, and that must not read as "nothing happened".
+            # file list is set from that filter instead of being read from the commit record.
             if ! jq -c --arg snap "$SNAPSHOT" --arg before "$history_before" --arg after "$history_after" '
               .[0] | {
                 before: $before,
@@ -462,13 +486,6 @@ jobs:
           changed=false
           latest_sha=""
           push_verified=true
-          # Whether this push changed the snapshot file, in the words the classifier
-          # expects. GitHub's push payload can carry commit records with no file lists
-          # (seen live on 2026-12-13), and those lists are the classifier's only
-          # per-commit proof, so every human push came back unattributed. The diff
-          # below already answers the question for the whole push, so pass it along and
-          # spend no extra fetch on it. Empty means this event has no push diff.
-          snapshot_in_push=""
           if [[ "$GITHUB_EVENT_NAME" == "push" ]]; then
             if [[ ! "$PUSH_BEFORE" =~ $sha_pattern ]] || [[ ! "$PUSH_AFTER" =~ $sha_pattern ]]; then
               pause_run "Could not verify this push's snapshot diff; stopping for maintainer review."
@@ -487,8 +504,22 @@ jobs:
             # validating both event SHAs; the Git helper remains configured for
             # later steps in this job.
             gh auth setup-git --hostname github.com
-            if ! git fetch --no-tags --depth=1 origin "$PUSH_BEFORE" "$PUSH_AFTER"; then
-              pause_run "Could not fetch both ends of this push; stopping for maintainer review."
+            # Fetch the full history of both push ends, not one commit: git must list
+            # every commit in the push. The blobless filter keeps the
+            # download small, and file contents arrive only when something reads them.
+            # The history is not cut at a fixed depth: a short fetch can list fewer
+            # commits than the push holds, with no error (a depth-50 fetch of a
+            # 5,000-commit push listed 50). The only ceiling is this sync job's
+            # 10-minute timeout-minutes. A timeout files no review on this run; the next
+            # scheduled run does.
+            # Measured in the sandbox over local transport: a 10,000-commit history took
+            # about 0.26 s to unshallow, and this repository's remote took 0.48 to 0.85 s.
+            unshallow=()
+            if [[ -f "$(git rev-parse --git-path shallow)" ]]; then
+              unshallow=(--unshallow)
+            fi
+            if ! git fetch --no-tags --filter=blob:none "${unshallow[@]}" origin "$PUSH_BEFORE" "$PUSH_AFTER"; then
+              pause_run "Could not fetch the history of this push; stopping for maintainer review."
             fi
 
             set +e
@@ -500,9 +531,6 @@ jobs:
             fi
             if [[ "$diff_status" -eq 1 ]]; then
               changed=true
-              snapshot_in_push=yes
-            else
-              snapshot_in_push=no
             fi
 
             # A queued push can start after a later commit changes the default
@@ -541,9 +569,8 @@ jobs:
           # The limit is explicit because gh's own default is 30 issues. Without
           # it, a repo that accumulates open issues would hide an older review
           # from this listing, and the bot would resume on a snapshot nobody
-          # approved. Listing beats searching here: GitHub's search index lags a
-          # few seconds behind a newly filed issue, and a miss would read as "no
-          # review pending".
+          # approved. Listing beats searching here: GitHub's search index can lag
+          # behind a newly filed issue, and a miss would read as "no review pending".
           if ! gh issue list --repo "$REPOSITORY" --state open --limit 500 --json number,title,body \
             > "$RUNNER_TEMP/review-issues.json"; then
             pause_run "Could not list the open issues; the snapshot review state is unknown, so this sync is paused."
@@ -633,11 +660,20 @@ jobs:
 
           restored_snapshot="$RUNNER_TEMP/restore-snapshot.json"
           rm -f "$restored_snapshot"
+          restore_unavailable=false
           if [[ -n "$restore_sha" ]] && snapshot_at "$restore_sha" "$restored_snapshot"; then
             restore_known=true
           else
             restore_known=false
             rm -f "$restored_snapshot"
+            # A commit that is present but has no snapshot file is a verified absence.
+            # Any other failure for a well-formed SHA, such as a failed fetch, means the
+            # snapshot cannot be read, and the issue must not say the file is missing. A
+            # malformed SHA is not a restore point at all, so nothing was read and the
+            # issue does not say it cannot be read.
+            if [[ "$restore_sha" =~ $sha_pattern ]] && ! restore_snapshot_absent "$restore_sha"; then
+              restore_unavailable=true
+            fi
           fi
 
           # An exact manual restore undoes the edit: resolve the review instead
@@ -685,6 +721,10 @@ jobs:
             fi
           fi
 
+          compare_extra=()
+          if [[ "$restore_unavailable" == "true" ]]; then
+            compare_extra+=(--previous-unavailable)
+          fi
           if ! python3 scripts/snapshot_review.py compare \
             --previous "$restored_snapshot" \
             --current "$SNAPSHOT" \
@@ -694,6 +734,7 @@ jobs:
             --origin "$origin" \
             --origin-reason "$origin_reason" \
             --snapshot "$SNAPSHOT" \
+            "${compare_extra[@]}" \
             --output "$RUNNER_TEMP/review-issue.md"; then
             pause_run "Could not build the snapshot review message; this sync is paused."
           fi
@@ -789,8 +830,10 @@ jobs:
             exit 1
           }
 
-          # Reply on the review issue with a rendered comment, best-effort: the
-          # command outcome still stands when the comment cannot be posted.
+          # Reply on the review issue with a rendered comment. A failed reply
+          # returns 1 after a warning. Most callers pause the sync on that
+          # result; the two investigate replies ignore it and pause on the
+          # next line regardless.
           reply() {
             local kind="$1" error="$2" pr_url="$3"
             if ! python3 scripts/snapshot_review.py render-comment --kind "$kind" \
@@ -848,7 +891,7 @@ jobs:
           # every command over a missing restore point would deadlock a review
           # whose body was edited, since that issue offers /approve.
           if [[ ! "$latest_sha" =~ $sha_pattern ]]; then
-            reply investigate "" "" || true
+            reply investigate_latest "" "" || true
             pause_review "The review issue does not record the snapshot version it describes."
           fi
 
@@ -876,7 +919,9 @@ jobs:
           echo "Review command decision: $decision"
 
           case "$decision" in
-            unauthorized | both | stale | unreadable_approve | no_command)
+            unauthorized | both | stale | not_alone | unreadable_approve | no_command)
+              # Only a comment that names no command, or a reply the bot rendered
+              # itself, is silent; every other refusal says why nothing changed.
               if [[ "$decision" != "no_command" ]]; then
                 reply "$decision" "$command_error" "" || pause_review "Could not report the review command result."
               fi
