@@ -666,14 +666,15 @@
 			],
 			"last_seen": {
 				"player_name": "Homophobic gay sex",
-				"time": 1795183112
+				"time": 1798472352
 			},
 			"proof": [
 				"[auto] automatically marked: Racist | reason: \"Nigga is you cheating?\"",
 				"[auto] automatically marked: Racist | reason: \"Niggas\"",
 				"[auto] automatically marked: Racist | reason: \"I will molesdt you lil nigga\"",
 				"[auto] automatically marked: Racist | reason: \"Nigga is yo cheatin?\"",
-				"[auto] automatically marked: Racist | reason: \"Nigga is you cheatin?\""
+				"[auto] automatically marked: Racist | reason: \"Nigga is you cheatin?\"",
+				"[auto] automatically marked: Racist | reason: \"How old is this lil nigga?\""
 			],
 			"steamid": "[U:1:186218510]"
 		},
@@ -1567,6 +1568,19 @@
 		},
 		{
 			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "narcissistic film watcher",
+				"time": 1798477581
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:429586564]"
+		},
+		{
+			"attributes": [
 				"racist"
 			],
 			"last_seen": {
@@ -1963,6 +1977,19 @@
 				"cheater"
 			],
 			"last_seen": {
+				"player_name": "Rollin''",
+				"time": 1798465851
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:650602730]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
 				"player_name": "howard",
 				"time": 1792865289
 			},
@@ -2183,6 +2210,9 @@
 				"player_name": "starxnamoon",
 				"time": 1794331370
 			},
+			"proof": [
+				"ESP"
+			],
 			"steamid": "[U:1:671572854]"
 		},
 		{
@@ -2872,6 +2902,9 @@
 				"player_name": "Yuno",
 				"time": 1794938231
 			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
 			"steamid": "[U:1:733591217]"
 		},
 		{
@@ -4737,6 +4770,19 @@
 		},
 		{
 			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "paul abdul",
+				"time": 1798482055
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"kill these niggers\""
+			],
+			"steamid": "[U:1:1132537350]"
+		},
+		{
+			"attributes": [
 				"cheater"
 			],
 			"last_seen": {
@@ -5223,6 +5269,19 @@
 				"https://youtu.be/hf1TIfdjnJo?t=1680"
 			],
 			"steamid": "[U:1:1224631604]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "Emiya",
+				"time": 1798472892
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:1230848912]"
 		},
 		{
 			"attributes": [
