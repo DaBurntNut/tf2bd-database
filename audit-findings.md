@@ -2,16 +2,16 @@
 
 Audit branch: `arena/8a9bce34-tf2bd-database`  
 Base: `2f2ed1ef823ff3f5bedec62c9b51ba4b7c8992a6`  
-Scope: the 27 tracked files excluding `README.md`, `LICENSE`, and `public/social-preview.png`.
+Scope: the 27 base tracked files excluding `README.md`, `LICENSE`, and `public/social-preview.png`; this report is an additional PR-only file.
 
-This is a read-only findings pass. No runtime source, test, workflow, generated data, or pull request has been changed. Reproduction used temporary files and temporary Git repositories only.
+This is a read-only findings pass. No runtime source, test, workflow, or generated data has been changed. PR #52 contains only this report; no code-fix PR has been opened. Reproduction used temporary files, temporary Git repositories, and mocked GitHub responses only.
 
 ## Environment and test baseline
 
 - Python 3.11.2 repeated standard-runner result: 1,190 tests, 8 errors, 0 failures. The errors were symlink-loop `RuntimeError`s from `pathlib.Path.resolve()` in the sync tests.
 - The counter discrepancy was explained: `/tmp/count_subtests.py` printed 2 top-level `addError` calls and omitted 6 subtest errors. An event-level full-discovery run recorded 1,190 tests, 4,554 subtest events, 2 top-level errors plus 6 subtest errors, and 8 result errors total; its printed 2 was an undercount. All 8 errors were identified in the sync CLI symlink-loop tests.
 - Ruff, formatting, strict mypy, Bandit, and Vulture passed on Python 3.11. Coverage, ticking-clock, and encoding-warning runs did not clear that 3.11 suite. No generated output data was edited.
-- A valid temporary CPython 3.14.11 runtime was subsequently built with matching OpenSSL 3.0.20, zlib 1.3.1, and SQLite 3.40.1 libraries. The project suite passed all 1,190 tests on 3.14 in standard, encoding-warning, ticking-clock, and coverage runs; the final coverage run reported 99% total coverage. Ruff, strict mypy (7 source files), Bandit, and Vulture also passed on the final 3.14 runtime. The Python 3.11 symlink-loop errors did not reproduce on the declared 3.14 runtime.
+- A valid temporary CPython 3.14.11 runtime was subsequently built with matching OpenSSL 3.0.20, zlib 1.3.1, and SQLite 3.40.1 libraries. The project suite passed all 1,190 tests on 3.14 in standard, encoding-warning, ticking-clock, and coverage runs; the final coverage run reported 99% total coverage. Ruff, strict mypy (7 source files), Bandit, and Vulture also passed on the final 3.14 runtime. The Python 3.11 symlink-loop errors did not reproduce on the declared 3.14 runtime. A final Python 3.11.2 rerun during this pass again produced 1,190 tests with the same eight symlink-loop errors; the temporary 3.14 runtime is no longer present, so the 3.14 result is historical evidence rather than a new run.
 
 ## Reproduced findings
 
@@ -23,7 +23,7 @@ This is a read-only findings pass. No runtime source, test, workflow, generated 
 
 **Required fix direction.** Attribute bot commits using server-side GitHub identity evidence (and fail closed when it is unavailable), or require an independently verified bot publication relationship. Do not treat `%an`/`%ae` as proof. Add a failing regression test with forged author metadata before changing the implementation, then mutation-check the test.
 
-**Status:** reproduced; not fixed; no PR.
+**Status:** reproduced; not fixed; no code-fix PR.
 
 ### F-02 — Forged review issues can supply a resolution marker
 
@@ -35,7 +35,7 @@ GitHub's [closing documentation](https://docs.github.com/en/issues/tracking-your
 
 **Required fix direction.** Replace title/body-only review state with a server-verifiable, tamper-evident review record. Verify the creating app/actor and the provenance of every state-changing marker in every open/closed selection and command path; fail closed for missing or unverified provenance. Checking only the current issue author is insufficient because issue authors and writers can edit descriptions. Bind `/approve` and `/restore` to that verified record rather than to an arbitrary same-title issue. Add failing tests for forged authors, closed forged issues, open forged issues, and edited markers before implementation, then mutation-check them. Preserve the owner-only command rule.
 
-**Status:** reproduced at the classifier/selector level and through the actual workflow `snapshot_history_state` helper; not fixed; no PR. The full local helper comparison used the same human-edit history with an empty closed-issue list versus a forged closed issue. It returned `human` with no issue and `accounted` with the forged issue naming the current human-edit commit. GitHub's documented permissions now establish the missing creation/closing prerequisite; no live issue or workflow run was created, so the complete event-to-publish chain was not executed upstream.
+**Status:** reproduced at the classifier/selector level and through the actual workflow `snapshot_history_state` helper; not fixed; no code-fix PR. The full local helper comparison used the same human-edit history with an empty closed-issue list versus a forged closed issue. It returned `human` with no issue and `accounted` with the forged issue naming the current human-edit commit. GitHub's documented permissions now establish the missing creation/closing prerequisite; no live issue or workflow run was created, so the complete event-to-publish chain was not executed upstream.
 
 **Additional evidence editing lead.** Appending a resolved marker to a simulated genuine bot-issue body made `parse_resolved` return `approved`. GitHub's issue-editing documentation permits issue authors and users with write access or higher to edit issue descriptions, so checking only issue authorship would not establish who wrote the current marker. No upstream issue was edited.
 
@@ -47,7 +47,7 @@ GitHub's [closing documentation](https://docs.github.com/en/issues/tracking-your
 
 **Required fix direction.** Trace and verify the snapshot's ancestry back to a known accepted/reviewed state, or otherwise carry an unreviewed-edit marker forward across later bot commits. Do not treat the latest bot commit alone as proof that earlier snapshot changes were reviewed. Add a failing two-push regression test before implementation.
 
-**Status:** reproduced with real temporary Git commits; not fixed; no PR.
+**Status:** reproduced with real temporary Git commits; not fixed; no code-fix PR.
 
 ### F-04 — The merged-PR shortcut trusts a predictable branch name, not PR authorship
 
@@ -57,7 +57,7 @@ GitHub's [closing documentation](https://docs.github.com/en/issues/tracking-your
 
 **Required fix direction.** Require server-verified authorship/ownership of the PR and its head branch, or remove the branch-name shortcut and use a trustworthy bot-publication record. Fail closed when that evidence is absent. Add a failing test with a human-authored PR on the bot branch name before implementation.
 
-**Status:** reproduced with the exact workflow function in a temporary repository and mocked API metadata; not fixed; no PR. No upstream branch or PR was created. PR REST documentation shows `head.ref` omits the source owner, while `head.label` and `head.repo.full_name` are owner-qualified. A fork-head bypass remains unconfirmed: this helper fetches `head_sha` from `origin` and fails if that fetch fails.
+**Status:** reproduced with the exact workflow function in a temporary repository and mocked API metadata; not fixed; no code-fix PR. No upstream branch or PR was created. PR REST documentation shows `head.ref` omits the source owner, while `head.label` and `head.repo.full_name` are owner-qualified. A fork-head bypass remains unconfirmed: this helper fetches `head_sha` from `origin` and fails if that fetch fails.
 
 ### F-05 — The history path misclassifies merges that the push path rejects
 
@@ -67,7 +67,7 @@ GitHub's [closing documentation](https://docs.github.com/en/issues/tracking-your
 
 **Required fix direction.** Use the full Git evidence (including merge parents and side-branch commits) for history attribution, or fail closed for any merge touching the snapshot unless an independently verified bot PR is established. Add a failing merge-history regression test before implementation.
 
-**Status:** reproduced with real temporary Git merge commits; not fixed; no PR.
+**Status:** reproduced with real temporary Git merge commits; not fixed; no code-fix PR.
 
 ### F-06 — The 500-issue caps can hide open and closed reviews
 
@@ -77,7 +77,7 @@ GitHub's [closing documentation](https://docs.github.com/en/issues/tracking-your
 
 **Required fix direction.** Query the exact review title and explicit state for both open and closed lookups, paginate or otherwise guarantee discovery, and use an issue-specific identifier rather than bounded newest-first lists. Add regression tests with the target outside the first 500 entries before implementation.
 
-**Status:** reproduced at the selector and mocked-list level for both open and closed lists; not fixed; no PR. No live issues were created.
+**Status:** reproduced at the selector and mocked-list level for both open and closed lists; not fixed; no code-fix PR. No live issues were created.
 
 ### F-07 — The merged-PR blob comparison accepts a missing snapshot for a fast-forward merge
 
@@ -87,7 +87,7 @@ GitHub's [closing documentation](https://docs.github.com/en/issues/tracking-your
 
 **Required fix direction.** Require two successful, nonempty blob lookups (or an explicit, verified absence decision) before comparing them; never let failed `rev-parse` output satisfy equality. Add a fast-forward deletion regression test and mutation-check it. Preserve fail-closed behavior for unreadable commits and missing objects.
 
-**Status:** reproduced with the exact workflow helper, real temporary Git commits, and mocked PR metadata; not fixed; no PR or live merge.
+**Status:** reproduced with the exact workflow helper, real temporary Git commits, and mocked PR metadata; not fixed; no code-fix PR or live merge.
 
 ### F-08 — Repository data symlinks can read and overwrite files outside the checkout
 
@@ -97,7 +97,7 @@ GitHub's [closing documentation](https://docs.github.com/en/issues/tracking-your
 
 **Required fix direction.** For workflow inputs, reject symlinks (including symlinked parent components) or confine resolved targets to the checkout with an explicit allowlist; do not silently follow repository-controlled links. Apply the boundary to both database and snapshot inputs/outputs, and keep the operator CLI's intentional symlink behavior separate if required. Add failing tests for final-component and parent-directory links before implementation.
 
-**Status:** reproduced end-to-end with the real sync CLI in temporary directories for final-component snapshot links, parent-directory snapshot links, and database links; not fixed; no PR or live workflow experiment.
+**Status:** reproduced end-to-end with the real sync CLI in temporary directories for final-component snapshot links, parent-directory snapshot links, and database links; not fixed; no code-fix PR or live workflow experiment.
 
 ### F-09 — An unusable upstream row is treated as proof that its previous player was removed
 
@@ -107,7 +107,7 @@ GitHub's [closing documentation](https://docs.github.com/en/issues/tracking-your
 
 **Required fix direction.** Distinguish confirmed absence from an unreadable/ambiguous row. Do not demote a previous ID merely because it is absent from the usable index when the current document has skipped rows that could represent it; conservatively hold the affected candidates and snapshot for review, or otherwise prove absence from the raw current entries. Add a regression with the previous ID replaced by an unusable row naming that same account, and verify that neither the database nor snapshot advances.
 
-**Status:** reproduced with the real sync CLI in temporary files; not fixed; no PR or live upstream change.
+**Status:** reproduced with the real sync CLI in temporary files; not fixed; no code-fix PR or live upstream change.
 
 ### F-10 — Review approval accepts snapshots with zero usable player IDs
 
@@ -117,12 +117,34 @@ GitHub's [closing documentation](https://docs.github.com/en/issues/tracking-your
 
 **Required fix direction.** Separate structural parsing from approval readiness: require a nonempty usable current index before offering or accepting `/approve`, while retaining whatever explicit missing/empty-baseline behavior the restore path needs. Add failing CLI and renderer tests for empty and all-malformed snapshots before implementation, then mutation-check them.
 
-**Status:** reproduced with the real review CLI and renderer in temporary inputs; not fixed; no PR or live review.
+**Status:** reproduced with the real review CLI and renderer in temporary inputs; not fixed; no code-fix PR or live review.
+
+### F-11 — A failed closed-review lookup can be ignored on a bot-classified push
+
+**Evidence and reproduction.** In `.github/workflows/sync-vorobey-hackerpolice.yml:590–614`, when no open review is found, the closed-issue `gh issue list`, `select-issue`, and `parse-marker` commands are combined in one `if` condition with no failure branch. A nonzero status skips the reopen attempt and leaves `issue_found=false`; it is not treated as an unknown review state. I extracted the actual guard `run` block into a temporary harness, used a real two-commit Git repository (a human base commit followed by a bot snapshot update), the real `snapshot_review.py`, and a mock `gh`. The control returned a hand-closed, unresolved review #42 whose marker named the current snapshot. The failure run changed only the mock closed-issue listing to exit 1.
+
+The control reopened issue #42, exited 1, and paused. The failure run printed “The snapshot changed in a verified bot update; no review needed,” exited 0, and did not reopen or create a review. Thus the exact guard takes the successful bot-update path after the lookup failure.
+
+**Impact.** A transient GitHub/API failure can bypass the intended reopen-and-pause behavior for a pre-existing hand-closed unresolved review when a changed push is classified as a bot update. The sync can then continue from an unreviewed snapshot baseline. This requires that review state and the bot-classified changed-push path; a successful empty closed-issue listing is a different, normal case and is not being reported as a failure.
+
+**Required fix direction.** Distinguish a successful empty/no-match closed listing from command failures. On a failed closed listing, selection, or marker parse, pause rather than silently continuing when no open review was found; at minimum, do not allow the bot-update early exit to bypass that unknown state. Add an end-to-end guard regression with a failed closed listing and a bot-classified changed push, asserting a nonzero result and no sync, then mutation-check it.
+
+**Status:** reproduced end-to-end with the exact guard, real temporary Git/Python code, and mocked GitHub responses; not fixed; no code-fix PR or live upstream mutation.
+
+### F-12 — The restore-point absence check conflates a missing blob with an absent path
+
+**Evidence and reproduction.** `snapshot_at` and `restore_snapshot_absent` in `.github/workflows/sync-vorobey-hackerpolice.yml:226–247` use `git cat-file -e "$sha:$SNAPSHOT"` as the absence test. In a temporary repository, I created a commit containing the snapshot and then removed its referenced blob object while leaving the commit and tree present. The exact `snapshot_at` read failed with status 128, but the exact `restore_snapshot_absent` function returned 0. A control commit that genuinely had no snapshot path produced the same `absent=0`; a missing commit produced `read=1, absent=1`. Therefore a missing referenced object is reported as a verified absence even though the read failed.
+
+**Impact.** The caller at lines 664–675 sets `restore_unavailable=false` for this case, so the review can describe the previous snapshot as missing rather than unreadable and omit the restore guidance. This can mislead the maintainer about the restore point. The reproduction does not by itself demonstrate an independent approval bypass; the owner-only command check remains separate.
+
+**Required fix direction.** Prove path absence separately from object/read failure, for example by inspecting the commit tree with `git ls-tree` and distinguishing “no entry” from “entry present but blob unreadable.” Set `restore_unavailable=true` for every other read failure. Add regression cases for a present commit with a missing referenced blob, a genuinely absent path, and a missing commit.
+
+**Status:** reproduced with the exact shell helpers and real temporary Git objects; not fixed; no code-fix PR or live workflow mutation.
 
 ## Open audit items (not defects yet)
 
 - The shell guard's `git show` snapshot reads have no explicit byte cap. This is a hardening/denial-of-service lead, not a demonstrated approval bypass; no oversized-blob reproduction was run.
 - A newline in `render_comment(pr_url=...)` was reproduced to inject a Markdown line, but the workflow passes the URL returned by `gh pr create`, so this was not registered as exploitable without a source capable of controlling that response.
 - Evidence-link probing found no userinfo/Markdown-link bypass: credential-bearing forms were redacted before becoming clickable. A bounded URL differential probe found no accepted cross-host download URL; rejected control-character forms fail in `http.client`. The regular-file check/use race remains only an open lead.
-- The monthly upgrade workflow, remaining test audit lanes, and final findings review have been covered. The supported-runtime suite is green; the reproduced findings above remain unfixed.
+- The monthly-upgrade workflow, shared CI action, Dependabot configuration, remaining runtime/test review, and final register consistency pass have been reviewed. No additional defect was reproduced in those lanes beyond F-11 and F-12; the reproduced findings above remain unfixed. The supported-runtime suite result is the historical Python 3.14 run documented above, while the final Python 3.11 baseline retains its eight symlink-loop errors.
 - No source changes or PRs are authorized by this register itself. After the register is complete, fixes require a reproduced failing test and a focused PR; never merge.
