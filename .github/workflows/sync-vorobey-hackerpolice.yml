@@ -450,6 +450,282 @@ jobs:
             rm -f "$shas"
           }
 
+          # Return the server-side identity of one commit as bot, human, or
+          # unverifiable. Unlike the Git author fields, these values come from
+          # GitHub's commit response. Missing or inconsistent identities never
+          # become proof of a bot update.
+          github_commit_identity() {
+            local sha="$1" identity
+            local response="$RUNNER_TEMP/github-identity-$sha.json"
+            if [[ ! "$sha" =~ $sha_pattern ]]; then
+              printf 'unverifiable\n'
+              return
+            fi
+            rm -f "$response"
+            if ! gh api "repos/$REPOSITORY/commits/$sha" \
+              --jq '{sha: .sha, author_login: (.author.login // ""), committer_login: (.committer.login // ""), author_type: (.author.type // ""), committer_type: (.committer.type // "")}' \
+              > "$response" 2>/dev/null; then
+              rm -f "$response"
+              printf 'unverifiable\n'
+              return
+            fi
+            if ! identity=$(jq -r --arg sha "$sha" '
+              if .sha != $sha then "unverifiable"
+              elif (.author_login | type) != "string" or .author_login == "" or
+                   (.committer_login | type) != "string" or .committer_login == "" or
+                   (.author_type | type) != "string" or (.committer_type | type) != "string"
+                then "unverifiable"
+              elif .author_login == "github-actions[bot]" and .committer_login == "github-actions[bot]" and
+                   .author_type == "Bot" and .committer_type == "Bot"
+                then "bot"
+              else "human"
+              end' "$response"); then
+              rm -f "$response"
+              printf 'unverifiable\n'
+              return
+            fi
+            rm -f "$response"
+            printf '%s\n' "$identity"
+          }
+
+          # Return the newest verified accepted snapshot SHA, or an empty line.
+          # The closed list and timelines are prepared by the guard before this
+          # function is called; missing provenance is an error, not an approval.
+          accepted_review_sha() {
+            local selected marked number found latest resolution
+            if [[ ! -s "$RUNNER_TEMP/closed-issues.json" || ! -d "$RUNNER_TEMP/closed-timelines" ]]; then
+              return 1
+            fi
+            rm -f "$RUNNER_TEMP/accepted-issue-body.md"
+            if ! selected=$(python3 scripts/snapshot_review.py select-issue --newest --resolved-only \
+              --timeline-dir "$RUNNER_TEMP/closed-timelines" \
+              --list-file "$RUNNER_TEMP/closed-issues.json" \
+              --output "$RUNNER_TEMP/accepted-issue-body.md"); then
+              return 1
+            fi
+            found=$(field "$selected" found)
+            case "$found" in
+              false)
+                printf '\n'
+                return 0
+                ;;
+              true) ;;
+              *) return 1 ;;
+            esac
+            number=$(field "$selected" issue_number)
+            if [[ ! "$number" =~ ^[0-9]+$ ]]; then
+              return 1
+            fi
+            if ! marked=$(python3 scripts/snapshot_review.py parse-marker \
+              --body-file "$RUNNER_TEMP/accepted-issue-body.md" \
+              --timeline-file "$RUNNER_TEMP/closed-timelines/$number.json"); then
+              return 1
+            fi
+            resolution=$(field "$marked" resolved)
+            case "$resolution" in
+              approved|restored|undone) ;;
+              *) return 1 ;;
+            esac
+            latest=$(field "$marked" latest_sha)
+            if [[ ! "$latest" =~ $sha_pattern ]]; then
+              return 1
+            fi
+            printf '%s\n' "$latest"
+          }
+
+          # Walk every snapshot-touching commit after a verified accepted review,
+          # or the whole available path history when there is no such review.
+          # Git's path-limited --parents output rewrites parents; %P in git log
+          # deliberately retains the real parent IDs needed for merge and baseline
+          # proofs. The 101-record cap makes the API walk bounded.
+          snapshot_ancestry_state() {
+            local accepted="$1" head="$2"
+            local commits="$RUNNER_TEMP/snapshot-ancestry.txt"
+            local line sha identity parent baseline baseline_known restore=""
+            local latest="" state human=false unknown=false
+            local count=0 merges_touching=0 verified_merge record_unaccounted
+            local -a record parents unshallow revisions fetch_heads all_parents roots
+            local -A seen=()
+            if [[ "$head" == "HEAD" ]]; then
+              if ! head=$(git rev-parse --verify HEAD 2>/dev/null); then
+                return 1
+              fi
+            fi
+            if [[ ! "$head" =~ $sha_pattern ]] || { [[ -n "$accepted" ]] && [[ ! "$accepted" =~ $sha_pattern ]]; }; then
+              return 1
+            fi
+            rm -f "$commits"
+            unshallow=()
+            if [[ -f "$(git rev-parse --git-path shallow)" ]]; then
+              unshallow=(--unshallow)
+            fi
+            fetch_heads=("$head")
+            revisions=("$head")
+            if [[ -n "$accepted" ]]; then
+              fetch_heads+=("$accepted")
+              revisions+=(--not "$accepted")
+            fi
+            if ! git fetch --no-tags --filter=blob:none "${unshallow[@]}" origin "${fetch_heads[@]}" >/dev/null 2>&1; then
+              return 1
+            fi
+            if [[ -n "$accepted" ]]; then
+              if ! git cat-file -e "$accepted^{commit}" 2>/dev/null; then
+                return 1
+              fi
+              # An accepted review can stop only ancestry that contains it. A
+              # divergent or rewritten history is not silently treated as empty.
+              if ! git merge-base --is-ancestor "$accepted" "$head" 2>/dev/null; then
+                printf 'unverifiable\t%s\t\n' "$head"
+                return 0
+              fi
+            fi
+            if ! git log --topo-order --full-history --max-count=101 --format='%H %P' \
+              "${revisions[@]}" -- "$SNAPSHOT" > "$commits"; then
+              return 1
+            fi
+            if [[ ! -s "$commits" ]]; then
+              if [[ -n "$accepted" ]]; then
+                printf 'accounted\t%s\t%s\n' "$head" "$accepted"
+              else
+                printf 'unverifiable\t%s\t\n' "$head"
+              fi
+              return 0
+            fi
+            all_parents=()
+            roots=()
+            while IFS= read -r line; do
+              [[ -z "$line" ]] && continue
+              read -r -a record <<< "$line"
+              if (( ${#record[@]} == 0 )); then
+                return 1
+              fi
+              sha="${record[0]}"
+              if [[ ! "$sha" =~ $sha_pattern ]]; then
+                return 1
+              fi
+              parents=("${record[@]:1}")
+              for parent in "${parents[@]}"; do
+                if [[ ! "$parent" =~ $sha_pattern ]]; then
+                  return 1
+                fi
+              done
+              if [[ -z "$latest" ]]; then
+                latest="$sha"
+              fi
+              count=$((count + 1))
+              if (( count > 100 )); then
+                printf 'unverifiable\t%s\t\n' "$latest"
+                return 0
+              fi
+              seen["$sha"]=1
+              if (( ${#parents[@]} == 0 )); then
+                roots+=("$sha")
+              else
+                all_parents+=("${parents[@]}")
+              fi
+              verified_merge=false
+              record_unaccounted=false
+              if (( ${#parents[@]} > 1 )); then
+                merges_touching=$((merges_touching + 1))
+                # A verified bot PR can account for the merge commit itself;
+                # every side-branch snapshot commit is still visited above it.
+                if merged_bot_pull_matches_head "$sha"; then
+                  verified_merge=true
+                else
+                  unknown=true
+                  record_unaccounted=true
+                fi
+              fi
+              if ! identity=$(github_commit_identity "$sha"); then
+                identity=unverifiable
+              fi
+              case "$identity" in
+                bot) ;;
+                human)
+                  if [[ "$verified_merge" != "true" ]]; then
+                    human=true
+                    record_unaccounted=true
+                  fi
+                  ;;
+                *) unknown=true; record_unaccounted=true ;;
+              esac
+              # With no accepted boundary, retain the parent of the oldest
+              # unreviewed linear edit as the review's restore point. Complex
+              # merge restore points are left unknown rather than guessed.
+              if [[ "$record_unaccounted" == "true" && -z "$accepted" && ${#parents[@]} -le 1 ]]; then
+                if (( ${#parents[@]} > 0 )); then
+                  restore="${parents[0]}"
+                else
+                  restore=""
+                fi
+              fi
+            done < "$commits"
+            if (( count == 0 )); then
+              printf 'unverifiable\t%s\t\n' "$head"
+              return 0
+            fi
+
+            if [[ "$unknown" == "true" ]]; then
+              state="unverifiable"
+            elif [[ "$human" == "true" ]]; then
+              state="human"
+            else
+              state="accounted"
+            fi
+            baseline=""
+            baseline_known=false
+            if [[ -n "$accepted" ]]; then
+              # The accepted commit is a trusted restore point, even when a
+              # later human or unknown edit prevents the accounted exit.
+              if [[ "$state" == "accounted" || "$state" == "human" ]]; then
+                baseline="$accepted"
+              fi
+            else
+              # Prove that every path which ends outside the walked records has
+              # no snapshot. A missing object is not proof of absence. A root
+              # that itself contains the snapshot is not an empty baseline.
+              baseline_known=true
+              for parent in "${all_parents[@]}"; do
+                if [[ -z "${seen[$parent]+present}" ]]; then
+                  if ! restore_snapshot_absent "$parent"; then
+                    baseline_known=false
+                    break
+                  fi
+                  if [[ -z "$baseline" ]]; then
+                    baseline="$parent"
+                  fi
+                fi
+              done
+              if [[ "$baseline_known" == "true" ]]; then
+                for parent in "${roots[@]}"; do
+                  if ! restore_snapshot_absent "$parent"; then
+                    baseline_known=false
+                    break
+                  fi
+                  if [[ -z "$baseline" ]]; then
+                    baseline="$parent"
+                  fi
+                done
+              fi
+              if [[ "$state" == "accounted" ]]; then
+                if [[ "$baseline_known" != "true" ]]; then
+                  state="unverifiable"
+                  baseline=""
+                fi
+              elif [[ "$state" == "human" ]]; then
+                # A linear human edit can still offer its immediate parent as
+                # a restore point even when the older baseline is not empty.
+                # Do not guess which parent represents a merged side branch.
+                if (( merges_touching == 0 )); then
+                  baseline="$restore"
+                fi
+              else
+                baseline=""
+              fi
+            fi
+            printf '%s\t%s\t%s\n' "$state" "$latest" "$baseline"
+          }
+
           # Attribute a push from git's history, whatever its number of commits.
           # Each commit that changed the snapshot is attributed by its author: bot
           # or human. The push is bot only if every such commit is the bot's; any
@@ -536,6 +812,43 @@ jobs:
           # "accounted|human|unverifiable<TAB>commit<TAB>parent" and exits non-zero
           # when it cannot answer, which the caller treats as a pause.
           snapshot_history_state() {
+            local ancestry accepted_sha ancestry_state ancestry_latest ancestry_restore
+            local ancestry_snapshot="$RUNNER_TEMP/ancestry-current.json" ancestry_status
+            # A latest-commit answer is not enough: an earlier human edit can
+            # be hidden by a later bot commit. Establish the whole path
+            # ancestry before allowing any accounted/bot early exit.
+            if ! accepted_sha=$(accepted_review_sha); then
+              return 1
+            fi
+            if ! ancestry=$(snapshot_ancestry_state "$accepted_sha" HEAD); then
+              return 1
+            fi
+            IFS=$'\t' read -r ancestry_state ancestry_latest ancestry_restore <<< "$ancestry"
+            case "$ancestry_state" in
+              accounted|human|unverifiable) ;;
+              *) return 1 ;;
+            esac
+            if [[ ! "$ancestry_latest" =~ $sha_pattern ]] ||
+              { [[ -n "$ancestry_restore" ]] && [[ ! "$ancestry_restore" =~ $sha_pattern ]]; }; then
+              return 1
+            fi
+            # The checkout may have advanced while this run waited. Never file
+            # or accept an ancestry answer for different snapshot bytes.
+            rm -f "$ancestry_snapshot"
+            if ! snapshot_at "$ancestry_latest" "$ancestry_snapshot"; then
+              rm -f "$ancestry_snapshot"
+              return 1
+            fi
+            ancestry_status=0
+            cmp -s "$ancestry_snapshot" "$SNAPSHOT" || ancestry_status=$?
+            rm -f "$ancestry_snapshot"
+            if [[ "$ancestry_status" != 0 ]]; then
+              return 1
+            fi
+            if [[ "$ancestry_state" != "accounted" ]]; then
+              printf '%s\t%s\t%s\n' "$ancestry_state" "$ancestry_latest" "$ancestry_restore"
+              return 0
+            fi
             local commits="$RUNNER_TEMP/snapshot-commits.json" payload="$RUNNER_TEMP/snapshot-push.json"
             local body="$RUNNER_TEMP/decided-issue-body.md"
             local reviewed="$RUNNER_TEMP/decided-snapshot.json" history="$RUNNER_TEMP/history-snapshot.json"
@@ -807,18 +1120,25 @@ jobs:
             fi
             restore_sha=$(field "$marked" restore_sha)
           elif [[ "$changed" == "true" && "$GITHUB_EVENT_NAME" == "push" ]]; then
-            origin=$(push_origin)
-            origin_reason=$(<"$push_reason_file")
-            if [[ "$origin" == "bot" ]]; then
+            # Use the same ancestry proof as scheduled runs. In particular, a
+            # later verified bot push cannot launder an earlier human edit.
+            if ! history=$(snapshot_history_state); then
+              pause_run "Could not check the snapshot ancestry; the sync stays paused."
+            fi
+            IFS=$'\t' read -r history_state latest_sha restore_sha <<< "$history"
+            if [[ "$history_state" == "accounted" ]]; then
               echo "The snapshot changed in a verified bot update; no review needed."
               exit 0
             fi
-            # Without an open review issue, this is the first edit and the state
-            # before this push is the restore point. That holds only when this
-            # push is the whole change; otherwise the earlier state cannot be
-            # identified, so the issue reports it as unverifiable.
-            if [[ "$push_verified" == "true" ]]; then
-              restore_sha="$PUSH_BEFORE"
+            origin=$history_state
+            origin_reason="snapshot ancestry contains a change not accounted for by a verified bot update or review"
+            if [[ "$origin" == "human" ]]; then
+              if [[ ! "$restore_sha" =~ $sha_pattern ]]; then
+                origin="unverifiable"
+                restore_sha=""
+              fi
+            else
+              restore_sha=""
             fi
           else
             # This event did not touch the snapshot, so the only question left is

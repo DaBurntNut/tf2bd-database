@@ -1268,8 +1268,10 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("PUSH_BEFORE: ${{ github.event.before }}", step)
         self.assertIn("PUSH_AFTER: ${{ github.sha }}", step)
         self.assertIn("gh auth setup-git --hostname github.com", step)
+        changed_branch = step.index('elif [[ "$changed" == "true" && "$GITHUB_EVENT_NAME" == "push" ]]; then')
         self.assertLess(
-            step.index("gh auth setup-git"), step.index('git fetch --no-tags --filter=blob:none "${unshallow[@]}"')
+            step.index("gh auth setup-git"),
+            step.index("if ! history=$(snapshot_history_state)", changed_branch),
         )
         self.assertIn('git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"', step)
         self.assertIn('git diff --quiet "$PUSH_AFTER" HEAD -- "$SNAPSHOT"', step)
@@ -1415,6 +1417,296 @@ printf '%s\\n' "$origin" > "$RESULT"
         self.assertIn("github_commit_identity", guard)
         self.assertIn("github_commit_is_verified_bot", guard)
         self.assertIn("merges_touching", guard)
+        self.assertIn("--max-count=101", guard)
+        self.assertIn('field "$marked" resolved', guard)
+
+    def test_ancestry_walk_rejects_a_later_bot_commit_after_a_human_edit(self):
+        """A later bot push cannot hide an earlier unreviewed snapshot edit."""
+        guard = self.guard_step()
+
+        def extract(name: str) -> str:
+            start = guard.index(f"          {name}() {{")
+            end = guard.index("\n          }", start) + len("\n          }")
+            return guard[start:end]
+
+        ancestry = extract("snapshot_ancestry_state")
+        absent = extract("restore_snapshot_absent")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=repo, check=True)
+            (repo / "snapshot.json").write_text('{"players": []}\\n', encoding="utf-8")
+            subprocess.run(["git", "add", "snapshot.json"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, check=True)
+            base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True, encoding="utf-8").strip()
+
+            def commit(message: str, content: str) -> str:
+                (repo / "snapshot.json").write_text(content, encoding="utf-8")
+                subprocess.run(["git", "add", "snapshot.json"], cwd=repo, check=True)
+                subprocess.run(["git", "commit", "-qm", message], cwd=repo, check=True)
+                return subprocess.check_output(
+                    ["git", "rev-parse", "HEAD"], cwd=repo, text=True, encoding="utf-8"
+                ).strip()
+
+            human = commit("human", '{"players": [{"steamid": "[U:1:1]"}]}\\n')
+            bot = commit("bot", '{"players": [{"steamid": "[U:1:2]"}]}\\n')
+            script = f"""
+set -euo pipefail
+sha_pattern='^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'
+SNAPSHOT=snapshot.json
+RUNNER_TEMP={root / "runner"}
+mkdir -p "$RUNNER_TEMP"
+git() {{ if [[ "$1" == fetch ]]; then return 0; fi; command git "$@"; }}
+github_commit_identity() {{
+  if [[ "$1" == "$BOT_SHA" ]]; then printf 'bot\\n';
+  elif [[ "$1" == "$HUMAN_SHA" ]]; then printf 'human\\n';
+  else printf 'bot\\n'; fi
+}}
+merged_bot_pull_matches_head() {{ return 1; }}
+{absent}
+{ancestry}
+printf 'later-bot='; snapshot_ancestry_state '' HEAD
+printf 'approved-ancestor='; snapshot_ancestry_state "$HUMAN_SHA" HEAD
+"""
+            result = subprocess.run(
+                ["bash", "-c", script],
+                cwd=repo,
+                env={**os.environ, "BOT_SHA": bot, "HUMAN_SHA": human},
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            later, approved = result.stdout.splitlines()
+            later_fields = later.removeprefix("later-bot=").split("\t")
+            approved_fields = approved.removeprefix("approved-ancestor=").split("\t")
+            self.assertEqual(later_fields[0], "human")
+            self.assertEqual(later_fields[1], bot)
+            self.assertEqual(later_fields[2], base, "the review must restore before the human edit")
+            self.assertEqual(approved_fields, ["accounted", bot, human])
+
+    def test_ancestry_walk_rejects_unknown_identity_on_a_verified_merge(self):
+        """A PR relation does not erase the need to identify a merge commit."""
+        guard = self.guard_step()
+
+        def extract(name: str) -> str:
+            start = guard.index(f"          {name}() {{")
+            end = guard.index("\n          }", start) + len("\n          }")
+            return guard[start:end]
+
+        ancestry = extract("snapshot_ancestry_state")
+        absent = extract("restore_snapshot_absent")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            repo.mkdir()
+
+            def git(*args: str) -> str:
+                result = subprocess.run(
+                    ["git", *args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+
+            git("init", "-q")
+            git("config", "user.name", "Test")
+            git("config", "user.email", "test@example.invalid")
+            (repo / "snapshot.json").write_text('{"players": []}\\n', encoding="utf-8")
+            git("add", "snapshot.json")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            (repo / "accepted").write_text("accepted\\n", encoding="utf-8")
+            git("add", "accepted")
+            git("commit", "-qm", "accepted")
+            accepted = git("rev-parse", "HEAD")
+            git("checkout", "-qb", "side", base)
+            (repo / "snapshot.json").write_text('{"players": [{"steamid": "[U:1:2]"}]}\\n', encoding="utf-8")
+            git("add", "snapshot.json")
+            git("commit", "-qm", "side")
+            side = git("rev-parse", "HEAD")
+            git("checkout", "-q", "master")
+            (repo / "main").write_text("main\\n", encoding="utf-8")
+            git("add", "main")
+            git("commit", "-qm", "main")
+            git("merge", "--no-ff", "side", "-m", "merge")
+            merge = git("rev-parse", "HEAD")
+            script = f"""
+set -euo pipefail
+sha_pattern='^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'
+SNAPSHOT=snapshot.json
+RUNNER_TEMP={root / "runner"}
+mkdir -p "$RUNNER_TEMP"
+git() {{ if [[ "$1" == fetch ]]; then return 0; fi; command git "$@"; }}
+github_commit_identity() {{
+  case "$1" in
+    "$MERGE_SHA") printf '%s\\n' "$MERGE_IDENTITY" ;;
+    "$SIDE_SHA") printf '%s\\n' "$SIDE_IDENTITY" ;;
+    *) printf 'bot\\n' ;;
+  esac
+}}
+merged_bot_pull_matches_head() {{ [[ "$VERIFIED_MERGE" == true ]]; }}
+{absent}
+{ancestry}
+snapshot_ancestry_state "$ACCEPTED_SHA" HEAD
+"""
+            cases = (
+                ("human", "human", True, "human"),
+                ("bot", "human", True, "accounted"),
+                ("bot", "unverifiable", True, "unverifiable"),
+                ("bot", "bot", False, "unverifiable"),
+            )
+            for side_identity, merge_identity, verified, expected in cases:
+                with self.subTest(
+                    side_identity=side_identity,
+                    merge_identity=merge_identity,
+                    verified=verified,
+                ):
+                    result = subprocess.run(
+                        ["bash", "-c", script],
+                        cwd=repo,
+                        env={
+                            **os.environ,
+                            "ACCEPTED_SHA": accepted,
+                            "MERGE_SHA": merge,
+                            "SIDE_SHA": side,
+                            "MERGE_IDENTITY": merge_identity,
+                            "SIDE_IDENTITY": side_identity,
+                            "VERIFIED_MERGE": str(verified).lower(),
+                        },
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        timeout=30,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    fields = result.stdout.strip().split("\t")
+                    self.assertEqual(fields[0], expected)
+                    if expected == "accounted":
+                        self.assertEqual(fields[2], accepted)
+
+    def test_server_identity_helper_distinguishes_human_and_unknown(self):
+        guard = self.guard_step()
+        start = guard.index("          github_commit_identity() {")
+        end = guard.index("\n          }", start) + len("\n          }")
+        identity = guard[start:end]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / "bin"
+            binary.mkdir()
+            shas = {name: name * 40 for name in "abc"}
+            responses = {
+                shas["a"]: {
+                    "sha": shas["a"],
+                    "author_login": "github-actions[bot]",
+                    "author_type": "Bot",
+                    "committer_login": "github-actions[bot]",
+                    "committer_type": "Bot",
+                },
+                shas["b"]: {
+                    "sha": shas["b"],
+                    "author_login": "owner",
+                    "author_type": "User",
+                    "committer_login": "github-actions[bot]",
+                    "committer_type": "Bot",
+                },
+                shas["c"]: {"sha": shas["c"], "author_login": "", "author_type": ""},
+            }
+            fake_gh = binary / "gh"
+            fake_gh.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "url = next(arg for arg in sys.argv if '/commits/' in arg)\n"
+                "sha = url.rsplit('/', 1)[-1]\n"
+                f"responses = {responses!r}\n"
+                "if sha not in responses:\n"
+                "    sys.exit(1)\n"
+                "print(json.dumps(responses[sha]))\n",
+                encoding="utf-8",
+            )
+            fake_gh.chmod(0o755)
+            script = f"""
+set -euo pipefail
+sha_pattern='^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'
+REPOSITORY=example/repo
+RUNNER_TEMP={root}
+{identity}
+printf 'bot='; github_commit_identity {shas["a"]}
+printf 'human='; github_commit_identity {shas["b"]}
+printf 'missing='; github_commit_identity {shas["c"]}
+printf 'failure='; github_commit_identity {"d" * 40}
+"""
+            result = subprocess.run(
+                ["bash", "-c", script],
+                env={**os.environ, "PATH": f"{binary}{os.pathsep}{os.environ['PATH']}"},
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                result.stdout.splitlines(),
+                ["bot=bot", "human=human", "missing=unverifiable", "failure=unverifiable"],
+            )
+
+    def test_accepted_review_requires_a_verified_resolution(self):
+        guard = self.guard_step()
+        start = guard.index("          accepted_review_sha() {")
+        end = guard.index("\n          }", start) + len("\n          }")
+        helper = guard[start:end]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "closed-issues.json").write_text("[]", encoding="utf-8")
+            (root / "closed-timelines").mkdir()
+            script = f"""
+set -euo pipefail
+sha_pattern='^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'
+RUNNER_TEMP={root}
+field() {{ printf '%s\\n' "$1" | sed -n "s/^$2=//p" | head -n 1; }}
+python3() {{
+  case " $* " in
+    *" select-issue "*) printf 'found=%s\\nissue_number=42\\n' "$FOUND" ;;
+    *" parse-marker "*) printf 'latest_sha=%s\\nresolved=%s\\n' "$LATEST" "$RESOLUTION" ;;
+    *) return 2 ;;
+  esac
+}}
+{helper}
+accepted_review_sha
+"""
+
+            def run(found: str, resolution: str, latest: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    ["bash", "-c", script],
+                    env={**os.environ, "FOUND": found, "RESOLUTION": resolution, "LATEST": latest},
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                )
+
+            empty = run("false", "", "")
+            self.assertEqual(empty.returncode, 0, empty.stderr)
+            self.assertEqual(empty.stdout, "\n")
+            valid = run("true", "approved", "b" * 40)
+            self.assertEqual(valid.returncode, 0, valid.stderr)
+            self.assertEqual(valid.stdout, "b" * 40 + "\n")
+            for found, resolution, latest in (
+                ("garbage", "approved", "b" * 40),
+                ("true", "", "b" * 40),
+                ("true", "approved", "not-a-sha"),
+            ):
+                with self.subTest(found=found, resolution=resolution, latest=latest):
+                    result = run(found, resolution, latest)
+                    self.assertNotEqual(result.returncode, 0)
 
     def test_history_bot_origin_requires_server_side_commit_identity(self):
         """The scheduled history path must not trust a forged Git author either."""
@@ -2674,11 +2966,10 @@ class RepositoryDataTests(unittest.TestCase):
         keep.
         """
         workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
-        push = workflow[workflow.index("push_origin() {") : workflow.index("snapshot_history_state() {")]
-        self.assertIn("scripts/snapshot_review.py git-evidence", push)
-        self.assertIn('--git-evidence "$RUNNER_TEMP/git-evidence.json"', push)
-        self.assertLess(push.index("git-evidence"), push.index("classify-push"))
-        self.assertNotIn("--event-file", push)
+        ancestry = workflow[workflow.index("snapshot_ancestry_state() {") : workflow.index("push_origin() {")]
+        self.assertIn("git log --topo-order --full-history --max-count=101 --format='%H %P'", ancestry)
+        self.assertIn("github_commit_identity", ancestry)
+        self.assertNotIn("--event-file", ancestry)
         self.assertNotIn("EVENT_PATH", workflow)
         self.assertNotIn("--snapshot-in-push", workflow)
         self.assertNotIn("snapshot_in_push", workflow)
@@ -2690,21 +2981,19 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertIn("unshallow=(--unshallow)", workflow)
         self.assertLess(
             workflow.index('git fetch --no-tags --filter=blob:none "${unshallow[@]}"'),
-            workflow.index("origin=$(push_origin)"),
+            workflow.index("if ! history=$(snapshot_history_state)"),
         )
         # The answer about the whole push's snapshot diff still decides whether the
         # push path runs at all.
         self.assertIn('git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"', workflow)
 
     def test_the_origin_reason_reaches_the_issue_body(self):
-        """``push_origin`` runs in a command substitution, so a variable it sets is lost.
-
-        The reason must travel through the file the function writes and be read
-        back by the caller, then passed to the body renderer. A refactor that
-        switches back to an assignment would silently drop every reason.
-        """
+        """The ancestry refusal reason must reach the review body renderer."""
         workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
-        self.assertIn('origin=$(push_origin)\n            origin_reason=$(<"$push_reason_file")', workflow)
+        self.assertIn(
+            'origin_reason="snapshot ancestry contains a change not accounted for by a verified bot update or review"',
+            workflow,
+        )
         self.assertIn('--origin-reason "$origin_reason" ' + "\\", workflow)
 
     def test_publishing_steps_stage_only_the_two_data_files(self):
