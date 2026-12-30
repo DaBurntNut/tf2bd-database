@@ -87,6 +87,7 @@ __all__ = [
     "classify_push_from_evidence",
     "collect_git_evidence",
     "compare_snapshots",
+    "is_approvable",
     "is_authorized",
     "is_readable",
     "main",
@@ -324,6 +325,32 @@ def is_readable(data: bytes | None) -> tuple[bool, str | None]:
     """Return whether snapshot bytes parse, with the error when they do not."""
     parsed = parse_snapshot_bytes(data, "the latest snapshot")
     return (parsed.index is not None, parsed.error)
+
+
+def _approval_ready(parsed: SnapshotParse) -> bool:
+    """Return whether a parsed snapshot has at least one usable player ID."""
+    return parsed.index is not None and bool(parsed.index.by_steamid)
+
+
+def _approval_reason(parsed: SnapshotParse) -> str:
+    """Return the reason a snapshot cannot be approved."""
+    if parsed.index is not None and not parsed.index.by_steamid:
+        return "contains no usable SteamIDs"
+    return parsed.reason or "cannot be read"
+
+
+def is_approvable(data: bytes | None) -> tuple[bool, str | None]:
+    """Return whether snapshot bytes are readable and safe to approve.
+
+    Structural readability alone is not enough: an empty array or a document
+    whose rows all have unusable IDs has no player baseline to accept.
+    """
+    parsed = parse_snapshot_bytes(data, "the latest snapshot")
+    if _approval_ready(parsed):
+        return True, None
+    if parsed.index is None:
+        return False, parsed.error
+    return False, f"the latest snapshot {_approval_reason(parsed)}"
 
 
 def bytes_equal(first: bytes | None, second: bytes | None) -> bool:
@@ -743,12 +770,18 @@ def parse_resolved(body: str) -> str:
     """Return the recorded resolution (``approved``, ``restored``, ``undone``) or ``""``.
 
     An empty result means the issue was never resolved by a command, including
-    when no marker exists or it carries an unknown word, so a mangled marker can
-    never be mistaken for a decision. Reads the same trailing marker as
-    ``parse_marker`` so the two can never disagree about which marker counts.
+    when no marker exists, its state is invalid, or it carries an unknown word,
+    so a mangled marker can never be mistaken for a decision. Reads the same
+    trailing marker as ``parse_marker`` so the two can never disagree about
+    which marker counts or whether that marker is usable.
     """
     match = _last_marker(body)
     if match is None or not match.group(3):
+        return ""
+    # A resolution is meaningful only when the state parser accepts the same
+    # trailing marker. In particular, do not let an invalid latest SHA or a
+    # malformed nonempty restore SHA hide an unresolved review.
+    if parse_marker(body)[1] is None:
         return ""
     resolved = match.group(3)
     return resolved if resolved in RESOLUTIONS else ""
@@ -892,6 +925,7 @@ def render_issue_body(
     diff = compare_snapshots(previous_bytes, current_bytes)
     previous_ok = diff.previous.index is not None
     current_ok = diff.current.index is not None
+    approve_ok = _approval_ready(diff.current)
     unverifiable = origin == "unverifiable"
     restore_known = restore_sha is not None and validate_sha(restore_sha)
     # Set when the investigate sentence belongs after the command sentence, not in the opening.
@@ -938,9 +972,9 @@ def render_issue_body(
     lines.append("")
     if previous_ok:
         lines.append("- Reply `/restore` to restore the previous snapshot and run a fresh sync.")
-    if current_ok:
+    if approve_ok:
         lines.append("- Reply `/approve` to accept this snapshot and run a fresh sync.")
-    if previous_ok or current_ok:
+    if previous_ok or approve_ok:
         lines.append("")
         lines.append(_ONE_COMMAND_SENTENCE)
     command_reasons = _command_reason_lines(
@@ -950,26 +984,28 @@ def render_issue_body(
         previous_unavailable=previous_unavailable and restore_known,
     )
     if command_reasons:
-        if previous_ok or current_ok:
+        if previous_ok or approve_ok:
             lines.append("")
         lines.extend(command_reasons)
     paragraphs: list[str] = []
     if investigate_after_commands:
         paragraphs.append("Please investigate rather than guessing.")
-    if not previous_ok and not current_ok:
+    if not previous_ok and not approve_ok:
         # A missing latest file has nothing to edit, so the step is to add it back.
         if current_bytes is None:
             step = "Next step: Add the latest snapshot file back so it can be read."
+        elif current_ok:
+            step = "Next step: Add at least one usable player to the latest snapshot so it can be approved."
         else:
             step = "Next step: Edit the latest snapshot file so it can be read."
         paragraphs.append(f"{step} Each change to the file updates this issue.")
-    if current_ok:
+    if approve_ok:
         paragraphs.append(
             "Before approving: If players were removed from the snapshot, the bot may no longer be able to tell "
             "that they disappeared from the upstream list."
         )
     # With neither snapshot readable, the "Next step" paragraph already says each change updates the issue.
-    if not unverifiable and (previous_ok or current_ok):
+    if not unverifiable and (previous_ok or approve_ok):
         again = "If the snapshot changes again, this issue will be updated and you'll need to review the new version."
         if previous_ok:
             again += " If you manually restore the exact previous snapshot, the bot can resume and close this issue."
@@ -1002,7 +1038,7 @@ def _command_reason_lines(
     unreadable, not missing.
     """
     previous_ok = diff.previous.index is not None
-    current_ok = diff.current.index is not None
+    current_ok = _approval_ready(diff.current)
     if previous_ok and current_ok:
         return []
     if not previous_ok and previous_unavailable:
@@ -1014,7 +1050,7 @@ def _command_reason_lines(
             previous = f"the previous snapshot {_read_reason(diff.previous)}"
     else:
         previous = "the restore point is unknown"
-    latest = f"the latest snapshot {_read_reason(diff.current)}"
+    latest = f"the latest snapshot {_approval_reason(diff.current)}"
     if not previous_ok and not current_ok:
         return [f"Neither command is offered: {previous}, and {latest}."]
     if not previous_ok:
@@ -1145,7 +1181,7 @@ def classify_command(
     if not bytes_equal(current_bytes, latest_bytes):
         return CommandDecision(decision=DECISION_STALE, has_restore=has_restore, has_approve=has_approve)
     if issued_approve:
-        readable, error = is_readable(current_bytes)
+        readable, error = is_approvable(current_bytes)
         if not readable:
             return CommandDecision(
                 decision=DECISION_UNREADABLE_APPROVE,

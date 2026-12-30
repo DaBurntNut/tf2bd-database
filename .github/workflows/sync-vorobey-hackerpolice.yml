@@ -184,6 +184,44 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
+      - name: Reject symlinked repository data paths
+        # The operator CLI intentionally supports symlinked paths. The
+        # write-capable workflow does not: repository-controlled links could
+        # otherwise read or replace files outside the checkout.
+        run: |
+          set -euo pipefail
+          workspace=$(realpath -m -- "$GITHUB_WORKSPACE")
+          for relative in "$DATABASE" "$SNAPSHOT"; do
+            if [[ "$relative" = /* ]]; then
+              echo "::error::Repository data path must be relative to the checkout: $relative"
+              exit 1
+            fi
+            current="$workspace"
+            IFS='/' read -r -a components <<< "$relative"
+            for component in "${components[@]}"; do
+              if [[ -z "$component" || "$component" == "." || "$component" == ".." ]]; then
+                echo "::error::Repository data path contains an unsafe component: $relative"
+                exit 1
+              fi
+              current="$current/$component"
+              if [[ -L "$current" ]]; then
+                echo "::error::Repository data path contains a symlink: $relative"
+                exit 1
+              fi
+            done
+            if ! resolved=$(realpath -m -- "$current"); then
+              echo "::error::Could not resolve repository data path: $relative"
+              exit 1
+            fi
+            case "$resolved" in
+              "$workspace"/*) ;;
+              *)
+                echo "::error::Repository data path escapes the checkout: $relative"
+                exit 1
+                ;;
+            esac
+          done
+
       - name: Stop for review when the snapshot needs a maintainer decision
         id: snapshot_guard
         # The saved snapshot is the demotion baseline. A snapshot edit the bot
@@ -221,6 +259,15 @@ jobs:
 
           field() { printf '%s\n' "$1" | sed -n "s/^$2=//p" | head -n 1; }
 
+          # Read every issue page instead of trusting a bounded newest-first
+          # list. Pull requests share the issues endpoint but are not reviews.
+          list_review_issues() {
+            local state="$1" dest="$2"
+            gh api --paginate "repos/$REPOSITORY/issues?state=$state&per_page=100" \
+              --jq '[.[] | select(.pull_request == null) | {number,title,body}]' |
+              jq -s 'add' > "$dest"
+          }
+
           # Read the snapshot at one commit, fetching only that commit when the
           # shallow checkout does not have it. The caller removes the partial
           # file when this fails, so a truncated read cannot be mistaken for a
@@ -242,9 +289,14 @@ jobs:
           # verified absence. This function fetches nothing; a commit that is not
           # present returns failure, so it is never read as absence.
           restore_snapshot_absent() {
-            local sha="$1"
+            local sha="$1" entry
             git cat-file -e "$sha^{commit}" 2>/dev/null || return 1
-            ! git cat-file -e "$sha:$SNAPSHOT" 2>/dev/null
+            # Inspect the tree entry without reading its blob. A missing
+            # referenced object is not proof that the path is absent.
+            if ! entry=$(git ls-tree "$sha" -- "$SNAPSHOT" 2>/dev/null); then
+              return 1
+            fi
+            [[ -z "$entry" ]]
           }
 
           # Decide whether a closed review is moot. It is moot only when the
@@ -281,24 +333,33 @@ jobs:
           # default branch against the pull request head verifies the update
           # without trusting the commit author alone.
           merged_bot_pull_matches_head() {
-            local sha="$1" row state merged base head_ref head_sha
-            if ! row=$(gh api "repos/$REPOSITORY/commits/$sha/pulls" --jq 'if length == 1 then .[0] | [(.merged_at != null | tostring), .state, .base.ref, .head.ref, .head.sha] | @tsv else empty end' 2>/dev/null); then
+            local sha="$1" row state merged base head_ref head_sha head_blob merged_blob pr_author head_repo
+            if ! row=$(gh api "repos/$REPOSITORY/commits/$sha/pulls" --jq 'if length == 1 then .[0] | [(.merged_at != null | tostring), .state, .base.ref, .head.ref, .head.sha, .user.login, .head.repo.full_name] | @tsv else empty end' 2>/dev/null); then
               return 1
             fi
             if [[ -z "$row" ]]; then
               return 1
             fi
-            IFS=$'\t' read -r merged state base head_ref head_sha <<< "$row"
+            IFS=$'\t' read -r merged state base head_ref head_sha pr_author head_repo <<< "$row"
             if [[ "$merged" != "true" || "$state" != "closed" ]]; then
               return 1
             fi
             if [[ "$base" != "$BASE_BRANCH" || "$head_ref" != "$BOT_BRANCH" ]]; then
               return 1
             fi
+            if [[ "$pr_author" != "github-actions[bot]" || "$head_repo" != "$REPOSITORY" ]]; then
+              return 1
+            fi
             if ! git fetch --no-tags --depth=1 origin "$head_sha" >/dev/null 2>&1; then
               return 1
             fi
-            [[ "$(git rev-parse "$head_sha:$SNAPSHOT" 2>/dev/null)" == "$(git rev-parse "$sha:$SNAPSHOT" 2>/dev/null)" ]]
+            if ! head_blob=$(git rev-parse --verify "$head_sha:$SNAPSHOT" 2>/dev/null) || [[ -z "$head_blob" ]]; then
+              return 1
+            fi
+            if ! merged_blob=$(git rev-parse --verify "$sha:$SNAPSHOT" 2>/dev/null) || [[ -z "$merged_blob" ]]; then
+              return 1
+            fi
+            [[ "$head_blob" == "$merged_blob" ]]
           }
 
           # Attribute a push from git's history, whatever its number of commits.
@@ -462,8 +523,7 @@ jobs:
             # closed review that recorded an outcome counts, and only when the
             # snapshot it described is byte-for-byte what is checked out here.
             if [[ ! -s "$RUNNER_TEMP/closed-issues.json" ]] &&
-              ! gh issue list --repo "$REPOSITORY" --state closed --limit 500 \
-                --json number,title,body > "$RUNNER_TEMP/closed-issues.json"; then
+              ! list_review_issues closed "$RUNNER_TEMP/closed-issues.json"; then
               rm -f "$RUNNER_TEMP/closed-issues.json"
               return 1
             fi
@@ -571,8 +631,7 @@ jobs:
           # from this listing, and the bot would resume on a snapshot nobody
           # approved. Listing beats searching here: GitHub's search index can lag
           # behind a newly filed issue, and a miss would read as "no review pending".
-          if ! gh issue list --repo "$REPOSITORY" --state open --limit 500 --json number,title,body \
-            > "$RUNNER_TEMP/review-issues.json"; then
+          if ! list_review_issues open "$RUNNER_TEMP/review-issues.json"; then
             pause_run "Could not list the open issues; the snapshot review state is unknown, so this sync is paused."
           fi
           if ! selected=$(python3 scripts/snapshot_review.py select-issue \
@@ -590,14 +649,29 @@ jobs:
           if [[ "$issue_found" != "true" ]]; then
             # --unresolved-only matters as much as the limit: a decided review
             # closed after an undecided one must not hide that older review.
-            if gh issue list --repo "$REPOSITORY" --state closed --limit 500 --json number,title,body \
-              > "$RUNNER_TEMP/closed-issues.json" &&
-              closed=$(python3 scripts/snapshot_review.py select-issue --newest --unresolved-only \
-                --list-file "$RUNNER_TEMP/closed-issues.json" --output "$RUNNER_TEMP/review-issue-body.md") &&
-              closed_marked=$(python3 scripts/snapshot_review.py parse-marker --body-file "$RUNNER_TEMP/review-issue-body.md"); then
-              closed_number=$(field "$closed" issue_number)
-              if [[ -n "$closed_number" ]] &&
-                ! review_is_moot "$closed_marked" "$RUNNER_TEMP/issue-snapshot.json"; then
+            # Each failure is distinct from a successful empty result. In
+            # particular, never turn an API or parser failure into the normal
+            # bot-update path while the review state is unknown.
+            if ! list_review_issues closed "$RUNNER_TEMP/closed-issues.json"; then
+              pause_run "Could not list the closed issues; the snapshot review state is unknown, so this sync is paused."
+            fi
+            if ! closed=$(python3 scripts/snapshot_review.py select-issue --newest --unresolved-only \
+              --list-file "$RUNNER_TEMP/closed-issues.json" --output "$RUNNER_TEMP/review-issue-body.md"); then
+              pause_run "Could not read the closed-issue list; the snapshot review state is unknown, so this sync is paused."
+            fi
+            closed_found=$(field "$closed" found)
+            closed_number=$(field "$closed" issue_number)
+            if [[ "$closed_found" != "true" && "$closed_found" != "false" ]]; then
+              pause_run "Could not determine whether a closed review exists; this sync is paused."
+            fi
+            if [[ "$closed_found" == "true" ]]; then
+              if [[ -z "$closed_number" ]]; then
+                pause_run "Could not identify the closed review; this sync is paused."
+              fi
+              if ! closed_marked=$(python3 scripts/snapshot_review.py parse-marker --body-file "$RUNNER_TEMP/review-issue-body.md"); then
+                pause_run "Could not read the closed review marker; this sync is paused."
+              fi
+              if ! review_is_moot "$closed_marked" "$RUNNER_TEMP/issue-snapshot.json"; then
                 if ! python3 scripts/snapshot_review.py render-comment --kind reopened \
                   --output "$RUNNER_TEMP/review-comment.md"; then
                   pause_run "Could not render the reopen note; this sync is paused."
