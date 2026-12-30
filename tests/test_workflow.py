@@ -1242,7 +1242,13 @@ class WorkflowContractTests(unittest.TestCase):
                     "SNAPSHOT": "snapshot/playerlist.vorobey-hackerpolice.json",
                 }
                 result = subprocess.run(
-                    ["bash", "-c", script], cwd=workspace, env=env, capture_output=True, text=True, timeout=30
+                    ["bash", "-c", script],
+                    cwd=workspace,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
                 )
                 if kind == "regular":
                     self.assertEqual(result.returncode, 0, result.stderr)
@@ -1477,7 +1483,13 @@ exit 3
                         "SNAPSHOT": "snapshot/playerlist.vorobey-hackerpolice.json",
                     }
                     result = subprocess.run(
-                        ["bash", "-c", script], cwd=self.root, env=env, capture_output=True, text=True, timeout=30
+                        ["bash", "-c", script],
+                        cwd=self.root,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        timeout=30,
                     )
                     if mode == "empty":
                         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1523,6 +1535,7 @@ exit 3
                 env=env,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=30,
             )
             self.assertEqual(result.returncode, 0, result.stderr)
@@ -1539,6 +1552,7 @@ exit 3
                 cwd=self.root,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
                 timeout=30,
             )
             self.assertEqual(selected.returncode, 0, selected.stderr)
@@ -1568,11 +1582,7 @@ exit 3
         tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
         missing = []
         for node in ast.walk(tree):
-            if not (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "run"
-            ):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "run"):
                 continue
             keywords = {keyword.arg: keyword.value for keyword in node.keywords}
             text = keywords.get("text")
@@ -3113,7 +3123,9 @@ class RestorePointShellTests(unittest.TestCase):
             checkout.mkdir()
 
             def run(command: list[str], cwd: Path, env: dict[str, str] | None = None):
-                return subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
+                return subprocess.run(
+                    command, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30
+                )
 
             def git(*args: str) -> str:
                 result = run(["git", *args], checkout)
@@ -3182,7 +3194,9 @@ class MergedPullRequestShellTests(unittest.TestCase):
             binary.mkdir()
 
             def run(command: list[str], cwd: Path, env: dict[str, str] | None = None):
-                return subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
+                return subprocess.run(
+                    command, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30
+                )
 
             def git(cwd: Path, *args: str) -> str:
                 result = run(["git", *args], cwd)
