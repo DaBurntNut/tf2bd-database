@@ -1563,6 +1563,30 @@ exit 3
         # in search results, and a miss would un-pause the bot.
         self.assertNotIn("--search", guard)
 
+    def test_text_subprocesses_use_explicit_utf8(self):
+        """Keep text-mode subprocesses deterministic under encoding warnings."""
+        tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+        missing = []
+        for node in ast.walk(tree):
+            if not (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "run"
+            ):
+                continue
+            keywords = {keyword.arg: keyword.value for keyword in node.keywords}
+            text = keywords.get("text")
+            if not (isinstance(text, ast.Constant) and text.value is True):
+                continue
+            encoding = keywords.get("encoding")
+            if not (
+                isinstance(encoding, ast.Constant)
+                and isinstance(encoding.value, str)
+                and encoding.value.lower().replace("_", "-") == "utf-8"
+            ):
+                missing.append(node.lineno)
+        self.assertEqual(missing, [], f"text-mode subprocesses need explicit UTF-8: {missing}")
+
     def test_an_unreadable_closed_review_reopens_instead_of_resuming(self):
         """Not knowing the state must never read as approval.
 
