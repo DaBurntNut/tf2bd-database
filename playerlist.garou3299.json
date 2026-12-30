@@ -215,10 +215,11 @@
 			],
 			"last_seen": {
 				"player_name": "YAKUB",
-				"time": 1782749511
+				"time": 1798635630
 			},
 			"proof": [
-				"[auto] automatically marked: Racist | reason: \"its ok my nigger\""
+				"[auto] automatically marked: Racist | reason: \"its ok my nigger\"",
+				"[auto] automatically marked: Racist | reason: \"make a tele exit on roof nigga\""
 			],
 			"steamid": "[U:1:100103699]"
 		},
@@ -1839,6 +1840,19 @@
 				"cheater"
 			],
 			"last_seen": {
+				"player_name": "\ud83d\ude02",
+				"time": 1798637259
+			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
+			"steamid": "[U:1:624552699]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
 				"player_name": "nexal \u232c",
 				"time": 1797602087
 			},
@@ -2810,7 +2824,7 @@
 				"time": 1796477830
 			},
 			"proof": [
-				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+				"ESP"
 			],
 			"steamid": "[U:1:718399558]"
 		},
