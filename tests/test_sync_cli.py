@@ -1862,46 +1862,42 @@ class CliTests(TempDirTestCase):
             {f"[U:1:{n}]" for n in range(400, 461)},
         )
 
-    def test_a_malformed_upstream_row_does_not_veto_a_candidate_removal(self):
-        """A snapshot-confirmed ID absent from the usable index is a candidate.
+    def test_an_ambiguous_upstream_row_holds_candidate_removal(self):
+        """An unusable row cannot prove that a previous player disappeared.
 
-        A malformed row elsewhere is reported, but does not veto this
-        candidate under the test's below-threshold setup. The snapshot is
-        refreshed with the current upstream bytes after the candidate applies.
+        The malformed value may be unrelated or may be an out-of-range spelling
+        of the previous account. In either case the usable index has a gap that
+        the sync cannot resolve, so neither demotion nor baseline advancement is
+        safe. Promotions and other clean-source behavior are covered separately.
         """
-        self.database.write_text(
-            dumps({"$schema": "x", "file_info": {}, "players": [player("[U:1:400]", ["cheater"])]}),
-            encoding="utf-8",
-        )
-        snapshot_fixture = self.write_snapshot_fixture(hackerpolice_entry("[U:1:400]"))
-        snapshot_before = snapshot_fixture.read_bytes()
-        self.source.write_text(
-            dumps(
-                {
-                    "$schema": "x",
-                    "file_info": {},
-                    "players": [hackerpolice_entry("[U:1:100]"), hackerpolice_entry("not-a-steamid")],
-                }
-            ),
-            encoding="utf-8",
-        )
-        database_before = self.database.read_bytes()
-
-        code, stdout, _ = self.run_cli("--source", str(self.source), "--demote")
-        self.assertEqual(code, 0)
-        self.assertIn("1 unusable", stdout)
-        self.assertIn("Unusable ID in Vorobey hackerpolice: `not-a-steamid`", stdout)
-        self.assertNotIn("Demotion: **skipped", stdout)
-        self.assertNotEqual(self.database.read_bytes(), database_before, "the candidate demotion must be applied")
-        self.assertNotIn("[U:1:400]", self.database.read_text(encoding="utf-8"))
-        self.assertNotEqual(
-            snapshot_fixture.read_bytes(), snapshot_before, "the baseline must advance after applying the candidate"
-        )
-        self.assertEqual(
-            snapshot_fixture.read_bytes(),
-            self.source.read_bytes(),
-            "the refreshed snapshot must be an exact copy of the source bytes",
-        )
+        snapshot_fixture = self.root / "snapshot.json"
+        for malformed in ("not-a-steamid", "[U:1:400:1048576]"):
+            with self.subTest(malformed=malformed):
+                self.database.write_text(
+                    dumps({"$schema": "x", "file_info": {}, "players": [player("[U:1:400]", ["cheater"])]}),
+                    encoding="utf-8",
+                )
+                snapshot_fixture = self.write_snapshot_fixture(hackerpolice_entry("[U:1:400]"))
+                snapshot_before = snapshot_fixture.read_bytes()
+                database_before = self.database.read_bytes()
+                self.source.write_text(
+                    dumps(
+                        {
+                            "$schema": "x",
+                            "file_info": {},
+                            "players": [hackerpolice_entry("[U:1:100]"), hackerpolice_entry(malformed)],
+                        }
+                    ),
+                    encoding="utf-8",
+                )
+                code, stdout, _ = self.run_cli("--source", str(self.source), "--demote")
+                self.assertEqual(code, 0)
+                self.assertIn("1 unusable", stdout)
+                self.assertIn("Demotion: **skipped", stdout)
+                self.assertIn("unusable", stdout)
+                self.assertEqual(self.database.read_bytes(), database_before)
+                self.assertIn("[U:1:400]", self.database.read_text(encoding="utf-8"))
+                self.assertEqual(snapshot_fixture.read_bytes(), snapshot_before)
 
     def test_snapshot_is_frozen_when_demotion_is_disabled(self):
         """Keep the baseline for removals a run without --demote cannot apply.

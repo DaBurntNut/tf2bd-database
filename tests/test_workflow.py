@@ -7,6 +7,7 @@ import ast
 import builtins
 import fnmatch
 import importlib
+import json
 import os
 import re
 import shutil
@@ -1191,6 +1192,63 @@ class WorkflowContractTests(unittest.TestCase):
                 f"{sorted(set(call.flags) - declared)}",
             )
 
+    def test_repository_data_symlinks_are_rejected_before_sync(self):
+        """The write-capable job must not follow repository-controlled links."""
+        sync = self.jobs()["sync"]
+        step = next(
+            (
+                part
+                for part in sync.split("\n      - ")
+                if part.startswith("name: Reject symlinked repository data paths")
+            ),
+            None,
+        )
+        self.assertIsNotNone(step, "the sync needs a repository-path symlink boundary before it reads data")
+        assert step is not None
+        self.assertLess(
+            sync.index("Reject symlinked repository data paths"), sync.index("Stop for review when the snapshot")
+        )
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+
+        for kind in ("regular", "database-link", "parent-link", "inside-link"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                workspace = root / "workspace"
+                outside = root / "outside"
+                (workspace / "snapshot").mkdir(parents=True)
+                outside.mkdir()
+                database = workspace / "playerlist.garou3299.json"
+                snapshot = workspace / "snapshot/playerlist.vorobey-hackerpolice.json"
+                database.write_text("database\n", encoding="utf-8")
+                snapshot.write_text("snapshot\n", encoding="utf-8")
+                if kind == "database-link":
+                    target = outside / "database.json"
+                    target.write_text("outside\n", encoding="utf-8")
+                    database.unlink()
+                    database.symlink_to(target)
+                elif kind == "inside-link":
+                    target = workspace / "actual-database.json"
+                    target.write_text("inside\n", encoding="utf-8")
+                    database.unlink()
+                    database.symlink_to(target)
+                elif kind == "parent-link":
+                    snapshot.unlink()
+                    (workspace / "snapshot").rmdir()
+                    (workspace / "snapshot").symlink_to(outside, target_is_directory=True)
+                env = {
+                    **os.environ,
+                    "GITHUB_WORKSPACE": str(workspace),
+                    "DATABASE": "playerlist.garou3299.json",
+                    "SNAPSHOT": "snapshot/playerlist.vorobey-hackerpolice.json",
+                }
+                result = subprocess.run(
+                    ["bash", "-c", script], cwd=workspace, env=env, capture_output=True, text=True, timeout=30
+                )
+                if kind == "regular":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0, f"{kind} was not rejected")
+
     def test_a_human_snapshot_edit_pauses_files_a_review_and_closes_the_bot_pull_request(self):
         """A maintainer edit stops the sync before the baseline is used.
 
@@ -1248,7 +1306,8 @@ class WorkflowContractTests(unittest.TestCase):
         issue for every event except the command run itself.
         """
         step = self.guard_step()
-        self.assertIn('gh issue list --repo "$REPOSITORY" --state open --limit 500 --json number,title,body', step)
+        self.assertIn('list_review_issues open "$RUNNER_TEMP/review-issues.json"', step)
+        self.assertIn("gh api --paginate", step)
         self.assertIn("python3 scripts/snapshot_review.py select-issue", step)
         self.assertIn("python3 scripts/snapshot_review.py parse-marker", step)
         self.assertIn("The snapshot needs no review.", step)
@@ -1338,7 +1397,8 @@ class WorkflowContractTests(unittest.TestCase):
         retire the original restore point.
         """
         guard = self.guard_step()
-        self.assertIn("--state closed --limit 500", guard)
+        self.assertIn('list_review_issues closed "$RUNNER_TEMP/closed-issues.json"', guard)
+        self.assertIn("gh api --paginate", guard)
         self.assertIn("python3 scripts/snapshot_review.py select-issue --newest --unresolved-only", guard)
         self.assertIn('! review_is_moot "$closed_marked" "$RUNNER_TEMP/issue-snapshot.json"', guard)
         self.assertIn("render-comment --kind reopened", guard)
@@ -1348,25 +1408,160 @@ class WorkflowContractTests(unittest.TestCase):
         # A reopened review is treated as still open for the rest of the step.
         self.assertIn("issue_found=true", guard.split("gh issue reopen", 1)[1][:600])
 
-    def test_issue_listings_are_never_left_to_the_tool_default(self):
-        """`gh issue list` returns 30 issues unless told otherwise.
+    def test_closed_review_lookup_failures_pause_instead_of_taking_bot_exit(self):
+        """An unknown closed review is not an empty review list.
 
-        Both review lookups depend on seeing *the* review issue, whatever else the
-        repository has open. A default cap would silently read as "no review
-        pending" the day the repo grows past it, which is the one failure this
-        safeguard exists to prevent.
+        The extracted block is the workflow's real closed-review branch. Each
+        failure mode is paired with the later bot-update exit so a skipped
+        failure cannot look like a successful sync. The empty-list control must
+        still take that normal exit.
         """
         guard = self.guard_step()
-        self.assertIn("--state open --limit 500 --json number,title,body", guard)
-        self.assertIn("--state closed --limit 500 --json number,title,body", guard)
-        # Every listing carries the explicit cap; none may rely on the default.
-        listings = [line for line in guard.splitlines() if "gh issue list" in line]
-        self.assertEqual(len(listings), 3, "the guard files, reopens, and re-checks reviews")
-        for line in listings:
-            self.assertIn("--limit 500", line)
+        start = guard.index(
+            '          if [[ "$issue_found" != "true" ]]; then', guard.index("Closing the review issue by hand")
+        )
+        end = guard.index("\n          restore_sha=", start)
+        closed_block = guard[start:end]
+        pagination_helper = (
+            "list_review_issues() {"
+            + guard.split("list_review_issues() {", 1)[1].split("\n          }", 1)[0]
+            + "\n          }"
+        )
+        valid_list = json.dumps(
+            [
+                {
+                    "number": 42,
+                    "title": snapshot_review.ISSUE_TITLE,
+                    "body": snapshot_review.render_marker("a" * 40, "b" * 40),
+                }
+            ]
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            for mode in ("list", "select", "parse", "empty"):
+                with self.subTest(mode=mode):
+                    runner = Path(temporary) / mode
+                    runner.mkdir()
+                    result_file = runner / "result"
+                    script = f"""
+{pagination_helper}
+gh() {{
+  if [[ "$MODE" == list ]]; then return 1; fi
+  if [[ "$MODE" == select ]]; then printf '{{}}\\n'; else printf '%s\\n' "$CLOSED_JSON"; fi
+}}
+python3() {{
+  if [[ "$MODE" == parse && "$*" == *parse-marker* ]]; then return 2; fi
+  command "$REAL_PYTHON" "$@"
+}}
+pause_run() {{ printf 'paused:%s\\n' "$1" >> "$RESULT"; exit 1; }}
+field() {{ printf '%s\\n' "$1" | sed -n "s/^$2=//p" | head -n 1; }}
+push_origin() {{ printf 'bot\\n'; }}
+issue_found=false
+changed=true
+GITHUB_EVENT_NAME=push
+{closed_block}
+if [[ "$issue_found" != "true" && "$changed" == "true" ]]; then
+  origin=$(push_origin)
+  if [[ "$origin" == "bot" ]]; then exit 0; fi
+fi
+printf 'unhandled\\n' >> "$RESULT"
+exit 3
+"""
+                    env = {
+                        **os.environ,
+                        "MODE": mode,
+                        "CLOSED_JSON": valid_list if mode == "parse" else ("{}" if mode == "select" else "[]"),
+                        "REAL_PYTHON": sys.executable,
+                        "RESULT": str(result_file),
+                        "RUNNER_TEMP": str(runner),
+                        "REPOSITORY": "example/repo",
+                        "SNAPSHOT": "snapshot/playerlist.vorobey-hackerpolice.json",
+                    }
+                    result = subprocess.run(
+                        ["bash", "-c", script], cwd=self.root, env=env, capture_output=True, text=True, timeout=30
+                    )
+                    if mode == "empty":
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    else:
+                        self.assertNotEqual(result.returncode, 0, f"{mode} failure took the bot-update exit")
+                        self.assertIn("paused:", result_file.read_text(encoding="utf-8"))
+
+    def test_review_lookup_paginates_beyond_the_old_issue_cap(self):
+        """A review at position 501 must remain visible to the selector."""
+        guard = self.guard_step()
+        self.assertIn("list_review_issues() {", guard, "review lookups need complete pagination")
+        function = (
+            "list_review_issues() {"
+            + guard.split("list_review_issues() {", 1)[1].split("\n          }", 1)[0]
+            + "\n          }"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / "bin"
+            binary.mkdir()
+            fake_gh = binary / "gh"
+            fake_gh.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "if '--paginate' not in sys.argv or 'per_page=100' not in ' '.join(sys.argv):\n"
+                "    sys.exit(2)\n"
+                "ordinary = [{'number': n, 'title': 'ordinary', 'body': ''} for n in range(1, 501)]\n"
+                "review = {'number': 501, 'title': 'Snapshot changed — review required', 'body': 'pending'}\n"
+                "print(json.dumps(ordinary[:100]))\n"
+                "print(json.dumps(ordinary[100:] + [review]))\n",
+                encoding="utf-8",
+            )
+            fake_gh.chmod(0o755)
+            destination = root / "issues.json"
+            env = {
+                **os.environ,
+                "PATH": f"{binary}{os.pathsep}{os.environ['PATH']}",
+                "REPOSITORY": "example/repo",
+            }
+            result = subprocess.run(
+                ["bash", "-c", function + '\nlist_review_issues open "$1"\n', "bash", str(destination)],
+                cwd=self.root,
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            selected = subprocess.run(
+                [
+                    sys.executable,
+                    "scripts/snapshot_review.py",
+                    "select-issue",
+                    "--list-file",
+                    str(destination),
+                    "--output",
+                    str(root / "body.md"),
+                ],
+                cwd=self.root,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(selected.returncode, 0, selected.stderr)
+            self.assertIn("found=true", selected.stdout)
+            self.assertIn("issue_number=501", selected.stdout)
+
+    def test_issue_listings_are_never_left_to_the_tool_default(self):
+        """Every review lookup paginates instead of using a bounded list.
+
+        Both review lookups depend on seeing *the* review issue, whatever else the
+        repository has open. A default cap or a bounded newest-first list could
+        silently read as "no review pending" after the repository grows.
+        """
+        guard = self.guard_step()
+        self.assertEqual(guard.count("list_review_issues open"), 1)
+        self.assertEqual(guard.count("list_review_issues closed"), 2)
+        self.assertIn("gh api --paginate", guard)
+        self.assertIn("per_page=100", guard)
+        self.assertNotIn("gh issue list", guard)
+        self.assertNotIn("--limit 500", guard)
         # Searching is deliberately avoided: a freshly filed issue may not yet appear
         # in search results, and a miss would un-pause the bot.
-        self.assertNotIn('gh issue list --repo "$REPOSITORY" --search', guard)
+        self.assertNotIn("--search", guard)
 
     def test_an_unreadable_closed_review_reopens_instead_of_resuming(self):
         """Not knowing the state must never read as approval.
@@ -1429,7 +1624,9 @@ class WorkflowContractTests(unittest.TestCase):
         step = self.guard_step()
         helper = step.split("restore_snapshot_absent() {", 1)[1].split(chr(10) + "          }", 1)[0]
         self.assertIn('git cat-file -e "$sha^{commit}" 2>/dev/null || return 1', helper)
-        self.assertIn('! git cat-file -e "$sha:$SNAPSHOT" 2>/dev/null', helper)
+        self.assertIn('entry=$(git ls-tree "$sha" -- "$SNAPSHOT" 2>/dev/null)', helper)
+        self.assertIn('[[ -z "$entry" ]]', helper)
+        self.assertNotIn('! git cat-file -e "$sha:$SNAPSHOT"', helper)
         self.assertIn('if [[ "$restore_sha" =~ $sha_pattern ]] && ! restore_snapshot_absent "$restore_sha"; then', step)
         self.assertIn("compare_extra+=(--previous-unavailable)", step)
         self.assertIn('"${compare_extra[@]}"', step)
@@ -2870,6 +3067,168 @@ class PublishingFallbackTests(unittest.TestCase):
                 self.assertIn("compare/main...", summary.read_text(encoding="utf-8"))
                 self.assertEqual(git(checkout, "branch", "--show-current"), branch)
                 self.assertEqual(git(checkout, "worktree", "list", "--porcelain").count("worktree "), 1)
+
+
+class RestorePointShellTests(unittest.TestCase):
+    """Distinguish an absent snapshot path from an unreadable Git object."""
+
+    def test_missing_blob_is_not_verified_absence(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(
+            encoding="utf-8"
+        )
+        guard = next(
+            part for part in workflow.split("\n      - ") if part.startswith("name: Stop for review when the snapshot")
+        )
+        function = (
+            "restore_snapshot_absent() {"
+            + guard.split("restore_snapshot_absent() {", 1)[1].split("\n          }", 1)[0]
+            + "\n          }"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            checkout = Path(temporary) / "checkout"
+            checkout.mkdir()
+
+            def run(command: list[str], cwd: Path, env: dict[str, str] | None = None):
+                return subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
+
+            def git(*args: str) -> str:
+                result = run(["git", *args], checkout)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+
+            git("init", "-q")
+            git("config", "user.name", "test")
+            git("config", "user.email", "test@example.invalid")
+            snapshot = checkout / "snapshot/playerlist.vorobey-hackerpolice.json"
+            snapshot.parent.mkdir(parents=True)
+            snapshot.write_text('{"players": []}\n', encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "with snapshot")
+            with_blob = git("rev-parse", "HEAD")
+            blob = git("rev-parse", f"{with_blob}:snapshot/playerlist.vorobey-hackerpolice.json")
+            git("rm", "snapshot/playerlist.vorobey-hackerpolice.json")
+            git("commit", "-m", "without snapshot")
+            without_path = git("rev-parse", "HEAD")
+
+            # Keep the commit and tree, but remove only the referenced loose
+            # blob. The path is still present in the commit tree.
+            object_path = checkout / ".git/objects" / blob[:2] / blob[2:]
+            self.assertTrue(object_path.is_file())
+            object_path.unlink()
+            self.assertNotEqual(
+                run(
+                    ["git", "cat-file", "-e", f"{with_blob}:snapshot/playerlist.vorobey-hackerpolice.json"], checkout
+                ).returncode,
+                0,
+            )
+            self.assertTrue(git("ls-tree", with_blob, "--", "snapshot/playerlist.vorobey-hackerpolice.json"))
+
+            def absent(sha: str) -> int:
+                env = {**os.environ, "SNAPSHOT": "snapshot/playerlist.vorobey-hackerpolice.json"}
+                return run(
+                    ["bash", "-c", function + '\nrestore_snapshot_absent "$1"\n', "bash", sha], checkout, env
+                ).returncode
+
+            self.assertNotEqual(absent(with_blob), 0, "an unreadable referenced blob was called a verified absence")
+            self.assertEqual(absent(without_path), 0, "a genuinely absent path was not accepted")
+            self.assertNotEqual(absent("0" * 40), 0, "a missing commit was called a verified absence")
+
+
+class MergedPullRequestShellTests(unittest.TestCase):
+    """Exercise the merged-PR snapshot comparison with real Git objects."""
+
+    def test_merged_pr_identity_and_blob_checks(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(
+            encoding="utf-8"
+        )
+        guard = next(
+            part for part in workflow.split("\n      - ") if part.startswith("name: Stop for review when the snapshot")
+        )
+        function = (
+            "merged_bot_pull_matches_head() {"
+            + guard.split("merged_bot_pull_matches_head() {", 1)[1].split("\n          }", 1)[0]
+            + "\n          }"
+        )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            remote = root / "remote.git"
+            checkout = root / "checkout"
+            binary = root / "bin"
+            binary.mkdir()
+
+            def run(command: list[str], cwd: Path, env: dict[str, str] | None = None):
+                return subprocess.run(command, cwd=cwd, env=env, capture_output=True, text=True, timeout=30)
+
+            def git(cwd: Path, *args: str) -> str:
+                result = run(["git", *args], cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+
+            git(root, "init", "--bare", str(remote))
+            git(root, "init", str(checkout))
+            git(checkout, "config", "user.name", "test")
+            git(checkout, "config", "user.email", "test@example.invalid")
+            git(checkout, "remote", "add", "origin", str(remote))
+            snapshot = checkout / "snapshot/playerlist.vorobey-hackerpolice.json"
+            snapshot.parent.mkdir(parents=True)
+            snapshot.write_text('{"players": []}\n', encoding="utf-8")
+            git(checkout, "add", ".")
+            git(checkout, "commit", "-m", "base")
+            base = git(checkout, "rev-parse", "HEAD")
+            git(checkout, "push", "origin", "HEAD:refs/heads/main")
+            git(checkout, "rm", "snapshot/playerlist.vorobey-hackerpolice.json")
+            git(checkout, "commit", "-m", "delete snapshot")
+            deleted = git(checkout, "rev-parse", "HEAD")
+            git(checkout, "push", "origin", "HEAD:refs/heads/main")
+
+            fake_gh = binary / "gh"
+            fake_gh.write_text(
+                "#!/bin/sh\n"
+                'case " $* " in\n'
+                "  *user.login*)\n"
+                '    printf \'true\\tclosed\\tmain\\tbot/vorobey-hackerpolice-sync\\t%s\\t%s\\t%s\\n\' "$FAKE_HEAD_SHA" "$FAKE_PR_AUTHOR" "$FAKE_HEAD_REPO"\n'
+                "    ;;\n"
+                "  *)\n"
+                "    printf 'true\\tclosed\\tmain\\tbot/vorobey-hackerpolice-sync\\t%s\\n' \"$FAKE_HEAD_SHA\"\n"
+                "    ;;\n"
+                "esac\n",
+                encoding="utf-8",
+            )
+            fake_gh.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{binary}{os.pathsep}{os.environ['PATH']}",
+                "REPOSITORY": "example/project",
+                "BASE_BRANCH": "main",
+                "BOT_BRANCH": "bot/vorobey-hackerpolice-sync",
+                "SNAPSHOT": "snapshot/playerlist.vorobey-hackerpolice.json",
+                "FAKE_PR_AUTHOR": "github-actions[bot]",
+                "FAKE_HEAD_REPO": "example/project",
+            }
+
+            def matches(sha: str) -> int:
+                env["FAKE_HEAD_SHA"] = sha
+                result = run(
+                    ["bash", "-c", function + '\nmerged_bot_pull_matches_head "$1"\n', "bash", sha],
+                    checkout,
+                    env,
+                )
+                return result.returncode
+
+            # The same fast-forward commit has no snapshot blob on either side.
+            # Empty failed lookups must not compare equal and authorize a merge.
+            self.assertNotEqual(matches(deleted), 0, "a missing snapshot blob was accepted")
+            # A readable, identical blob remains a valid control.
+            self.assertEqual(matches(base), 0)
+
+            # PR authorship and the source repository are server-provided
+            # identity, not information that a branch name can supply.
+            env["FAKE_PR_AUTHOR"] = "human"
+            self.assertNotEqual(matches(base), 0, "a human-authored PR was accepted")
+            env["FAKE_PR_AUTHOR"] = "github-actions[bot]"
+            env["FAKE_HEAD_REPO"] = "fork/project"
+            self.assertNotEqual(matches(base), 0, "a fork-head PR was accepted")
 
 
 if __name__ == "__main__":

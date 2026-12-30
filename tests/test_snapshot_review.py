@@ -699,14 +699,34 @@ class MarkerTests(unittest.TestCase):
         # are dropped rather than handed to git.
         self.assertEqual(parse_marker(f"<!-- snapshot-review: restore-sha=abc latest-sha={SHA_B} -->"), (None, None))
         self.assertEqual(parse_marker(f"<!-- snapshot-review: restore-sha={SHA_A} latest-sha=abc -->"), (None, None))
-        self.assertEqual(
-            parse_resolved(f"<!-- snapshot-review: restore-sha={SHA_A} latest-sha=abc resolved=approved -->"),
-            "approved",
-        )
+        invalid = f"<!-- snapshot-review: restore-sha={SHA_A} latest-sha=abc resolved=approved -->"
+        self.assertEqual(parse_resolved(invalid), "")
+        # A malformed resolution must not hide the review from the closed-issue
+        # recovery path. It remains unresolved until a valid marker is recorded.
+        payload = [{"number": 42, "title": ISSUE_TITLE, "body": invalid}]
+        self.assertEqual(select_issue(payload, unresolved_only=True), (42, invalid))
 
     def test_empty_latest_fails_closed(self):
         body = "<!-- snapshot-review: restore-sha=" + SHA_A + " latest-sha= -->"
         self.assertEqual(parse_marker(body), (None, None))
+
+    def test_resolution_requires_a_valid_state_marker(self):
+        invalid_bodies = (
+            f"<!-- snapshot-review: restore-sha=abc latest-sha={SHA_B} resolved=approved -->",
+            f"<!-- snapshot-review: restore-sha={SHA_A} latest-sha= resolved=approved -->",
+            f"<!-- snapshot-review: restore-sha={SHA_A} latest-sha=abc resolved=approved -->",
+        )
+        for body in invalid_bodies:
+            with self.subTest(body=body):
+                self.assertEqual(parse_resolved(body), "")
+                payload = [{"number": 42, "title": ISSUE_TITLE, "body": body}]
+                self.assertEqual(select_issue(payload, unresolved_only=True), (42, body))
+
+        # An empty restore point is valid when the latest snapshot is valid.
+        valid = render_marker("", SHA_B, resolved="approved")
+        self.assertEqual(parse_marker(valid), (None, SHA_B))
+        self.assertEqual(parse_resolved(valid), "approved")
+        self.assertIsNone(select_issue([{"number": 42, "title": ISSUE_TITLE, "body": valid}], unresolved_only=True))
 
     def test_empty_restore_is_allowed_for_unverifiable(self):
         body = "<!-- snapshot-review: restore-sha= latest-sha=" + SHA_B + " -->"
@@ -904,6 +924,21 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertEqual(body.count("- Reply `/restore` to restore the previous snapshot"), 1)
         self.assertNotIn("usable SteamID", body)
         self.assertNotIn("1 usable SteamIDs", body)
+
+    def test_empty_latest_withholds_approve_but_keeps_restore(self):
+        for current in (b'{"players": []}', b'{"players": [{"steamid": "not-a-steamid"}]}'):
+            with self.subTest(current=current):
+                body = render_issue_body(
+                    previous_bytes=snapshot_bytes("[U:1:1]"),
+                    current_bytes=current,
+                    restore_sha=SHA_A,
+                    latest_sha=SHA_B,
+                    repository="owner/repo",
+                    origin="human",
+                )
+                self.assertIn("- Reply `/restore`", body)
+                self.assertNotIn("- Reply `/approve`", body)
+                self.assertIn("no usable SteamIDs", body)
 
     def test_unverifiable_never_claims_human_and_never_offers_restore(self):
         body = render_issue_body(
@@ -1580,6 +1615,19 @@ class ClassifyCommandTests(unittest.TestCase):
         )
         self.assertEqual(decision.decision, "unreadable_approve")
 
+    def test_empty_or_all_malformed_snapshots_cannot_be_approved(self):
+        for current in (b'{"players": []}', b'{"players": [{"steamid": "not-a-steamid"}]}'):
+            with self.subTest(current=current):
+                decision = classify_command(
+                    body="/approve",
+                    association="OWNER",
+                    author="maintainer",
+                    current_bytes=current,
+                    latest_bytes=current,
+                )
+                self.assertEqual(decision.decision, "unreadable_approve")
+                self.assertIn("no usable SteamIDs", decision.error or "")
+
     def test_restore_is_allowed_when_current_is_unreadable(self):
         decision = classify_command(
             body="/restore", association="OWNER", author="maintainer", current_bytes=b"broken", latest_bytes=b"broken"
@@ -1874,6 +1922,32 @@ class CliTests(TempDirTestCase):
         self.assertEqual(code, 0)
         self.assertIn("decision=approve", out)
         self.assertIn("decision=approve", output_file.read_text(encoding="utf-8"))
+
+    def test_parse_command_rejects_an_empty_snapshot(self):
+        comment = self.root / "comment.md"
+        current = self.root / "cur.json"
+        latest = self.root / "latest.json"
+        comment.write_text("/approve", encoding="utf-8")
+        current.write_bytes(b'{"players": []}')
+        latest.write_bytes(b'{"players": []}')
+        code, out, _ = self.run_cli(
+            [
+                "parse-command",
+                "--comment-body-file",
+                str(comment),
+                "--association",
+                "OWNER",
+                "--author",
+                "maintainer",
+                "--current",
+                str(current),
+                "--latest",
+                str(latest),
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("decision=unreadable_approve", out)
+        self.assertIn("no usable SteamIDs", out)
 
     def test_parse_command_unauthorized(self):
         comment = self.root / "comment.md"
