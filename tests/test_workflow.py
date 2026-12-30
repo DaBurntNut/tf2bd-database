@@ -60,7 +60,7 @@ CI_CHECK_COMMANDS = (
     "python3 -m ruff format --check scripts tests",
     "python3 -m mypy scripts",
     "python3 -m bandit -q -r scripts",
-    "python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m unittest discover -s tests -v",
+    "python3 -X warn_default_encoding -W error::EncodingWarning -W error::DeprecationWarning -m coverage run -m unittest discover -s tests -v",
     "python3 -m coverage report",
     "python3 -m unittest discover -s tests -q",
     "python3 -m vulture scripts tests --min-confidence 60",
@@ -2847,6 +2847,13 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertIn("--write", decision, "the workflow must apply this invocation's own checked target")
         self.assertNotIn("name: Apply the upgrade", check, "a second network-backed decision can drift")
         self.assertLess(check.index(decision), check.index("name: Run the real sync on the CURRENT version"))
+
+    def test_python_upgrade_avoids_version_specific_interpreter_apis(self):
+        """The upgrade workflow must not depend on one interpreter's internals."""
+        for name in ("sync-vorobey-hackerpolice.yml", "python-version-check.yml"):
+            path = self.ROOT / ".github" / "workflows" / name
+            with self.subTest(workflow=name):
+                self.assertNotIn("sys.version_info", path.read_text(encoding="utf-8"))
 
     def test_python_upgrade_runs_the_full_ci_gate_on_the_proposed_version(self):
         """Do not rely on a PR event to test the interpreter that will be proposed.
