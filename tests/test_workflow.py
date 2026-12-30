@@ -1333,6 +1333,81 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("can't verify this change", step)
         self.assertIn("unverifiable", step)
 
+    def test_bot_push_origin_requires_server_side_commit_identity(self):
+        """A forged Git author cannot take the verified-bot early exit."""
+        guard = self.guard_step()
+        function = (
+            "push_origin() {"
+            + guard.split("push_origin() {", 1)[1].split("\n          }", 1)[0]
+            + "\n          }"
+        )
+        evidence = json.dumps(
+            {
+                "commits": 1,
+                "merges_touching": 0,
+                "touching": [
+                    {
+                        "sha": "c" * 40,
+                        "name": snapshot_review.BOT_AUTHOR_NAME,
+                        "email": snapshot_review.BOT_AUTHOR_EMAIL,
+                    }
+                ],
+            }
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            for server_status, expected in ((0, "bot"), (1, "unverifiable")):
+                with self.subTest(server_status=server_status):
+                    runner = Path(temporary) / str(server_status)
+                    runner.mkdir()
+                    result = runner / "result"
+                    script = f"""
+{function}
+push_reason_file="$RUNNER_TEMP/push-origin-reason"
+push_verified=true
+PUSH_BEFORE="$BEFORE"
+PUSH_AFTER="$AFTER"
+merged_bot_pull_matches_head() {{ return 1; }}
+github_evidence_is_verified_bot() {{ return "$SERVER_STATUS"; }}
+python3() {{
+  case " $* " in
+    *" git-evidence "*) printf '%s\\n' "$EVIDENCE" ;;
+    *" classify-push "*) printf 'origin=bot\\n' ;;
+    *) command "$REAL_PYTHON" "$@" ;;
+  esac
+}}
+field() {{ printf '%s\\n' "$1" | sed -n "s/^$2=//p" | head -n 1; }}
+origin=$(push_origin)
+printf '%s\\n' "$origin" > "$RESULT"
+"""
+                    env = {
+                        **os.environ,
+                        "BEFORE": "a" * 40,
+                        "AFTER": "b" * 40,
+                        "EVIDENCE": evidence,
+                        "REAL_PYTHON": sys.executable,
+                        "RESULT": str(result),
+                        "RUNNER_TEMP": str(runner),
+                        "SERVER_STATUS": str(server_status),
+                        "REPOSITORY": "example/repo",
+                        "SNAPSHOT": "snapshot/playerlist.vorobey-hackerpolice.json",
+                    }
+                    completed = subprocess.run(
+                        ["bash", "-c", script],
+                        cwd=self.root,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        timeout=30,
+                    )
+                    self.assertEqual(completed.returncode, 0, completed.stderr)
+                    self.assertEqual(result.read_text(encoding="utf-8").strip(), expected)
+
+    def test_history_bot_origin_requires_server_side_commit_identity(self):
+        """The scheduled history path must not trust a forged Git author either."""
+        helper = self.history_helper()
+        self.assertIn('github_commit_is_verified_bot "$history_after"', helper)
+
     def test_an_exact_manual_restore_resolves_the_review_without_a_command(self):
         """Undoing the edit by hand is a decision, so act on it instead of asking.
 
