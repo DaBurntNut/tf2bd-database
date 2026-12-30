@@ -345,6 +345,22 @@ class ClassifyPushTests(unittest.TestCase):
             with self.subTest(commit=broken):
                 self.assertEqual(self.classify(push_payload(commits=[bot_commit(), broken])), "unverifiable")
 
+    def test_merge_parent_metadata_is_unverifiable(self):
+        """A history record with two parents cannot be attributed to one author."""
+        merge = bot_commit(parents=[SHA_A, "c" * 40])
+        origin, reason = snapshot_review.classify_push_detail(
+            push_payload(commits=[merge]), snapshot_path=SNAPSHOT_PATH, before=SHA_A, after=SHA_B
+        )
+        self.assertEqual(origin, "unverifiable")
+        self.assertIn("merge", reason)
+
+        one_parent = bot_commit(parents=[SHA_A])
+        self.assertEqual(
+            self.classify(push_payload(commits=[one_parent])),
+            "bot",
+            "ordinary one-parent history records must retain their existing behavior",
+        )
+
     def test_a_complete_record_that_is_not_the_bot_is_a_human_edit(self):
         """A named human author is the case the review issue exists for."""
         named = human_commit(modified=[SNAPSHOT_PATH])

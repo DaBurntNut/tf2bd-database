@@ -1702,6 +1702,7 @@ exit 3
         helper = self.history_helper()
         self.assertIn('git fetch --no-tags --depth=1 origin "$history_after"', helper)
         self.assertIn('snapshot_at "$history_after" "$history"', helper)
+        self.assertIn("parents: .parents", helper, "merge parents must reach the history classifier")
         self.assertIn('cmp -s "$history" "$SNAPSHOT" || status=$?', helper)
         self.assertIn('if [[ "$status" != 0 ]]; then', helper)
         self.assertIn('if [[ ! "$history_after" =~ $sha_pattern ]]; then', helper)
