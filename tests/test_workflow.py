@@ -1414,7 +1414,8 @@ printf '%s\\n' "$origin" > "$RESULT"
         """
         step = self.guard_step()
         self.assertIn("python3 scripts/snapshot_review.py check-manual-restore", step)
-        self.assertIn("render-comment --kind manual_restore", step)
+        self.assertIn("render-resolution-comment", step)
+        self.assertIn("--decision undone", step)
         self.assertIn('gh issue comment "$issue_number" --repo "$REPOSITORY"', step)
         self.assertIn('gh issue close "$issue_number" --repo "$REPOSITORY"', step)
         self.assertIn("This run continues with a fresh sync.", step)
@@ -1438,7 +1439,8 @@ printf '%s\\n' "$origin" > "$RESULT"
         self.assertIn('git push --force-with-lease="refs/heads/$RESTORE_BRANCH:$expected"', step)
         self.assertIn('gh pr create --repo "$REPOSITORY" --base "$BASE_BRANCH" --head "$RESTORE_BRANCH"', step)
         self.assertIn('reply restore_pr "" "$pr_url"', step)
-        self.assertIn('reply restored "" ""', step)
+        self.assertIn("resolve_and_close restored", step)
+        self.assertIn("render-resolution-comment", step)
         self.assertIn("render-comment --kind restore_body", step)
         self.assertIn('gh issue close "$ISSUE_NUMBER" --repo "$REPOSITORY"', step)
         self.assertLess(step.index("gh auth setup-git"), step.index("git push"))
@@ -1506,25 +1508,37 @@ printf '%s\\n' "$origin" > "$RESULT"
             + guard.split("list_review_issues() {", 1)[1].split("\n          }", 1)[0]
             + "\n          }"
         )
+        timeline_helper = (
+            "fetch_review_timelines() {"
+            + guard.split("fetch_review_timelines() {", 1)[1].split("\n          }", 1)[0]
+            + "\n          }"
+        )
         valid_list = json.dumps(
             [
                 {
                     "number": 42,
                     "title": snapshot_review.ISSUE_TITLE,
                     "body": snapshot_review.render_marker("a" * 40, "b" * 40),
-                    "user": {"login": snapshot_review.BOT_AUTHOR_NAME},
+                    "author": snapshot_review.BOT_AUTHOR_NAME,
+                    "user": {"login": snapshot_review.BOT_AUTHOR_NAME, "type": "Bot"},
                 }
             ]
         )
         with tempfile.TemporaryDirectory() as temporary:
-            for mode in ("list", "select", "parse", "empty"):
+            for mode in ("list", "select", "parse", "timeline", "empty"):
                 with self.subTest(mode=mode):
                     runner = Path(temporary) / mode
                     runner.mkdir()
                     result_file = runner / "result"
                     script = f"""
 {pagination_helper}
+{timeline_helper}
 gh() {{
+  if [[ "$*" == *"/timeline"* ]]; then
+    if [[ "$MODE" == timeline ]]; then return 1; fi
+    printf '%s\\n' "[]"
+    return
+  fi
   if [[ "$MODE" == list ]]; then return 1; fi
   if [[ "$MODE" == select ]]; then printf '{{}}\\n'; else printf '%s\\n' "$CLOSED_JSON"; fi
 }}
@@ -1549,7 +1563,9 @@ exit 3
                     env = {
                         **os.environ,
                         "MODE": mode,
-                        "CLOSED_JSON": valid_list if mode == "parse" else ("{}" if mode == "select" else "[]"),
+                        "CLOSED_JSON": valid_list
+                        if mode in {"parse", "timeline"}
+                        else ("{}" if mode == "select" else "[]"),
                         "REAL_PYTHON": sys.executable,
                         "RESULT": str(result_file),
                         "RUNNER_TEMP": str(runner),
@@ -1591,7 +1607,7 @@ exit 3
                 "if '--paginate' not in sys.argv or 'per_page=100' not in ' '.join(sys.argv):\n"
                 "    sys.exit(2)\n"
                 "ordinary = [{'number': n, 'title': 'ordinary', 'body': ''} for n in range(1, 501)]\n"
-                "review = {'number': 501, 'title': 'Snapshot changed — review required', 'body': 'pending', 'user': {'login': 'github-actions[bot]'}}\n"
+                "review = {'number': 501, 'title': 'Snapshot changed — review required', 'body': 'pending', 'user': {'login': 'github-actions[bot]', 'type': 'Bot'}}\n"
                 "print(json.dumps(ordinary[:100]))\n"
                 "print(json.dumps(ordinary[100:] + [review]))\n",
                 encoding="utf-8",
@@ -1853,7 +1869,7 @@ exit 3
     def test_resolution_comment_binds_the_exact_state_marker(self):
         review = self.review_step()
         self.assertIn("render-resolution-comment", review)
-        self.assertIn("--decision \"$decision\"", review)
+        self.assertIn('--decision "$decision"', review)
         self.assertIn("gh issue comment", review)
 
     def test_review_commands_require_a_bot_created_issue(self):

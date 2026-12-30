@@ -664,6 +664,14 @@ class SelectIssueTests(unittest.TestCase):
             item[field] = "attacker" if field == "author" else {"login": "attacker"}
             with self.subTest(field=field):
                 self.assertIsNone(select_issue([item]))
+        wrong_type = {
+            "number": 13,
+            "title": ISSUE_TITLE,
+            "body": "forged",
+            "author": BOT_AUTHOR_NAME,
+            "author_type": "User",
+        }
+        self.assertIsNone(select_issue([wrong_type]))
         bot_item = {"number": 12, "title": ISSUE_TITLE, "body": "genuine", "author": BOT_AUTHOR_NAME}
         self.assertEqual(select_issue([bot_item]), (12, "genuine"))
 
@@ -730,7 +738,7 @@ class MarkerTests(unittest.TestCase):
         # A malformed resolution must not hide the review from the closed-issue
         # recovery path. It remains unresolved until a valid marker is recorded.
         payload = [{"number": 42, "title": ISSUE_TITLE, "body": invalid}]
-        self.assertEqual(select_issue(payload, unresolved_only=True), (42, invalid))
+        self.assertEqual(select_issue(payload, unresolved_only=True, timelines={42: []}), (42, invalid))
 
     def test_empty_latest_fails_closed(self):
         body = "<!-- snapshot-review: restore-sha=" + SHA_A + " latest-sha= -->"
@@ -746,13 +754,19 @@ class MarkerTests(unittest.TestCase):
             with self.subTest(body=body):
                 self.assertEqual(parse_resolved(body), "")
                 payload = [{"number": 42, "title": ISSUE_TITLE, "body": body}]
-                self.assertEqual(select_issue(payload, unresolved_only=True), (42, body))
+                self.assertEqual(select_issue(payload, unresolved_only=True, timelines={42: []}), (42, body))
 
         # An empty restore point is valid when the latest snapshot is valid.
         valid = render_marker("", SHA_B, resolved="approved")
         self.assertEqual(parse_marker(valid), (None, SHA_B))
         self.assertEqual(parse_resolved(valid), "approved")
-        self.assertIsNone(select_issue([{"number": 42, "title": ISSUE_TITLE, "body": valid}], unresolved_only=True))
+        self.assertIsNone(
+            select_issue(
+                [{"number": 42, "title": ISSUE_TITLE, "body": valid}],
+                unresolved_only=True,
+                timelines={42: ResolutionProvenanceTests._events(valid)},
+            )
+        )
 
     def test_empty_restore_is_allowed_for_unverifiable(self):
         body = "<!-- snapshot-review: restore-sha= latest-sha=" + SHA_B + " -->"
@@ -765,12 +779,14 @@ class MarkerTests(unittest.TestCase):
 
 class ResolutionProvenanceTests(unittest.TestCase):
     @staticmethod
-    def _events(body: str, decision: str = "approved", *, close_actor: str = BOT_AUTHOR_NAME) -> list[dict[str, object]]:
+    def _events(
+        body: str, decision: str = "approved", *, close_actor: str = BOT_AUTHOR_NAME
+    ) -> list[dict[str, object]]:
         kind = {"approved": "approved", "restored": "restored", "undone": "manual_restore"}[decision]
         restore, latest = parse_marker(body)
         marker = render_marker(restore, latest, resolved=decision)
         reply_marker = "<!-- snapshot-review-bot-reply -->"
-        comment = render_comment(kind).replace(reply_marker, marker + "\\n" + reply_marker)
+        comment = render_comment(kind).replace(reply_marker, marker + "\n" + reply_marker)
         bot = {"login": BOT_AUTHOR_NAME, "type": "Bot"}
         close_user = {"login": close_actor, "type": "Bot" if close_actor == BOT_AUTHOR_NAME else "User"}
         return [
@@ -849,9 +865,21 @@ class ResolutionTests(unittest.TestCase):
             {"number": 90, "title": ISSUE_TITLE, "body": decided},
         ]
         self.assertEqual(select_issue(payload, newest=True), (90, decided))
-        self.assertEqual(select_issue(payload, newest=True, unresolved_only=True), (12, pending))
         self.assertEqual(
-            select_issue([{"number": 90, "title": ISSUE_TITLE, "body": decided}], unresolved_only=True), None
+            select_issue(
+                payload,
+                newest=True,
+                unresolved_only=True,
+                timelines={12: [], 90: ResolutionProvenanceTests._events(decided)},
+            ),
+            (12, pending),
+        )
+        self.assertIsNone(
+            select_issue(
+                [{"number": 90, "title": ISSUE_TITLE, "body": decided}],
+                unresolved_only=True,
+                timelines={90: ResolutionProvenanceTests._events(decided)},
+            )
         )
 
     def test_only_the_trailing_marker_decides_the_state(self):
@@ -2249,6 +2277,77 @@ class CliTests(TempDirTestCase):
         self.assertEqual(written.count("snapshot-review:"), 1)
         self.assertEqual(parse_resolved(written), "approved")
 
+    def test_resolution_comment_cli_binds_the_state_marker(self):
+        body_file = self.root / "body.md"
+        body_file.write_text(render_marker(SHA_A, SHA_B), encoding="utf-8")
+        out_file = self.root / "resolution-comment.md"
+        code, _, err = self.run_cli(
+            [
+                "render-resolution-comment",
+                "--body-file",
+                str(body_file),
+                "--decision",
+                "approved",
+                "--output",
+                str(out_file),
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        comment = out_file.read_text(encoding="utf-8")
+        self.assertEqual(parse_marker(comment), (SHA_A, SHA_B))
+        self.assertEqual(parse_resolved(comment), "approved")
+        self.assertEqual(
+            comment, snapshot_review.render_resolution_comment(body_file.read_text(encoding="utf-8"), "approved")
+        )
+
+    def test_parse_marker_verifies_resolution_from_a_timeline(self):
+        body = render_marker(SHA_A, SHA_B, resolved="approved")
+        body_file = self.root / "body.md"
+        body_file.write_text(body, encoding="utf-8")
+        timeline_file = self.root / "timeline.json"
+        timeline_file.write_text(json.dumps(ResolutionProvenanceTests._events(body)), encoding="utf-8")
+        code, out, err = self.run_cli(
+            ["parse-marker", "--body-file", str(body_file), "--timeline-file", str(timeline_file)]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("resolved=approved", out)
+        edited_file = self.root / "edited.md"
+        edited_file.write_text(render_marker(SHA_C, SHA_B, resolved="approved"), encoding="utf-8")
+        code, out, err = self.run_cli(
+            ["parse-marker", "--body-file", str(edited_file), "--timeline-file", str(timeline_file)]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("resolved=\n", out)
+
+    def test_resolution_filter_requires_timeline_evidence(self):
+        list_file = self.root / "issues.json"
+        body = render_marker(SHA_A, SHA_B, resolved="approved")
+        list_file.write_text(
+            json.dumps([{"number": 9, "title": ISSUE_TITLE, "body": body, "author": BOT_AUTHOR_NAME}]),
+            encoding="utf-8",
+        )
+        code, _, err = self.run_cli(
+            ["select-issue", "--resolved-only", "--list-file", str(list_file), "--output", str(self.root / "out.md")]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("timeline", err)
+        timeline_dir = self.root / "timelines"
+        timeline_dir.mkdir()
+        code, out, err = self.run_cli(
+            [
+                "select-issue",
+                "--resolved-only",
+                "--timeline-dir",
+                str(timeline_dir),
+                "--list-file",
+                str(list_file),
+                "--output",
+                str(self.root / "out.md"),
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("found=false", out)
+
     def test_mark_resolved_rejects_an_unknown_decision(self):
         body_file = self.root / "body.md"
         body_file.write_text(render_marker(SHA_A, SHA_B), encoding="utf-8")
@@ -2271,9 +2370,23 @@ class CliTests(TempDirTestCase):
             ),
             encoding="utf-8",
         )
+        timeline_dir = self.root / "timelines"
+        timeline_dir.mkdir()
+        (timeline_dir / "3.json").write_text("[]", encoding="utf-8")
+        (timeline_dir / "77.json").write_text(json.dumps(ResolutionProvenanceTests._events(decided)), encoding="utf-8")
         out_file = self.root / "picked.md"
         code, out, _ = self.run_cli(
-            ["select-issue", "--newest", "--unresolved-only", "--list-file", str(list_file), "--output", str(out_file)]
+            [
+                "select-issue",
+                "--newest",
+                "--unresolved-only",
+                "--timeline-dir",
+                str(timeline_dir),
+                "--list-file",
+                str(list_file),
+                "--output",
+                str(out_file),
+            ]
         )
         self.assertEqual(code, 0)
         self.assertIn("issue_number=3", out)

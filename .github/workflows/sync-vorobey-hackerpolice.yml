@@ -264,8 +264,39 @@ jobs:
           list_review_issues() {
             local state="$1" dest="$2"
             gh api --paginate "repos/$REPOSITORY/issues?state=$state&per_page=100" \
-              --jq '[.[] | select(.pull_request == null) | {number,title,body,author: .user.login}]' |
+              --jq '[.[] | select(.pull_request == null) | {number,title,body,author: .user.login,author_type: .user.type}]' |
               jq -s 'add' > "$dest"
+          }
+
+          # Fetch server-side timelines for every bot-created review candidate.
+          # Resolution filtering needs the close event and the exact bot outcome
+          # comment; an issue-body marker alone is not provenance. The timeline
+          # files are named by issue number for snapshot_review.py's selector.
+          fetch_review_timelines() {
+            local list_file="$1" directory="$2" title="$3"
+            local numbers="$RUNNER_TEMP/review-timeline-numbers"
+            local number destination
+            rm -f "$numbers"
+            mkdir -p "$directory"
+            if ! jq -r --arg title "$title" \
+              '.[] | select(.title == $title and .author == "github-actions[bot]") | .number' \
+              "$list_file" > "$numbers"; then
+              return 1
+            fi
+            while IFS= read -r number; do
+              if [[ ! "$number" =~ ^[0-9]+$ ]]; then
+                return 1
+              fi
+              destination="$directory/$number.json"
+              rm -f "$destination"
+              if ! gh api --paginate "repos/$REPOSITORY/issues/$number/timeline" \
+                --jq '[.[] | {event,created_at,actor: {login: .actor.login, type: .actor.type}, body}]' |
+                jq -s 'add' > "$destination"; then
+                rm -f "$destination"
+                return 1
+              fi
+            done < "$numbers"
+            rm -f "$numbers"
           }
 
           # Read the snapshot at one commit, fetching only that commit when the
@@ -596,7 +627,12 @@ jobs:
               rm -f "$RUNNER_TEMP/closed-issues.json"
               return 1
             fi
-            if decided=$(python3 scripts/snapshot_review.py select-issue --newest \
+            if ! fetch_review_timelines "$RUNNER_TEMP/closed-issues.json" "$RUNNER_TEMP/closed-timelines" "$issue_title"; then
+              rm -f "$RUNNER_TEMP/closed-issues.json"
+              return 1
+            fi
+            if decided=$(python3 scripts/snapshot_review.py select-issue --newest --resolved-only \
+              --timeline-dir "$RUNNER_TEMP/closed-timelines" \
               --list-file "$RUNNER_TEMP/closed-issues.json" --output "$body") &&
               [[ "$(field "$decided" found)" == "true" ]] &&
               marked=$(python3 scripts/snapshot_review.py parse-marker --body-file "$body") &&
@@ -724,7 +760,11 @@ jobs:
             if ! list_review_issues closed "$RUNNER_TEMP/closed-issues.json"; then
               pause_run "Could not list the closed issues; the snapshot review state is unknown, so this sync is paused."
             fi
+            if ! fetch_review_timelines "$RUNNER_TEMP/closed-issues.json" "$RUNNER_TEMP/closed-timelines" "$issue_title"; then
+              pause_run "Could not verify closed review provenance; the snapshot review state is unknown, so this sync is paused."
+            fi
             if ! closed=$(python3 scripts/snapshot_review.py select-issue --newest --unresolved-only \
+              --timeline-dir "$RUNNER_TEMP/closed-timelines" \
               --list-file "$RUNNER_TEMP/closed-issues.json" --output "$RUNNER_TEMP/review-issue-body.md"); then
               pause_run "Could not read the closed-issue list; the snapshot review state is unknown, so this sync is paused."
             fi
@@ -737,8 +777,10 @@ jobs:
               if [[ -z "$closed_number" ]]; then
                 pause_run "Could not identify the closed review; this sync is paused."
               fi
-              if ! closed_marked=$(python3 scripts/snapshot_review.py parse-marker --body-file "$RUNNER_TEMP/review-issue-body.md"); then
-                pause_run "Could not read the closed review marker; this sync is paused."
+              if ! closed_marked=$(python3 scripts/snapshot_review.py parse-marker \
+                --body-file "$RUNNER_TEMP/review-issue-body.md" \
+                --timeline-file "$RUNNER_TEMP/closed-timelines/$closed_number.json"); then
+                pause_run "Could not read the closed review marker or its provenance; this sync is paused."
               fi
               if ! review_is_moot "$closed_marked" "$RUNNER_TEMP/issue-snapshot.json"; then
                 if ! python3 scripts/snapshot_review.py render-comment --kind reopened \
@@ -827,17 +869,19 @@ jobs:
               pause_run "Could not compare the snapshot with its restore point; this sync is paused."
             fi
             if [[ "$(field "$checked" manual_restore)" == "true" ]]; then
-              if ! python3 scripts/snapshot_review.py render-comment --kind manual_restore \
-                --output "$RUNNER_TEMP/review-comment.md"; then
-                pause_run "Could not render the review comment; this sync is paused."
-              fi
-              if ! gh issue comment "$issue_number" --repo "$REPOSITORY" --body-file "$RUNNER_TEMP/review-comment.md"; then
-                pause_run "Could not comment on the snapshot review issue; this sync is paused."
-              fi
               if ! python3 scripts/snapshot_review.py mark-resolved \
                 --body-file "$RUNNER_TEMP/review-issue-body.md" --decision undone \
                 --output "$RUNNER_TEMP/review-issue-resolved.md"; then
                 pause_run "Could not record the resolution on the snapshot review issue; this sync is paused."
+              fi
+              if ! python3 scripts/snapshot_review.py render-resolution-comment \
+                --body-file "$RUNNER_TEMP/review-issue-resolved.md" --decision undone \
+                --output "$RUNNER_TEMP/review-resolution-comment.md"; then
+                pause_run "Could not render the resolution provenance comment; this sync is paused."
+              fi
+              if ! gh issue comment "$issue_number" --repo "$REPOSITORY" \
+                --body-file "$RUNNER_TEMP/review-resolution-comment.md"; then
+                pause_run "Could not record resolution provenance on snapshot review issue #$issue_number; this sync is paused."
               fi
               if ! gh issue edit "$issue_number" --repo "$REPOSITORY" \
                 --body-file "$RUNNER_TEMP/review-issue-resolved.md"; then
@@ -991,13 +1035,23 @@ jobs:
           }
 
           # Record how the review ended in the issue body before closing it. The
-          # marker is what tells a later run that this issue was decided, so a
-          # hand-closed review can be reopened while a resolved one stays shut.
+          # bot also posts the exact resolved marker in an outcome comment. A
+          # later run can then verify the decision from server-attributed
+          # timeline events instead of trusting editable body text alone.
           resolve_and_close() {
             local decision="$1"
             if ! python3 scripts/snapshot_review.py mark-resolved \
               --body-file "$RUNNER_TEMP/review-issue-body.md" --decision "$decision" \
               --output "$RUNNER_TEMP/review-issue-resolved.md"; then
+              return 1
+            fi
+            if ! python3 scripts/snapshot_review.py render-resolution-comment \
+              --body-file "$RUNNER_TEMP/review-issue-resolved.md" --decision "$decision" \
+              --output "$RUNNER_TEMP/review-resolution-comment.md"; then
+              return 1
+            fi
+            if ! gh issue comment "$ISSUE_NUMBER" --repo "$REPOSITORY" \
+              --body-file "$RUNNER_TEMP/review-resolution-comment.md"; then
               return 1
             fi
             if ! gh issue edit "$ISSUE_NUMBER" --repo "$REPOSITORY" \
@@ -1013,11 +1067,16 @@ jobs:
           # The event title is not proof of authorship. Read the REST creator
           # before honoring a command on a same-title issue created by someone
           # else; an unavailable creator record keeps the sync paused.
-          if ! issue_author=$(gh api "repos/$REPOSITORY/issues/$ISSUE_NUMBER" --jq '.user.login // ""' 2>/dev/null); then
+          if ! issue_identity=$(gh api "repos/$REPOSITORY/issues/$ISSUE_NUMBER" \
+            --jq '[.user.login // "", .user.type // ""] | @tsv' 2>/dev/null); then
             pause_review "Could not verify the snapshot review issue creator; the sync stays paused."
           fi
+          IFS=$'\t' read -r issue_author issue_author_type <<< "$issue_identity"
           if [[ "$issue_author" != "github-actions[bot]" ]]; then
             stop_without_sync "This issue was not created by the snapshot review bot, so nothing changed."
+          fi
+          if [[ "$issue_author_type" != "Bot" ]]; then
+            pause_review "The snapshot review issue creator is not a verified bot account; the sync stays paused."
           fi
 
           # Checkout credentials are disabled; this step needs Git credentials to
@@ -1080,9 +1139,6 @@ jobs:
               stop_without_sync "The review command was not applied ($decision); the bot stays paused."
               ;;
             approve)
-              if ! reply approved "" ""; then
-                pause_review "Could not record the approval on the review issue; the sync stays paused."
-              fi
               if ! resolve_and_close approved; then
                 pause_review "Could not record and close snapshot review issue #$ISSUE_NUMBER; the sync stays paused."
               fi
@@ -1128,9 +1184,6 @@ jobs:
               pause_review "Could not commit the restored snapshot; the sync stays paused."
             fi
             if git push origin "HEAD:$BASE_BRANCH"; then
-              if ! reply restored "" ""; then
-                pause_review "Could not record the restore on the review issue; the sync stays paused."
-              fi
               if ! resolve_and_close restored; then
                 pause_review "Could not record and close snapshot review issue #$ISSUE_NUMBER; the sync stays paused."
               fi
@@ -1170,9 +1223,6 @@ jobs:
             stop_without_sync "A direct restore was blocked, so $pr_url offers it; the bot stays paused until that pull request is merged."
           fi
 
-          if ! reply restored "" ""; then
-            pause_review "Could not record the restore on the review issue; the sync stays paused."
-          fi
           if ! resolve_and_close restored; then
             pause_review "Could not record and close snapshot review issue #$ISSUE_NUMBER; the sync stays paused."
           fi

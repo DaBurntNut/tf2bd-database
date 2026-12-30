@@ -100,8 +100,10 @@ __all__ = [
     "render_comment",
     "render_issue_body",
     "render_marker",
+    "render_resolution_comment",
     "select_issue",
     "validate_sha",
+    "verified_resolution",
 ]
 
 LOGGER = logging.getLogger("snapshot_review")
@@ -642,6 +644,8 @@ def select_issue(
     *,
     newest: bool = False,
     unresolved_only: bool = False,
+    resolved_only: bool = False,
+    timelines: Mapping[int, object] | None = None,
 ) -> tuple[int, str] | None:
     """Return the matching review issue and its body.
 
@@ -660,9 +664,20 @@ def select_issue(
     outcome. Without it, one decided review closed after an older hand-closed
     review would hide that older one, and the bot would resume on a snapshot
     nobody approved.
+
+    Resolution filters are provenance checks, not just body-text checks. They
+    require ``timelines`` containing each candidate's REST timeline. A missing
+    timeline is treated as unresolved; malformed timeline data raises
+    ``SyncError``. ``resolved_only=True`` is the counterpart used by the
+    history path to find a decision that can account for current content.
     """
+    if unresolved_only and resolved_only:
+        raise SyncError("an issue cannot be both resolved-only and unresolved-only")
+    if (unresolved_only or resolved_only) and timelines is None:
+        raise SyncError("resolution filtering requires server-provided issue timelines")
     if not isinstance(payload, list):
         raise SyncError("the open-issue list is not a JSON array")
+    timeline_map = timelines if timelines is not None else {}
     matches: list[tuple[int, str]] = []
     for item in payload:
         if not isinstance(item, Mapping):
@@ -684,17 +699,28 @@ def select_issue(
         creators: list[object] = []
         if "author" in item:
             creators.append(item["author"])
+        if "author_type" in item and item["author_type"] != "Bot":
+            continue
         if "user" in item:
             user = item["user"]
-            if not isinstance(user, Mapping) or "login" not in user:
+            if not isinstance(user, Mapping) or "login" not in user or "type" not in user:
+                continue
+            if user["type"] != "Bot":
                 continue
             creators.append(user["login"])
         if any(creator != BOT_AUTHOR_NAME for creator in creators):
             continue
         body = item.get("body")
-        matches.append((number, body if isinstance(body, str) else ""))
-    if unresolved_only:
-        matches = [entry for entry in matches if not parse_resolved(entry[1])]
+        body = body if isinstance(body, str) else ""
+        if unresolved_only or resolved_only:
+            # A missing timeline is not proof of a decision. Keeping such an
+            # issue in the unresolved set makes the guard reopen and pause it.
+            resolution = verified_resolution(body, timeline_map[number]) if number in timeline_map else ""
+            if unresolved_only and resolution:
+                continue
+            if resolved_only and not resolution:
+                continue
+        matches.append((number, body))
     if not matches:
         return None
     if newest:
@@ -1108,6 +1134,73 @@ def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = 
     return _comment_text(kind, error=error, pr_url=pr_url) + BOT_REPLY_MARKER + "\n"
 
 
+_RESOLUTION_COMMENT_KINDS = {
+    "approved": "approved",
+    "restored": "restored",
+    "undone": "manual_restore",
+}
+
+
+def render_resolution_comment(body: str, decision: str) -> str:
+    """Render a bot outcome comment containing the exact resolved marker.
+
+    The visible outcome is the same as the ordinary review reply, but the
+    hidden state marker is included as well. GitHub's timeline therefore binds
+    the decision and both snapshot SHAs to a server-attributed bot comment;
+    editing the issue body afterward cannot reuse an older approval.
+    """
+    if decision not in RESOLUTIONS:
+        raise SyncError(f"unknown review resolution: {decision}")
+    resolved_body = mark_resolved(body, decision)
+    marker = _last_marker(resolved_body)
+    if marker is None:  # mark_resolved guarantees this; keep the failure closed.
+        raise SyncError("the resolved review has no state marker")
+    return _comment_text(_RESOLUTION_COMMENT_KINDS[decision]) + marker.group(0) + "\n" + BOT_REPLY_MARKER + "\n"
+
+
+def _is_bot_actor(actor: object) -> bool:
+    return isinstance(actor, Mapping) and actor.get("login") == BOT_AUTHOR_NAME and actor.get("type") == "Bot"
+
+
+def verified_resolution(body: str, events: object) -> str:
+    """Return a resolution only when a bot comment and bot close prove it.
+
+    ``events`` is the REST issue timeline. The final close must be performed by
+    the Actions bot, and a bot-authored outcome comment between the last reopen
+    and that close must contain the exact marker in ``body``. This rejects
+    hand closes, missing evidence, stale approvals after reopen, and body edits
+    that change either SHA or the decision without a corresponding bot comment.
+    """
+    decision = parse_resolved(body)
+    if not decision:
+        return ""
+    if not isinstance(events, list):
+        raise SyncError("the review timeline is not a JSON array")
+    for event in events:
+        if not isinstance(event, Mapping):
+            raise SyncError("a review timeline entry is not an object")
+    close_indexes = [index for index, event in enumerate(events) if event.get("event") == "closed"]
+    if not close_indexes:
+        return ""
+    close_index = close_indexes[-1]
+    if not _is_bot_actor(events[close_index].get("actor")):
+        return ""
+    expected_comment = render_resolution_comment(body, decision)
+    # An old outcome comment cannot authorize a close after a later reopen.
+    start = 0
+    for index in range(close_index):
+        if events[index].get("event") == "reopened":
+            start = index + 1
+    for event in events[start:close_index]:
+        if (
+            event.get("event") == "commented"
+            and _is_bot_actor(event.get("actor"))
+            and event.get("body") == expected_comment
+        ):
+            return decision
+    return ""
+
+
 def _comment_text(kind: str, *, error: str | None = None, pr_url: str | None = None) -> str:
     """Return the visible text of a bot comment, without the hidden marker."""
     if kind == DECISION_NOT_ALONE:
@@ -1341,11 +1434,25 @@ def build_parser() -> argparse.ArgumentParser:
 
     marker = subparsers.add_parser("parse-marker", help="extract restore and latest SHAs from an issue body")
     marker.add_argument("--body-file", required=True, metavar="PATH", help="issue body file")
+    marker.add_argument(
+        "--timeline-file",
+        metavar="PATH",
+        help="REST timeline JSON; when supplied, resolved is verified from it",
+    )
 
     resolve = subparsers.add_parser("mark-resolved", help="record how a review was resolved in the issue body")
     resolve.add_argument("--body-file", required=True, metavar="PATH", help="issue body file")
     resolve.add_argument("--decision", required=True, metavar="DECISION", help="approved, restored, or undone")
     resolve.add_argument("--output", required=True, metavar="PATH", help="resolved body output file")
+
+    resolution_comment = subparsers.add_parser(
+        "render-resolution-comment", help="render a bot outcome comment with the exact resolution marker"
+    )
+    resolution_comment.add_argument("--body-file", required=True, metavar="PATH", help="resolved issue body file")
+    resolution_comment.add_argument(
+        "--decision", required=True, metavar="DECISION", help="approved, restored, or undone"
+    )
+    resolution_comment.add_argument("--output", required=True, metavar="PATH", help="comment output file")
 
     command = subparsers.add_parser("parse-command", help="classify one issue comment")
     command.add_argument("--comment-body-file", required=True, metavar="PATH", help="comment body file")
@@ -1401,7 +1508,17 @@ def build_parser() -> argparse.ArgumentParser:
     issue.add_argument(
         "--unresolved-only",
         action="store_true",
-        help="ignore issues whose marker records an outcome",
+        help="ignore issues whose marker has verified resolution provenance",
+    )
+    issue.add_argument(
+        "--resolved-only",
+        action="store_true",
+        help="keep only issues with verified resolution provenance",
+    )
+    issue.add_argument(
+        "--timeline-dir",
+        metavar="PATH",
+        help="directory containing REST timeline JSON named <issue-number>.json",
     )
 
     subparsers.add_parser("issue-title", help="print the review issue title")
@@ -1429,7 +1546,10 @@ def _run_compare(args: argparse.Namespace) -> int:
 def _run_parse_marker(args: argparse.Namespace) -> int:
     body = _read_text_file(Path(args.body_file))
     restore, latest = parse_marker(body)
-    resolved = parse_resolved(body)
+    if args.timeline_file is None:
+        resolved = parse_resolved(body)
+    else:
+        resolved = verified_resolution(body, _read_json_file(Path(args.timeline_file)))
     _write_github_outputs(restore_sha=restore or "", latest_sha=latest or "", resolved=resolved)
     print(f"restore_sha={restore or ''}")
     print(f"latest_sha={latest or ''}")
@@ -1440,6 +1560,12 @@ def _run_parse_marker(args: argparse.Namespace) -> int:
 def _run_mark_resolved(args: argparse.Namespace) -> int:
     body = _read_text_file(Path(args.body_file))
     _write_text_file(Path(args.output), mark_resolved(body, args.decision))
+    return 0
+
+
+def _run_render_resolution_comment(args: argparse.Namespace) -> int:
+    body = _read_text_file(Path(args.body_file))
+    _write_text_file(Path(args.output), render_resolution_comment(body, args.decision))
     return 0
 
 
@@ -1506,7 +1632,31 @@ def _run_classify_push(args: argparse.Namespace) -> int:
 
 def _run_select_issue(args: argparse.Namespace) -> int:
     payload = _read_json_file(Path(args.list_file))
-    found = select_issue(payload, newest=args.newest, unresolved_only=args.unresolved_only)
+    timelines: dict[int, object] | None = None
+    if args.unresolved_only or args.resolved_only:
+        if args.timeline_dir is None:
+            raise SyncError("resolution filtering requires --timeline-dir")
+        directory = Path(args.timeline_dir)
+        if not directory.is_dir():
+            raise SyncError(read_error_message(display_path(directory), "not a directory"))
+        timelines = {}
+        if isinstance(payload, list):
+            for item in payload:
+                if not isinstance(item, Mapping):
+                    continue
+                number = item.get("number")
+                if not isinstance(number, int) or isinstance(number, bool):
+                    continue
+                timeline_file = directory / f"{number}.json"
+                if timeline_file.exists():
+                    timelines[number] = _read_json_file(timeline_file)
+    found = select_issue(
+        payload,
+        newest=args.newest,
+        unresolved_only=args.unresolved_only,
+        resolved_only=args.resolved_only,
+        timelines=timelines,
+    )
     if found is None:
         _write_github_outputs(found=False, issue_number="")
         print("found=false")
@@ -1536,6 +1686,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_parse_marker(args)
         if args.command == "mark-resolved":
             return _run_mark_resolved(args)
+        if args.command == "render-resolution-comment":
+            return _run_render_resolution_comment(args)
         if args.command == "parse-command":
             return _run_parse_command(args)
         if args.command == "render-comment":
