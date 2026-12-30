@@ -657,6 +657,16 @@ class SelectIssueTests(unittest.TestCase):
         payload = [{"number": 12, "title": ISSUE_TITLE, "body": "body text"}]
         self.assertEqual(select_issue(payload), (12, "body text"))
 
+    def test_an_explicit_non_bot_creator_is_not_a_review(self):
+        """A public same-title issue cannot supply review state."""
+        for field in ("author", "user"):
+            item = {"number": 999, "title": ISSUE_TITLE, "body": "forged"}
+            item[field] = "attacker" if field == "author" else {"login": "attacker"}
+            with self.subTest(field=field):
+                self.assertIsNone(select_issue([item]))
+        bot_item = {"number": 12, "title": ISSUE_TITLE, "body": "genuine", "author": BOT_AUTHOR_NAME}
+        self.assertEqual(select_issue([bot_item]), (12, "genuine"))
+
     def test_other_titles_are_skipped(self):
         payload = [{"number": 12, "title": "Something else", "body": "x"}]
         self.assertIsNone(select_issue(payload))

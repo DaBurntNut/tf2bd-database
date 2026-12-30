@@ -1646,6 +1646,7 @@ exit 3
         self.assertEqual(guard.count("list_review_issues closed"), 2)
         self.assertIn("gh api --paginate", guard)
         self.assertIn("per_page=100", guard)
+        self.assertIn("author: .user.login", guard, "review listings must retain the server-provided creator")
         self.assertNotIn("gh issue list", guard)
         self.assertNotIn("--limit 500", guard)
         # Searching is deliberately avoided: a freshly filed issue may not yet appear
@@ -1841,6 +1842,13 @@ exit 3
         )
         guard = self.guard_step()
         self.assertIn("--decision undone", guard)
+
+    def test_review_commands_require_a_bot_created_issue(self):
+        """A direct comment must not authorize a human-created look-alike issue."""
+        review = self.review_step()
+        self.assertIn('gh api "repos/$REPOSITORY/issues/$ISSUE_NUMBER"', review)
+        self.assertIn(".user.login", review)
+        self.assertIn('[[ "$issue_author" != "github-actions[bot]" ]]', review)
 
     def test_the_review_commands_arrive_only_through_the_comment_trigger(self):
         """The workflow must listen for the replies it claims to honor."""
