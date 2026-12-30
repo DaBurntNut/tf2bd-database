@@ -182,7 +182,7 @@ jobs:
           EXPECTED: ${{ steps.check.outputs.target }}
           PREVIOUS: ${{ steps.pinned.outputs.current }}
         run: |
-          actual="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+          actual="$(python3 -c 'import platform; print(".".join(platform.python_version().split(".")[:2]))')"
           echo "Running Python $actual, expected $EXPECTED (was $PREVIOUS)"
           test "$actual" = "$EXPECTED"
           test "$actual" != "$PREVIOUS"
