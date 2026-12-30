@@ -446,6 +446,18 @@ def classify_push_detail(
     head_commit = payload.get("head_commit")
     if not isinstance(head_commit, Mapping) or head_commit.get("id") != after:
         return ORIGIN_UNVERIFIABLE, "the payload head commit is not the commit at the end of the push"
+    # The history caller adds the API commit's parent records to its synthetic
+    # payload. A merge has more than one parent, so one author cannot account
+    # for the snapshot change even when the merge commit names the bot. Reject
+    # that case before the single-commit shortcut below can return ``bot``.
+    for commit in commits:
+        if not isinstance(commit, Mapping) or "parents" not in commit:
+            continue
+        parents = commit["parents"]
+        if not isinstance(parents, list):
+            return ORIGIN_UNVERIFIABLE, "a commit's parent list is not an array"
+        if len(parents) > 1:
+            return ORIGIN_UNVERIFIABLE, "a merge commit changed the snapshot file, so no single author can be named"
     if snapshot_in_push is not None:
         if not snapshot_in_push:
             return (
