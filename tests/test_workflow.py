@@ -1337,9 +1337,7 @@ class WorkflowContractTests(unittest.TestCase):
         """A forged Git author cannot take the verified-bot early exit."""
         guard = self.guard_step()
         function = (
-            "push_origin() {"
-            + guard.split("push_origin() {", 1)[1].split("\n          }", 1)[0]
-            + "\n          }"
+            "push_origin() {" + guard.split("push_origin() {", 1)[1].split("\n          }", 1)[0] + "\n          }"
         )
         evidence = json.dumps(
             {
