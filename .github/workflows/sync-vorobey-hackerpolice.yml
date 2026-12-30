@@ -362,6 +362,63 @@ jobs:
             [[ "$head_blob" == "$merged_blob" ]]
           }
 
+          # Git author names and email addresses are mutable. Before a bot-classified
+          # change can skip review, ask GitHub for the commit's server-provided
+          # author and committer identities. Both must be the Actions bot account;
+          # a missing account, an API failure, or any other identity stays paused.
+          github_commit_is_verified_bot() {
+            local sha="$1"
+            local response="$RUNNER_TEMP/github-commit-$sha.json"
+            if [[ ! "$sha" =~ $sha_pattern ]]; then
+              return 1
+            fi
+            rm -f "$response"
+            if ! gh api "repos/$REPOSITORY/commits/$sha" \
+              --jq '{sha: .sha, author_login: (.author.login // ""), committer_login: (.committer.login // ""), author_type: (.author.type // ""), committer_type: (.committer.type // "")}' \
+              > "$response" 2>/dev/null; then
+              rm -f "$response"
+              return 1
+            fi
+            if ! jq -e --arg sha "$sha" '
+              .sha == $sha and
+              .author_login == "github-actions[bot]" and
+              .committer_login == "github-actions[bot]" and
+              .author_type == "Bot" and
+              .committer_type == "Bot"
+            ' "$response" > /dev/null; then
+              rm -f "$response"
+              return 1
+            fi
+            rm -f "$response"
+          }
+
+          # Check every snapshot-touching commit in the git evidence, not just the
+          # head. An empty or malformed list is not proof of a bot update.
+          github_evidence_is_verified_bot() {
+            local evidence="$1"
+            local shas="$RUNNER_TEMP/github-evidence-shas"
+            local sha
+            rm -f "$shas"
+            if ! jq -e '
+              .touching | type == "array" and length > 0 and
+              all(.[]; (.sha | type) == "string")
+            ' "$evidence" > /dev/null; then
+              rm -f "$shas"
+              return 1
+            fi
+            if ! jq -r '.touching[].sha' "$evidence" > "$shas"; then
+              rm -f "$shas"
+              return 1
+            fi
+            while IFS= read -r sha; do
+              if ! github_commit_is_verified_bot "$sha"; then
+                rm -f "$shas"
+                return 1
+              fi
+            done < "$shas"
+            rm -f "$shas"
+          }
+
           # Attribute a push from git's history, whatever its number of commits.
           # Each commit that changed the snapshot is attributed by its author: bot
           # or human. The push is bot only if every such commit is the bot's; any
@@ -414,6 +471,15 @@ jobs:
             classified_origin=$(field "$classified" origin)
             if [[ -z "$classified_origin" ]]; then
               printf 'the git evidence classifier returned no origin' >"$push_reason_file"
+              printf 'unverifiable\n'
+              return
+            fi
+            # The local Git author fields are useful for finding a human edit,
+            # but they are not authentication. A bot answer needs independent
+            # server-side identity evidence for every touching commit.
+            if [[ "$classified_origin" == "bot" ]] &&
+              ! github_evidence_is_verified_bot "$RUNNER_TEMP/git-evidence.json"; then
+              printf 'Git author metadata is not confirmed by GitHub for every snapshot commit' >"$push_reason_file"
               printf 'unverifiable\n'
               return
             fi
@@ -510,8 +576,11 @@ jobs:
             fi
             case "$(field "$classified" origin)" in
               bot)
-                printf 'accounted\t%s\t%s\n' "$history_after" "$history_before"
-                return 0
+                if github_commit_is_verified_bot "$history_after"; then
+                  printf 'accounted\t%s\t%s\n' "$history_after" "$history_before"
+                  return 0
+                fi
+                origin_state="unverifiable"
                 ;;
               human) origin_state="human" ;;
               *) origin_state="unverifiable" ;;
