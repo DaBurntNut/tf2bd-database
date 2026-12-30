@@ -675,6 +675,22 @@ def select_issue(
             raise SyncError("an open-issue entry has no issue title")
         if title != ISSUE_TITLE:
             continue
+        # Workflow listings include the REST creator as ``author``. Also accept
+        # the raw REST ``user`` shape for callers that pass an API record
+        # directly. If either shape is present, every supplied creator must be
+        # the Actions bot; a missing or malformed creator fails closed. The
+        # legacy in-memory form without either field remains useful to callers
+        # that only have a number, title, and body.
+        creators: list[object] = []
+        if "author" in item:
+            creators.append(item["author"])
+        if "user" in item:
+            user = item["user"]
+            if not isinstance(user, Mapping) or "login" not in user:
+                continue
+            creators.append(user["login"])
+        if any(creator != BOT_AUTHOR_NAME for creator in creators):
+            continue
         body = item.get("body")
         matches.append((number, body if isinstance(body, str) else ""))
     if unresolved_only:

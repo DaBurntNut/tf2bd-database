@@ -1514,6 +1514,7 @@ printf '%s\\n' "$origin" > "$RESULT"
                     "number": 42,
                     "title": snapshot_review.ISSUE_TITLE,
                     "body": snapshot_review.render_marker("a" * 40, "b" * 40),
+                    "user": {"login": snapshot_review.BOT_AUTHOR_NAME},
                 }
             ]
         )
@@ -1592,7 +1593,7 @@ exit 3
                 "if '--paginate' not in sys.argv or 'per_page=100' not in ' '.join(sys.argv):\n"
                 "    sys.exit(2)\n"
                 "ordinary = [{'number': n, 'title': 'ordinary', 'body': ''} for n in range(1, 501)]\n"
-                "review = {'number': 501, 'title': 'Snapshot changed — review required', 'body': 'pending'}\n"
+                "review = {'number': 501, 'title': 'Snapshot changed — review required', 'body': 'pending', 'user': {'login': 'github-actions[bot]'}}\n"
                 "print(json.dumps(ordinary[:100]))\n"
                 "print(json.dumps(ordinary[100:] + [review]))\n",
                 encoding="utf-8",

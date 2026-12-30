@@ -264,7 +264,7 @@ jobs:
           list_review_issues() {
             local state="$1" dest="$2"
             gh api --paginate "repos/$REPOSITORY/issues?state=$state&per_page=100" \
-              --jq '[.[] | select(.pull_request == null) | {number,title,body}]' |
+              --jq '[.[] | select(.pull_request == null) | {number,title,body,author: .user.login}]' |
               jq -s 'add' > "$dest"
           }
 
@@ -1009,6 +1009,15 @@ jobs:
 
           if [[ "$ISSUE_TITLE_TEXT" != "$(python3 scripts/snapshot_review.py issue-title)" ]]; then
             stop_without_sync "This comment is not on a snapshot review issue, so nothing changed."
+          fi
+          # The event title is not proof of authorship. Read the REST creator
+          # before honoring a command on a same-title issue created by someone
+          # else; an unavailable creator record keeps the sync paused.
+          if ! issue_author=$(gh api "repos/$REPOSITORY/issues/$ISSUE_NUMBER" --jq '.user.login // ""' 2>/dev/null); then
+            pause_review "Could not verify the snapshot review issue creator; the sync stays paused."
+          fi
+          if [[ "$issue_author" != "github-actions[bot]" ]]; then
+            stop_without_sync "This issue was not created by the snapshot review bot, so nothing changed."
           fi
 
           # Checkout credentials are disabled; this step needs Git credentials to
