@@ -1401,6 +1401,21 @@ printf '%s\\n' "$origin" > "$RESULT"
                     self.assertEqual(completed.returncode, 0, completed.stderr)
                     self.assertEqual(result.read_text(encoding="utf-8").strip(), expected)
 
+    def test_changed_push_checks_snapshot_ancestry_before_a_bot_exit(self):
+        guard = self.guard_step()
+        changed = guard.split('elif [[ "$changed" == "true" && "$GITHUB_EVENT_NAME" == "push" ]]; then', 1)[1]
+        changed = changed.split("\n          else\n", 1)[0]
+        self.assertIn("snapshot_history_state", changed)
+        self.assertIn("snapshot_ancestry_state", guard)
+        self.assertIn("accepted_review_sha", guard)
+        self.assertNotIn("origin=$(push_origin)", changed)
+
+    def test_ancestry_walk_requires_server_identity_for_every_commit(self):
+        guard = self.guard_step()
+        self.assertIn("github_commit_identity", guard)
+        self.assertIn("github_commit_is_verified_bot", guard)
+        self.assertIn("merges_touching", guard)
+
     def test_history_bot_origin_requires_server_side_commit_identity(self):
         """The scheduled history path must not trust a forged Git author either."""
         helper = self.history_helper()
