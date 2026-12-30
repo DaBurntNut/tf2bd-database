@@ -763,6 +763,50 @@ class MarkerTests(unittest.TestCase):
         self.assertEqual(render_marker(None, None), "<!-- snapshot-review: restore-sha= latest-sha= -->")
 
 
+class ResolutionProvenanceTests(unittest.TestCase):
+    @staticmethod
+    def _events(body: str, decision: str = "approved", *, close_actor: str = BOT_AUTHOR_NAME) -> list[dict[str, object]]:
+        kind = {"approved": "approved", "restored": "restored", "undone": "manual_restore"}[decision]
+        restore, latest = parse_marker(body)
+        marker = render_marker(restore, latest, resolved=decision)
+        reply_marker = "<!-- snapshot-review-bot-reply -->"
+        comment = render_comment(kind).replace(reply_marker, marker + "\\n" + reply_marker)
+        bot = {"login": BOT_AUTHOR_NAME, "type": "Bot"}
+        close_user = {"login": close_actor, "type": "Bot" if close_actor == BOT_AUTHOR_NAME else "User"}
+        return [
+            {"event": "commented", "actor": bot, "body": comment},
+            {"event": "closed", "actor": close_user},
+        ]
+
+    def _verified(self, body: str, events: object) -> str:
+        function = getattr(snapshot_review, "verified_resolution", None)
+        self.assertIsNotNone(function, "resolution provenance verifier is missing")
+        return function(body, events)
+
+    def test_a_bot_comment_and_close_verify_the_exact_resolution(self):
+        body = render_marker(SHA_A, SHA_B, resolved="approved")
+        self.assertEqual(self._verified(body, self._events(body)), "approved")
+
+    def test_an_edited_body_marker_does_not_reuse_an_old_approval(self):
+        original = render_marker(SHA_A, SHA_B, resolved="approved")
+        edited = render_marker(SHA_C, SHA_B, resolved="approved")
+        self.assertEqual(self._verified(edited, self._events(original)), "")
+
+    def test_a_human_close_or_comment_is_not_resolution_provenance(self):
+        body = render_marker(SHA_A, SHA_B, resolved="approved")
+        self.assertEqual(self._verified(body, self._events(body, close_actor="owner")), "")
+        events = self._events(body)
+        events[0]["actor"] = {"login": "owner", "type": "User"}
+        self.assertEqual(self._verified(body, events), "")
+
+    def test_a_missing_comment_or_an_old_approval_after_reopen_fails_closed(self):
+        body = render_marker(SHA_A, SHA_B, resolved="approved")
+        self.assertEqual(self._verified(body, [self._events(body)[1]]), "")
+        events = self._events(body)
+        events.insert(1, {"event": "reopened", "actor": {"login": "owner", "type": "User"}})
+        self.assertEqual(self._verified(body, events), "")
+
+
 class ResolutionTests(unittest.TestCase):
     def test_marker_round_trips_without_a_resolution(self):
         body = render_marker(SHA_A, SHA_B)

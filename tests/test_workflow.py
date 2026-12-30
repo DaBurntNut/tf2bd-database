@@ -1842,6 +1842,20 @@ exit 3
         guard = self.guard_step()
         self.assertIn("--decision undone", guard)
 
+    def test_closed_review_resolution_requires_server_timeline_evidence(self):
+        guard = self.guard_step()
+        self.assertIn("fetch_review_timelines", guard)
+        self.assertIn("/timeline", guard)
+        self.assertIn("--timeline-dir", guard)
+        self.assertIn("--resolved-only", guard)
+        self.assertIn("actor: {login: .actor.login, type: .actor.type}", guard)
+
+    def test_resolution_comment_binds_the_exact_state_marker(self):
+        review = self.review_step()
+        self.assertIn("render-resolution-comment", review)
+        self.assertIn("--decision \"$decision\"", review)
+        self.assertIn("gh issue comment", review)
+
     def test_review_commands_require_a_bot_created_issue(self):
         """A direct comment must not authorize a human-created look-alike issue."""
         review = self.review_step()
