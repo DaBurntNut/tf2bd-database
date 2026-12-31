@@ -829,16 +829,25 @@ def error_reason(exc: BaseException) -> str:
     return str(exc)
 
 
-def _open_regular_file_descriptor(path: Path, flags: int, mode: int = 0o666) -> int:
+def _open_regular_file_descriptor(path: Path, flags: int, mode: int = 0o666, *, follow_symlinks: bool = True) -> int:
     """Open and verify a regular-file descriptor, adding portable nonblocking flags.
 
-    Check the path before opening and the descriptor afterward to reject special
-    files, including one substituted between the two checks. This does not
-    guarantee the path still names the same regular file. ``mode`` is passed
-    only with ``O_CREAT``; the caller owns and must close the descriptor.
+    The path is checked before opening, the descriptor afterward, and the path
+    is checked again so a regular file substituted between those operations is
+    rejected. With ``follow_symlinks=False``, the final component must not be a
+    symlink and ``O_NOFOLLOW`` is required; this is used for Actions-managed
+    output files. Ordinary reads retain the operator CLI's symlink support.
+    ``mode`` is passed only with ``O_CREAT``; the caller owns and must close the
+    descriptor.
     """
+    if not follow_symlinks and not hasattr(os, "O_NOFOLLOW"):
+        # Failing closed is safer than silently weakening the output boundary
+        # on a platform that cannot provide the required atomic check.
+        raise OSError(errno.EOPNOTSUPP, "secure regular-file open is unavailable", os.fspath(path))
+
+    path_status = None
     try:
-        path_status = path.stat()
+        path_status = path.stat() if follow_symlinks else path.lstat()
     except FileNotFoundError:
         # Let os.open report missing paths consistently, including broken symlinks.
         pass
@@ -847,10 +856,26 @@ def _open_regular_file_descriptor(path: Path, flags: int, mode: int = 0o666) -> 
             raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(path))
 
     flags |= getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0)
+    if not follow_symlinks:
+        flags |= os.O_NOFOLLOW
     fd = os.open(path, flags, mode) if flags & os.O_CREAT else os.open(path, flags)
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        descriptor_status = os.fstat(fd)
+        if not stat.S_ISREG(descriptor_status.st_mode):
             raise OSError(errno.EINVAL, NOT_A_REGULAR_FILE, os.fspath(path))
+        if path_status is not None and (path_status.st_dev, path_status.st_ino) != (
+            descriptor_status.st_dev,
+            descriptor_status.st_ino,
+        ):
+            raise OSError(errno.EINVAL, "file changed while it was being opened", os.fspath(path))
+        try:
+            current_status = path.stat() if follow_symlinks else path.lstat()
+        except FileNotFoundError as exc:
+            # Do not let a post-open disappearance look like a verified missing
+            # input to callers that handle FileNotFoundError specially.
+            raise OSError(errno.ESTALE, "file changed while it was being opened", os.fspath(path)) from exc
+        if (current_status.st_dev, current_status.st_ino) != (descriptor_status.st_dev, descriptor_status.st_ino):
+            raise OSError(errno.EINVAL, "file changed while it was being opened", os.fspath(path))
     except BaseException:
         os.close(fd)
         raise

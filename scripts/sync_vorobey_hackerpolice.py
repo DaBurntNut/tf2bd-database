@@ -188,7 +188,7 @@ def _open_github_output(path: str) -> TextIO:
     """Open a regular GitHub output file for append and reject nonregular files."""
     target = Path(path)
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
-    fd = _open_regular_file_descriptor(target, flags, mode=0o666)
+    fd = _open_regular_file_descriptor(target, flags, mode=0o666, follow_symlinks=False)
     try:
         handle = os.fdopen(fd, "a", encoding="utf-8")
         fd = -1  # The text handle now owns the descriptor.
@@ -357,7 +357,12 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
     # Resolve a symlink so the replacement lands on its target, not on the link itself.
     target = path
     if path.is_symlink():
-        target = path.resolve(strict=False)
+        try:
+            target = path.resolve(strict=False)
+        except RuntimeError as exc:
+            # pathlib reports loops differently across supported Python versions.
+            # Preserve the CLI's path-safe ELOOP error instead of leaking RuntimeError.
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), os.fspath(path)) from exc
         # A symlink loop resolves to a link that is still a symlink. Replacing it would
         # overwrite the link, so refuse with the same ELOOP error the caller reports.
         if target.is_symlink():
@@ -484,7 +489,8 @@ def _same_file(first: Path, second: Path) -> bool:
         except FileNotFoundError:
             second_status = None
         return first_status is not None and second_status is not None and os.path.samestat(first_status, second_status)
-    except (OSError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
+        # pathlib may raise RuntimeError for a symlink loop rather than OSError.
         raise SyncError("cannot verify whether output and input paths refer to the same file") from exc
 
 
@@ -681,6 +687,7 @@ def _plan_demotion(
     snapshot_path: Path,
     *,
     demotion_impact: tuple[int, int] = (0, 0),
+    current_index: HackerpoliceIndex | None = None,
 ) -> tuple[set[str], bool, str | None, str | None]:
     """Decide what may be demoted, and whether the baseline may advance.
 
@@ -699,7 +706,10 @@ def _plan_demotion(
     ``demotion_impact`` is ``(to_demote, at_risk)`` for this database (see
     :func:`_demotion_impact`). The database-relative safeguard uses it to veto
     a sufficiently large count and share of snapshot-backed local entries,
-    even when removals are a small share of the upstream snapshot.
+    even when removals are a small share of the upstream snapshot. When
+    ``current_index`` has skipped rows and removals are pending, those rows
+    make absence ambiguous: demotion and snapshot advancement are held for
+    review instead of treating every previous ID as confirmed removed.
     """
     demotion_note: str | None = None
     # Hold the snapshot when demotion is vetoed, or skipped removals would be lost.
@@ -720,7 +730,22 @@ def _plan_demotion(
                 len(previous_index.by_steamid),
                 plural(len(previous_index.by_steamid), "SteamID", "SteamIDs"),
             )
-            if (
+            if current_index is not None and current_index.skipped and removed:
+                # A skipped row may still represent a previous account. Absence
+                # from the usable index is therefore not proof of removal.
+                demotion_note = (
+                    f"skipped - the current list has {current_index.skipped} "
+                    f"{plural(current_index.skipped, 'unusable row', 'unusable rows')}; "
+                    "removal is not confirmed, so demotion is held for review"
+                )
+                LOGGER.warning("Demotion %s.", demotion_note)
+                removed = set()
+                update_snapshot = False
+                snapshot_note = (
+                    "**not refreshed** - unusable rows make removal unconfirmed; "
+                    "these removals stay demotion candidates"
+                )
+            elif (
                 removed
                 and not args.allow_mass_demotion
                 and _looks_like_mass_removal(len(removed), len(previous_index.by_steamid), *demotion_impact)
@@ -799,6 +824,7 @@ def run(args: argparse.Namespace) -> int:
         removed_upstream,
         snapshot_path,
         demotion_impact=demotion_impact,
+        current_index=index,
     )
     changes = sync(database, index, enable_demote=args.demote, removed_ids=removed)
 
@@ -854,8 +880,8 @@ def run(args: argparse.Namespace) -> int:
         snapshot_added=added_count,
         snapshot_removed=removed_count,
         # Publish only a mass-demotion veto as "blocked": the workflow uses
-        # this output to add its warning. It is set only when demotion is on,
-        # a snapshot exists, upstream removals exist, and none were applied.
+        # this output to add its warning. Ambiguous rows have a separate hold
+        # in the report and do not get mislabeled as a threshold veto.
         # Runs with demotion off and the first-run "no snapshot yet" note (which
         # also begins with "skipped") are excluded, because neither vetoes
         # candidates. This is an expected refusal, not a failure, so the sync
@@ -863,7 +889,13 @@ def run(args: argparse.Namespace) -> int:
         # publishable changes, no PR opens, though the report still records the
         # pause; this output lets the workflow make it conspicuous above the
         # detailed report.
-        demotion_blocked=(bool(args.demote) and previous_index is not None and bool(removed_upstream) and not removed),
+        demotion_blocked=(
+            bool(args.demote)
+            and previous_index is not None
+            and bool(removed_upstream)
+            and not removed
+            and not (index.skipped and removed_upstream)
+        ),
     )
 
     # Print the report before writing the report file, database, or snapshot.

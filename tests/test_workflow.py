@@ -7,6 +7,7 @@ import ast
 import builtins
 import fnmatch
 import importlib
+import json
 import os
 import re
 import shutil
@@ -59,7 +60,7 @@ CI_CHECK_COMMANDS = (
     "python3 -m ruff format --check scripts tests",
     "python3 -m mypy scripts",
     "python3 -m bandit -q -r scripts",
-    "python3 -X warn_default_encoding -W error::EncodingWarning -m coverage run -m unittest discover -s tests -v",
+    "python3 -X warn_default_encoding -W error::EncodingWarning -W error::DeprecationWarning -m coverage run -m unittest discover -s tests -v",
     "python3 -m coverage report",
     "python3 -m unittest discover -s tests -q",
     "python3 -m vulture scripts tests --min-confidence 60",
@@ -98,6 +99,7 @@ class WorkflowContractTests(unittest.TestCase):
         "scripts/sync_vorobey_hackerpolice.py",
         "scripts/python_version_check.py",
         "scripts/snapshot_review.py",
+        "scripts/snapshot_git.py",
     )
 
     def workflow_files(self) -> list[Path]:
@@ -835,7 +837,10 @@ class WorkflowContractTests(unittest.TestCase):
             if name == self.REVIEW_STEP_NAME:
                 # The command step also needs credentials before it reads the
                 # reviewed snapshot out of Git.
-                self.assertLess(step.index("gh auth setup-git"), step.index('git show "$latest_sha:$SNAPSHOT"'))
+                self.assertLess(
+                    step.index("gh auth setup-git"),
+                    step.index('python3 scripts/snapshot_git.py --revision "$latest_sha"'),
+                )
 
     def test_the_second_test_pass_actually_ticks_the_clock(self):
         """Verify that the second test step enables ticking-clock mode.
@@ -871,6 +876,15 @@ class WorkflowContractTests(unittest.TestCase):
 
     def test_the_pull_request_targets_the_default_branch_explicitly(self):
         self.assertIn("base: ${{ env.BASE_BRANCH }}", self.workflow)
+
+    def test_the_pull_request_action_pins_both_git_identities_to_the_bot(self):
+        block = self.workflow.split("uses: peter-evans/create-pull-request@", 1)[1].split("\n      - ", 1)[0]
+        identity = "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+        # The action otherwise defaults author to the human workflow actor.
+        # Keep both fields explicit so the strict server-identity guard does not
+        # reject every normally published bot PR or accept a human commit.
+        self.assertIn(f'author: "{identity}"', block)
+        self.assertIn(f'committer: "{identity}"', block)
 
     def test_the_python_version_writer_only_runs_from_the_default_branch(self):
         """A dispatch from a non-default ref must not run branch-controlled writer code.
@@ -1191,6 +1205,69 @@ class WorkflowContractTests(unittest.TestCase):
                 f"{sorted(set(call.flags) - declared)}",
             )
 
+    def test_repository_data_symlinks_are_rejected_before_sync(self):
+        """The write-capable job must not follow repository-controlled links."""
+        sync = self.jobs()["sync"]
+        step = next(
+            (
+                part
+                for part in sync.split("\n      - ")
+                if part.startswith("name: Reject symlinked repository data paths")
+            ),
+            None,
+        )
+        self.assertIsNotNone(step, "the sync needs a repository-path symlink boundary before it reads data")
+        assert step is not None
+        self.assertLess(
+            sync.index("Reject symlinked repository data paths"), sync.index("Stop for review when the snapshot")
+        )
+        script = textwrap.dedent(step.split("        run: |\n", 1)[1])
+
+        for kind in ("regular", "database-link", "parent-link", "inside-link"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                workspace = root / "workspace"
+                outside = root / "outside"
+                (workspace / "snapshot").mkdir(parents=True)
+                outside.mkdir()
+                database = workspace / "playerlist.garou3299.json"
+                snapshot = workspace / "snapshot/playerlist.vorobey-hackerpolice.json"
+                database.write_text("database\n", encoding="utf-8")
+                snapshot.write_text("snapshot\n", encoding="utf-8")
+                if kind == "database-link":
+                    target = outside / "database.json"
+                    target.write_text("outside\n", encoding="utf-8")
+                    database.unlink()
+                    database.symlink_to(target)
+                elif kind == "inside-link":
+                    target = workspace / "actual-database.json"
+                    target.write_text("inside\n", encoding="utf-8")
+                    database.unlink()
+                    database.symlink_to(target)
+                elif kind == "parent-link":
+                    snapshot.unlink()
+                    (workspace / "snapshot").rmdir()
+                    (workspace / "snapshot").symlink_to(outside, target_is_directory=True)
+                env = {
+                    **os.environ,
+                    "GITHUB_WORKSPACE": str(workspace),
+                    "DATABASE": "playerlist.garou3299.json",
+                    "SNAPSHOT": "snapshot/playerlist.vorobey-hackerpolice.json",
+                }
+                result = subprocess.run(
+                    ["bash", "-c", script],
+                    cwd=workspace,
+                    env=env,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                )
+                if kind == "regular":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0, f"{kind} was not rejected")
+
     def test_a_human_snapshot_edit_pauses_files_a_review_and_closes_the_bot_pull_request(self):
         """A maintainer edit stops the sync before the baseline is used.
 
@@ -1204,8 +1281,10 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("PUSH_BEFORE: ${{ github.event.before }}", step)
         self.assertIn("PUSH_AFTER: ${{ github.sha }}", step)
         self.assertIn("gh auth setup-git --hostname github.com", step)
+        changed_branch = step.index('elif [[ "$changed" == "true" && "$GITHUB_EVENT_NAME" == "push" ]]; then')
         self.assertLess(
-            step.index("gh auth setup-git"), step.index('git fetch --no-tags --filter=blob:none "${unshallow[@]}"')
+            step.index("gh auth setup-git"),
+            step.index("if ! history=$(snapshot_history_state)", changed_branch),
         )
         self.assertIn('git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"', step)
         self.assertIn('git diff --quiet "$PUSH_AFTER" HEAD -- "$SNAPSHOT"', step)
@@ -1248,7 +1327,8 @@ class WorkflowContractTests(unittest.TestCase):
         issue for every event except the command run itself.
         """
         step = self.guard_step()
-        self.assertIn('gh issue list --repo "$REPOSITORY" --state open --limit 500 --json number,title,body', step)
+        self.assertIn('list_review_issues open "$RUNNER_TEMP/review-issues.json"', step)
+        self.assertIn("gh api --paginate", step)
         self.assertIn("python3 scripts/snapshot_review.py select-issue", step)
         self.assertIn("python3 scripts/snapshot_review.py parse-marker", step)
         self.assertIn("The snapshot needs no review.", step)
@@ -1268,6 +1348,384 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn("can't verify this change", step)
         self.assertIn("unverifiable", step)
 
+    def test_bot_push_origin_requires_server_side_commit_identity(self):
+        """A forged Git author cannot take the verified-bot early exit."""
+        guard = self.guard_step()
+        function = (
+            "push_origin() {" + guard.split("push_origin() {", 1)[1].split("\n          }", 1)[0] + "\n          }"
+        )
+        evidence = json.dumps(
+            {
+                "commits": 1,
+                "merges_touching": 0,
+                "touching": [
+                    {
+                        "sha": "c" * 40,
+                        "name": snapshot_review.BOT_AUTHOR_NAME,
+                        "email": snapshot_review.BOT_AUTHOR_EMAIL,
+                    }
+                ],
+            }
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            for server_status, expected in ((0, "bot"), (1, "unverifiable")):
+                with self.subTest(server_status=server_status):
+                    runner = Path(temporary) / str(server_status)
+                    runner.mkdir()
+                    result = runner / "result"
+                    script = f"""
+{function}
+push_reason_file="$RUNNER_TEMP/push-origin-reason"
+push_verified=true
+PUSH_BEFORE="$BEFORE"
+PUSH_AFTER="$AFTER"
+merged_bot_pull_matches_head() {{ return 1; }}
+github_evidence_is_verified_bot() {{ return "$SERVER_STATUS"; }}
+python3() {{
+  case " $* " in
+    *" git-evidence "*) printf '%s\\n' "$EVIDENCE" ;;
+    *" classify-push "*) printf 'origin=bot\\n' ;;
+    *) command "$REAL_PYTHON" "$@" ;;
+  esac
+}}
+field() {{ printf '%s\\n' "$1" | sed -n "s/^$2=//p" | head -n 1; }}
+origin=$(push_origin)
+printf '%s\\n' "$origin" > "$RESULT"
+"""
+                    env = {
+                        **os.environ,
+                        "BEFORE": "a" * 40,
+                        "AFTER": "b" * 40,
+                        "EVIDENCE": evidence,
+                        "REAL_PYTHON": sys.executable,
+                        "RESULT": str(result),
+                        "RUNNER_TEMP": str(runner),
+                        "SERVER_STATUS": str(server_status),
+                        "REPOSITORY": "example/repo",
+                        "SNAPSHOT": "snapshot/playerlist.vorobey-hackerpolice.json",
+                    }
+                    completed = subprocess.run(
+                        ["bash", "-c", script],
+                        cwd=self.root,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        timeout=30,
+                    )
+                    self.assertEqual(completed.returncode, 0, completed.stderr)
+                    self.assertEqual(result.read_text(encoding="utf-8").strip(), expected)
+
+    def test_changed_push_checks_snapshot_ancestry_before_a_bot_exit(self):
+        guard = self.guard_step()
+        changed = guard.split('elif [[ "$changed" == "true" && "$GITHUB_EVENT_NAME" == "push" ]]; then', 1)[1]
+        changed = changed.split("\n          else\n", 1)[0]
+        self.assertIn("snapshot_history_state", changed)
+        self.assertIn("snapshot_ancestry_state", guard)
+        self.assertIn("accepted_review_sha", guard)
+        self.assertNotIn("origin=$(push_origin)", changed)
+
+    def test_ancestry_walk_requires_server_identity_for_every_commit(self):
+        guard = self.guard_step()
+        self.assertIn("github_commit_identity", guard)
+        self.assertIn("github_commit_is_verified_bot", guard)
+        self.assertIn("merges_touching", guard)
+        self.assertIn("--max-count=101", guard)
+        self.assertIn('field "$marked" resolved', guard)
+
+    def test_ancestry_walk_rejects_a_later_bot_commit_after_a_human_edit(self):
+        """A later bot push cannot hide an earlier unreviewed snapshot edit."""
+        guard = self.guard_step()
+
+        def extract(name: str) -> str:
+            start = guard.index(f"          {name}() {{")
+            end = guard.index("\n          }", start) + len("\n          }")
+            return guard[start:end]
+
+        ancestry = extract("snapshot_ancestry_state")
+        absent = extract("restore_snapshot_absent")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=repo, check=True)
+            (repo / "snapshot.json").write_text('{"players": []}\\n', encoding="utf-8")
+            subprocess.run(["git", "add", "snapshot.json"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "base"], cwd=repo, check=True)
+            base = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True, encoding="utf-8").strip()
+
+            def commit(message: str, content: str) -> str:
+                (repo / "snapshot.json").write_text(content, encoding="utf-8")
+                subprocess.run(["git", "add", "snapshot.json"], cwd=repo, check=True)
+                subprocess.run(["git", "commit", "-qm", message], cwd=repo, check=True)
+                return subprocess.check_output(
+                    ["git", "rev-parse", "HEAD"], cwd=repo, text=True, encoding="utf-8"
+                ).strip()
+
+            human = commit("human", '{"players": [{"steamid": "[U:1:1]"}]}\\n')
+            bot = commit("bot", '{"players": [{"steamid": "[U:1:2]"}]}\\n')
+            script = f"""
+set -euo pipefail
+sha_pattern='^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'
+SNAPSHOT=snapshot.json
+RUNNER_TEMP={root / "runner"}
+mkdir -p "$RUNNER_TEMP"
+git() {{ if [[ "$1" == fetch ]]; then return 0; fi; command git "$@"; }}
+github_commit_identity() {{
+  if [[ "$1" == "$BOT_SHA" ]]; then printf 'bot\\n';
+  elif [[ "$1" == "$HUMAN_SHA" ]]; then printf 'human\\n';
+  else printf 'bot\\n'; fi
+}}
+merged_bot_pull_matches_head() {{ return 1; }}
+{absent}
+{ancestry}
+printf 'later-bot='; snapshot_ancestry_state '' HEAD
+printf 'approved-ancestor='; snapshot_ancestry_state "$HUMAN_SHA" HEAD
+"""
+            result = subprocess.run(
+                ["bash", "-c", script],
+                cwd=repo,
+                env={**os.environ, "BOT_SHA": bot, "HUMAN_SHA": human},
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            later, approved = result.stdout.splitlines()
+            later_fields = later.removeprefix("later-bot=").split("\t")
+            approved_fields = approved.removeprefix("approved-ancestor=").split("\t")
+            self.assertEqual(later_fields[0], "human")
+            self.assertEqual(later_fields[1], bot)
+            self.assertEqual(later_fields[2], base, "the review must restore before the human edit")
+            self.assertEqual(approved_fields, ["accounted", bot, human])
+
+    def test_ancestry_walk_rejects_unknown_identity_on_a_verified_merge(self):
+        """A PR relation does not erase the need to identify a merge commit."""
+        guard = self.guard_step()
+
+        def extract(name: str) -> str:
+            start = guard.index(f"          {name}() {{")
+            end = guard.index("\n          }", start) + len("\n          }")
+            return guard[start:end]
+
+        ancestry = extract("snapshot_ancestry_state")
+        absent = extract("restore_snapshot_absent")
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            repo.mkdir()
+
+            def git(*args: str) -> str:
+                result = subprocess.run(
+                    ["git", *args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+
+            git("init", "-q")
+            git("config", "user.name", "Test")
+            git("config", "user.email", "test@example.invalid")
+            (repo / "snapshot.json").write_text('{"players": []}\\n', encoding="utf-8")
+            git("add", "snapshot.json")
+            git("commit", "-qm", "base")
+            base = git("rev-parse", "HEAD")
+            (repo / "accepted").write_text("accepted\\n", encoding="utf-8")
+            git("add", "accepted")
+            git("commit", "-qm", "accepted")
+            accepted = git("rev-parse", "HEAD")
+            git("checkout", "-qb", "side", base)
+            (repo / "snapshot.json").write_text('{"players": [{"steamid": "[U:1:2]"}]}\\n', encoding="utf-8")
+            git("add", "snapshot.json")
+            git("commit", "-qm", "side")
+            side = git("rev-parse", "HEAD")
+            git("checkout", "-q", "master")
+            (repo / "main").write_text("main\\n", encoding="utf-8")
+            git("add", "main")
+            git("commit", "-qm", "main")
+            git("merge", "--no-ff", "side", "-m", "merge")
+            merge = git("rev-parse", "HEAD")
+            script = f"""
+set -euo pipefail
+sha_pattern='^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'
+SNAPSHOT=snapshot.json
+RUNNER_TEMP={root / "runner"}
+mkdir -p "$RUNNER_TEMP"
+git() {{ if [[ "$1" == fetch ]]; then return 0; fi; command git "$@"; }}
+github_commit_identity() {{
+  case "$1" in
+    "$MERGE_SHA") printf '%s\\n' "$MERGE_IDENTITY" ;;
+    "$SIDE_SHA") printf '%s\\n' "$SIDE_IDENTITY" ;;
+    *) printf 'bot\\n' ;;
+  esac
+}}
+merged_bot_pull_matches_head() {{ [[ "$VERIFIED_MERGE" == true ]]; }}
+{absent}
+{ancestry}
+snapshot_ancestry_state "$ACCEPTED_SHA" HEAD
+"""
+            cases = (
+                ("human", "human", True, "human"),
+                ("bot", "human", True, "accounted"),
+                ("bot", "unverifiable", True, "unverifiable"),
+                ("bot", "bot", False, "unverifiable"),
+            )
+            for side_identity, merge_identity, verified, expected in cases:
+                with self.subTest(
+                    side_identity=side_identity,
+                    merge_identity=merge_identity,
+                    verified=verified,
+                ):
+                    result = subprocess.run(
+                        ["bash", "-c", script],
+                        cwd=repo,
+                        env={
+                            **os.environ,
+                            "ACCEPTED_SHA": accepted,
+                            "MERGE_SHA": merge,
+                            "SIDE_SHA": side,
+                            "MERGE_IDENTITY": merge_identity,
+                            "SIDE_IDENTITY": side_identity,
+                            "VERIFIED_MERGE": str(verified).lower(),
+                        },
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        timeout=30,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    fields = result.stdout.strip().split("\t")
+                    self.assertEqual(fields[0], expected)
+                    if expected == "accounted":
+                        self.assertEqual(fields[2], accepted)
+
+    def test_server_identity_helper_distinguishes_human_and_unknown(self):
+        guard = self.guard_step()
+        start = guard.index("          github_commit_identity() {")
+        end = guard.index("\n          }", start) + len("\n          }")
+        identity = guard[start:end]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / "bin"
+            binary.mkdir()
+            shas = {name: name * 40 for name in "abc"}
+            responses = {
+                shas["a"]: {
+                    "sha": shas["a"],
+                    "author_login": "github-actions[bot]",
+                    "author_type": "Bot",
+                    "committer_login": "github-actions[bot]",
+                    "committer_type": "Bot",
+                },
+                shas["b"]: {
+                    "sha": shas["b"],
+                    "author_login": "owner",
+                    "author_type": "User",
+                    "committer_login": "github-actions[bot]",
+                    "committer_type": "Bot",
+                },
+                shas["c"]: {"sha": shas["c"], "author_login": "", "author_type": ""},
+            }
+            fake_gh = binary / "gh"
+            fake_gh.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "url = next(arg for arg in sys.argv if '/commits/' in arg)\n"
+                "sha = url.rsplit('/', 1)[-1]\n"
+                f"responses = {responses!r}\n"
+                "if sha not in responses:\n"
+                "    sys.exit(1)\n"
+                "print(json.dumps(responses[sha]))\n",
+                encoding="utf-8",
+            )
+            fake_gh.chmod(0o755)
+            script = f"""
+set -euo pipefail
+sha_pattern='^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'
+REPOSITORY=example/repo
+RUNNER_TEMP={root}
+{identity}
+printf 'bot='; github_commit_identity {shas["a"]}
+printf 'human='; github_commit_identity {shas["b"]}
+printf 'missing='; github_commit_identity {shas["c"]}
+printf 'failure='; github_commit_identity {"d" * 40}
+"""
+            result = subprocess.run(
+                ["bash", "-c", script],
+                env={**os.environ, "PATH": f"{binary}{os.pathsep}{os.environ['PATH']}"},
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                result.stdout.splitlines(),
+                ["bot=bot", "human=human", "missing=unverifiable", "failure=unverifiable"],
+            )
+
+    def test_accepted_review_requires_a_verified_resolution(self):
+        guard = self.guard_step()
+        start = guard.index("          accepted_review_sha() {")
+        end = guard.index("\n          }", start) + len("\n          }")
+        helper = guard[start:end]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "closed-issues.json").write_text("[]", encoding="utf-8")
+            (root / "closed-timelines").mkdir()
+            script = f"""
+set -euo pipefail
+sha_pattern='^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'
+RUNNER_TEMP={root}
+field() {{ printf '%s\\n' "$1" | sed -n "s/^$2=//p" | head -n 1; }}
+python3() {{
+  case " $* " in
+    *" select-issue "*) printf 'found=%s\\nissue_number=42\\n' "$FOUND" ;;
+    *" parse-marker "*) printf 'latest_sha=%s\\nresolved=%s\\n' "$LATEST" "$RESOLUTION" ;;
+    *) return 2 ;;
+  esac
+}}
+{helper}
+accepted_review_sha
+"""
+
+            def run(found: str, resolution: str, latest: str) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    ["bash", "-c", script],
+                    env={**os.environ, "FOUND": found, "RESOLUTION": resolution, "LATEST": latest},
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                )
+
+            empty = run("false", "", "")
+            self.assertEqual(empty.returncode, 0, empty.stderr)
+            self.assertEqual(empty.stdout, "\n")
+            valid = run("true", "approved", "b" * 40)
+            self.assertEqual(valid.returncode, 0, valid.stderr)
+            self.assertEqual(valid.stdout, "b" * 40 + "\n")
+            for found, resolution, latest in (
+                ("garbage", "approved", "b" * 40),
+                ("true", "", "b" * 40),
+                ("true", "approved", "not-a-sha"),
+            ):
+                with self.subTest(found=found, resolution=resolution, latest=latest):
+                    result = run(found, resolution, latest)
+                    self.assertNotEqual(result.returncode, 0)
+
+    def test_history_bot_origin_requires_server_side_commit_identity(self):
+        """The scheduled history path must not trust a forged Git author either."""
+        helper = self.history_helper()
+        self.assertIn('github_commit_is_verified_bot "$history_after"', helper)
+
     def test_an_exact_manual_restore_resolves_the_review_without_a_command(self):
         """Undoing the edit by hand is a decision, so act on it instead of asking.
 
@@ -1276,7 +1734,8 @@ class WorkflowContractTests(unittest.TestCase):
         """
         step = self.guard_step()
         self.assertIn("python3 scripts/snapshot_review.py check-manual-restore", step)
-        self.assertIn("render-comment --kind manual_restore", step)
+        self.assertIn("render-resolution-comment", step)
+        self.assertIn("--decision undone", step)
         self.assertIn('gh issue comment "$issue_number" --repo "$REPOSITORY"', step)
         self.assertIn('gh issue close "$issue_number" --repo "$REPOSITORY"', step)
         self.assertIn("This run continues with a fresh sync.", step)
@@ -1289,8 +1748,9 @@ class WorkflowContractTests(unittest.TestCase):
         offered as a pull request and the bot stays paused until it is merged.
         """
         step = self.review_step()
-        self.assertIn('git show "$restore_sha:$SNAPSHOT" > "$RUNNER_TEMP/restore-snapshot.json"', step)
-        self.assertIn('cp -- "$RUNNER_TEMP/restore-snapshot.json" "$SNAPSHOT"', step)
+        self.assertIn('python3 scripts/snapshot_git.py --revision "$restore_sha" --snapshot "$SNAPSHOT"', step)
+        self.assertIn('--output "$SNAPSHOT"', step)
+        self.assertNotIn('cp -- "$RUNNER_TEMP/restore-snapshot.json" "$SNAPSHOT"', step)
         self.assertIn('git add -- "$SNAPSHOT"', step)
         self.assertNotIn('"$DATABASE"', step, "a snapshot restore must not rewrite the database")
         self.assertIn('git push origin "HEAD:$BASE_BRANCH"', step)
@@ -1300,7 +1760,8 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('git push --force-with-lease="refs/heads/$RESTORE_BRANCH:$expected"', step)
         self.assertIn('gh pr create --repo "$REPOSITORY" --base "$BASE_BRANCH" --head "$RESTORE_BRANCH"', step)
         self.assertIn('reply restore_pr "" "$pr_url"', step)
-        self.assertIn('reply restored "" ""', step)
+        self.assertIn("resolve_and_close restored", step)
+        self.assertIn("render-resolution-comment", step)
         self.assertIn("render-comment --kind restore_body", step)
         self.assertIn('gh issue close "$ISSUE_NUMBER" --repo "$REPOSITORY"', step)
         self.assertLess(step.index("gh auth setup-git"), step.index("git push"))
@@ -1319,7 +1780,9 @@ class WorkflowContractTests(unittest.TestCase):
         self.assertIn('--author "$COMMENT_AUTHOR"', step)
         self.assertIn('--current "$SNAPSHOT"', step)
         self.assertIn('--latest "$RUNNER_TEMP/issue-snapshot.json"', step)
-        self.assertIn('git show "$latest_sha:$SNAPSHOT" > "$RUNNER_TEMP/issue-snapshot.json"', step)
+        self.assertIn('python3 scripts/snapshot_git.py --revision "$latest_sha" --snapshot "$SNAPSHOT"', step)
+        self.assertIn('--output "$RUNNER_TEMP/issue-snapshot.json"', step)
+        self.assertNotIn('git show "$latest_sha:$SNAPSHOT"', step)
         for decision in ("unauthorized", "both", "stale", "not_alone", "unreadable_approve", "no_command"):
             self.assertIn(decision, step, f"the workflow ignores the {decision} decision")
         self.assertIn(
@@ -1338,7 +1801,8 @@ class WorkflowContractTests(unittest.TestCase):
         retire the original restore point.
         """
         guard = self.guard_step()
-        self.assertIn("--state closed --limit 500", guard)
+        self.assertIn('list_review_issues closed "$RUNNER_TEMP/closed-issues.json"', guard)
+        self.assertIn("gh api --paginate", guard)
         self.assertIn("python3 scripts/snapshot_review.py select-issue --newest --unresolved-only", guard)
         self.assertIn('! review_is_moot "$closed_marked" "$RUNNER_TEMP/issue-snapshot.json"', guard)
         self.assertIn("render-comment --kind reopened", guard)
@@ -1348,25 +1812,204 @@ class WorkflowContractTests(unittest.TestCase):
         # A reopened review is treated as still open for the rest of the step.
         self.assertIn("issue_found=true", guard.split("gh issue reopen", 1)[1][:600])
 
-    def test_issue_listings_are_never_left_to_the_tool_default(self):
-        """`gh issue list` returns 30 issues unless told otherwise.
+    def test_closed_review_lookup_failures_pause_instead_of_taking_bot_exit(self):
+        """An unknown closed review is not an empty review list.
 
-        Both review lookups depend on seeing *the* review issue, whatever else the
-        repository has open. A default cap would silently read as "no review
-        pending" the day the repo grows past it, which is the one failure this
-        safeguard exists to prevent.
+        The extracted block is the workflow's real closed-review branch. Each
+        failure mode is paired with the later bot-update exit so a skipped
+        failure cannot look like a successful sync. The empty-list control must
+        still take that normal exit.
         """
         guard = self.guard_step()
-        self.assertIn("--state open --limit 500 --json number,title,body", guard)
-        self.assertIn("--state closed --limit 500 --json number,title,body", guard)
-        # Every listing carries the explicit cap; none may rely on the default.
-        listings = [line for line in guard.splitlines() if "gh issue list" in line]
-        self.assertEqual(len(listings), 3, "the guard files, reopens, and re-checks reviews")
-        for line in listings:
-            self.assertIn("--limit 500", line)
+        start = guard.index(
+            '          if [[ "$issue_found" != "true" ]]; then', guard.index("Closing the review issue by hand")
+        )
+        end = guard.index("\n          restore_sha=", start)
+        closed_block = guard[start:end]
+        pagination_helper = (
+            "list_review_issues() {"
+            + guard.split("list_review_issues() {", 1)[1].split("\n          }", 1)[0]
+            + "\n          }"
+        )
+        timeline_helper = (
+            "fetch_review_timelines() {"
+            + guard.split("fetch_review_timelines() {", 1)[1].split("\n          }", 1)[0]
+            + "\n          }"
+        )
+        valid_list = json.dumps(
+            [
+                {
+                    "number": 42,
+                    "title": snapshot_review.ISSUE_TITLE,
+                    "body": snapshot_review.render_marker("a" * 40, "b" * 40),
+                    "author": snapshot_review.BOT_AUTHOR_NAME,
+                    "user": {"login": snapshot_review.BOT_AUTHOR_NAME, "type": "Bot"},
+                }
+            ]
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            for mode in ("list", "select", "parse", "timeline", "empty"):
+                with self.subTest(mode=mode):
+                    runner = Path(temporary) / mode
+                    runner.mkdir()
+                    result_file = runner / "result"
+                    script = f"""
+{pagination_helper}
+{timeline_helper}
+gh() {{
+  if [[ "$*" == *"/timeline"* ]]; then
+    if [[ "$MODE" == timeline ]]; then return 1; fi
+    printf '%s\\n' "[]"
+    return
+  fi
+  if [[ "$MODE" == list ]]; then return 1; fi
+  if [[ "$MODE" == select ]]; then printf '{{}}\\n'; else printf '%s\\n' "$CLOSED_JSON"; fi
+}}
+python3() {{
+  if [[ "$MODE" == parse && "$*" == *parse-marker* ]]; then return 2; fi
+  command "$REAL_PYTHON" "$@"
+}}
+pause_run() {{ printf 'paused:%s\\n' "$1" >> "$RESULT"; exit 1; }}
+field() {{ printf '%s\\n' "$1" | sed -n "s/^$2=//p" | head -n 1; }}
+push_origin() {{ printf 'bot\\n'; }}
+issue_found=false
+changed=true
+GITHUB_EVENT_NAME=push
+{closed_block}
+if [[ "$issue_found" != "true" && "$changed" == "true" ]]; then
+  origin=$(push_origin)
+  if [[ "$origin" == "bot" ]]; then exit 0; fi
+fi
+printf 'unhandled\\n' >> "$RESULT"
+exit 3
+"""
+                    env = {
+                        **os.environ,
+                        "MODE": mode,
+                        "CLOSED_JSON": valid_list
+                        if mode in {"parse", "timeline"}
+                        else ("{}" if mode == "select" else "[]"),
+                        "REAL_PYTHON": sys.executable,
+                        "RESULT": str(result_file),
+                        "RUNNER_TEMP": str(runner),
+                        "REPOSITORY": "example/repo",
+                        "SNAPSHOT": "snapshot/playerlist.vorobey-hackerpolice.json",
+                    }
+                    result = subprocess.run(
+                        ["bash", "-c", script],
+                        cwd=self.root,
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        encoding="utf-8",
+                        timeout=30,
+                    )
+                    if mode == "empty":
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    else:
+                        self.assertNotEqual(result.returncode, 0, f"{mode} failure took the bot-update exit")
+                        self.assertIn("paused:", result_file.read_text(encoding="utf-8"))
+
+    def test_review_lookup_paginates_beyond_the_old_issue_cap(self):
+        """A review at position 501 must remain visible to the selector."""
+        guard = self.guard_step()
+        self.assertIn("list_review_issues() {", guard, "review lookups need complete pagination")
+        function = (
+            "list_review_issues() {"
+            + guard.split("list_review_issues() {", 1)[1].split("\n          }", 1)[0]
+            + "\n          }"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / "bin"
+            binary.mkdir()
+            fake_gh = binary / "gh"
+            fake_gh.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                "if '--paginate' not in sys.argv or 'per_page=100' not in ' '.join(sys.argv):\n"
+                "    sys.exit(2)\n"
+                "ordinary = [{'number': n, 'title': 'ordinary', 'body': ''} for n in range(1, 501)]\n"
+                "review = {'number': 501, 'title': 'Snapshot changed — review required', 'body': 'pending', 'user': {'login': 'github-actions[bot]', 'type': 'Bot'}}\n"
+                "print(json.dumps(ordinary[:100]))\n"
+                "print(json.dumps(ordinary[100:] + [review]))\n",
+                encoding="utf-8",
+            )
+            fake_gh.chmod(0o755)
+            destination = root / "issues.json"
+            env = {
+                **os.environ,
+                "PATH": f"{binary}{os.pathsep}{os.environ['PATH']}",
+                "REPOSITORY": "example/repo",
+            }
+            result = subprocess.run(
+                ["bash", "-c", function + '\nlist_review_issues open "$1"\n', "bash", str(destination)],
+                cwd=self.root,
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            selected = subprocess.run(
+                [
+                    sys.executable,
+                    "scripts/snapshot_review.py",
+                    "select-issue",
+                    "--list-file",
+                    str(destination),
+                    "--output",
+                    str(root / "body.md"),
+                ],
+                cwd=self.root,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+            self.assertEqual(selected.returncode, 0, selected.stderr)
+            self.assertIn("found=true", selected.stdout)
+            self.assertIn("issue_number=501", selected.stdout)
+
+    def test_issue_listings_are_never_left_to_the_tool_default(self):
+        """Every review lookup paginates instead of using a bounded list.
+
+        Both review lookups depend on seeing *the* review issue, whatever else the
+        repository has open. A default cap or a bounded newest-first list could
+        silently read as "no review pending" after the repository grows.
+        """
+        guard = self.guard_step()
+        self.assertEqual(guard.count("list_review_issues open"), 1)
+        self.assertEqual(guard.count("list_review_issues closed"), 2)
+        self.assertIn("gh api --paginate", guard)
+        self.assertIn("per_page=100", guard)
+        self.assertIn("author: .user.login", guard, "review listings must retain the server-provided creator")
+        self.assertNotIn("gh issue list", guard)
+        self.assertNotIn("--limit 500", guard)
         # Searching is deliberately avoided: a freshly filed issue may not yet appear
         # in search results, and a miss would un-pause the bot.
-        self.assertNotIn('gh issue list --repo "$REPOSITORY" --search', guard)
+        self.assertNotIn("--search", guard)
+
+    def test_text_subprocesses_use_explicit_utf8(self):
+        """Keep text-mode subprocesses deterministic under encoding warnings."""
+        tree = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+        missing = []
+        for node in ast.walk(tree):
+            if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "run"):
+                continue
+            keywords = {keyword.arg: keyword.value for keyword in node.keywords}
+            text = keywords.get("text")
+            if not (isinstance(text, ast.Constant) and text.value is True):
+                continue
+            encoding = keywords.get("encoding")
+            if not (
+                isinstance(encoding, ast.Constant)
+                and isinstance(encoding.value, str)
+                and encoding.value.lower().replace("_", "-") == "utf-8"
+            ):
+                missing.append(node.lineno)
+        self.assertEqual(missing, [], f"text-mode subprocesses need explicit UTF-8: {missing}")
 
     def test_an_unreadable_closed_review_reopens_instead_of_resuming(self):
         """Not knowing the state must never read as approval.
@@ -1429,7 +2072,9 @@ class WorkflowContractTests(unittest.TestCase):
         step = self.guard_step()
         helper = step.split("restore_snapshot_absent() {", 1)[1].split(chr(10) + "          }", 1)[0]
         self.assertIn('git cat-file -e "$sha^{commit}" 2>/dev/null || return 1', helper)
-        self.assertIn('! git cat-file -e "$sha:$SNAPSHOT" 2>/dev/null', helper)
+        self.assertIn('entry=$(git ls-tree "$sha" -- "$SNAPSHOT" 2>/dev/null)', helper)
+        self.assertIn('[[ -z "$entry" ]]', helper)
+        self.assertNotIn('! git cat-file -e "$sha:$SNAPSHOT"', helper)
         self.assertIn('if [[ "$restore_sha" =~ $sha_pattern ]] && ! restore_snapshot_absent "$restore_sha"; then', step)
         self.assertIn("compare_extra+=(--previous-unavailable)", step)
         self.assertIn('"${compare_extra[@]}"', step)
@@ -1471,6 +2116,7 @@ class WorkflowContractTests(unittest.TestCase):
         helper = self.history_helper()
         self.assertIn('git fetch --no-tags --depth=1 origin "$history_after"', helper)
         self.assertIn('snapshot_at "$history_after" "$history"', helper)
+        self.assertIn("parents: .parents", helper, "merge parents must reach the history classifier")
         self.assertIn('cmp -s "$history" "$SNAPSHOT" || status=$?', helper)
         self.assertIn('if [[ "$status" != 0 ]]; then', helper)
         self.assertIn('if [[ ! "$history_after" =~ $sha_pattern ]]; then', helper)
@@ -1534,6 +2180,27 @@ class WorkflowContractTests(unittest.TestCase):
         )
         guard = self.guard_step()
         self.assertIn("--decision undone", guard)
+
+    def test_closed_review_resolution_requires_server_timeline_evidence(self):
+        guard = self.guard_step()
+        self.assertIn("fetch_review_timelines", guard)
+        self.assertIn("/timeline", guard)
+        self.assertIn("--timeline-dir", guard)
+        self.assertIn("--resolved-only", guard)
+        self.assertIn("actor: {login: .actor.login, type: .actor.type}", guard)
+
+    def test_resolution_comment_binds_the_exact_state_marker(self):
+        review = self.review_step()
+        self.assertIn("render-resolution-comment", review)
+        self.assertIn('--decision "$decision"', review)
+        self.assertIn("gh issue comment", review)
+
+    def test_review_commands_require_a_bot_created_issue(self):
+        """A direct comment must not authorize a human-created look-alike issue."""
+        review = self.review_step()
+        self.assertIn('gh api "repos/$REPOSITORY/issues/$ISSUE_NUMBER"', review)
+        self.assertIn(".user.login", review)
+        self.assertIn('[[ "$issue_author" != "github-actions[bot]" ]]', review)
 
     def test_the_review_commands_arrive_only_through_the_comment_trigger(self):
         """The workflow must listen for the replies it claims to honor."""
@@ -2315,11 +2982,10 @@ class RepositoryDataTests(unittest.TestCase):
         keep.
         """
         workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
-        push = workflow[workflow.index("push_origin() {") : workflow.index("snapshot_history_state() {")]
-        self.assertIn("scripts/snapshot_review.py git-evidence", push)
-        self.assertIn('--git-evidence "$RUNNER_TEMP/git-evidence.json"', push)
-        self.assertLess(push.index("git-evidence"), push.index("classify-push"))
-        self.assertNotIn("--event-file", push)
+        ancestry = workflow[workflow.index("snapshot_ancestry_state() {") : workflow.index("push_origin() {")]
+        self.assertIn("git log --topo-order --full-history --max-count=101 --format='%H %P'", ancestry)
+        self.assertIn("github_commit_identity", ancestry)
+        self.assertNotIn("--event-file", ancestry)
         self.assertNotIn("EVENT_PATH", workflow)
         self.assertNotIn("--snapshot-in-push", workflow)
         self.assertNotIn("snapshot_in_push", workflow)
@@ -2331,21 +2997,19 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertIn("unshallow=(--unshallow)", workflow)
         self.assertLess(
             workflow.index('git fetch --no-tags --filter=blob:none "${unshallow[@]}"'),
-            workflow.index("origin=$(push_origin)"),
+            workflow.index("if ! history=$(snapshot_history_state)"),
         )
         # The answer about the whole push's snapshot diff still decides whether the
         # push path runs at all.
         self.assertIn('git diff --quiet "$PUSH_BEFORE" "$PUSH_AFTER" -- "$SNAPSHOT"', workflow)
 
     def test_the_origin_reason_reaches_the_issue_body(self):
-        """``push_origin`` runs in a command substitution, so a variable it sets is lost.
-
-        The reason must travel through the file the function writes and be read
-        back by the caller, then passed to the body renderer. A refactor that
-        switches back to an assignment would silently drop every reason.
-        """
+        """The ancestry refusal reason must reach the review body renderer."""
         workflow = (self.ROOT / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(encoding="utf-8")
-        self.assertIn('origin=$(push_origin)\n            origin_reason=$(<"$push_reason_file")', workflow)
+        self.assertIn(
+            'origin_reason="snapshot ancestry contains a change not accounted for by a verified bot update or review"',
+            workflow,
+        )
         self.assertIn('--origin-reason "$origin_reason" ' + "\\", workflow)
 
     def test_publishing_steps_stage_only_the_two_data_files(self):
@@ -2617,6 +3281,13 @@ class RepositoryDataTests(unittest.TestCase):
         self.assertNotIn("name: Apply the upgrade", check, "a second network-backed decision can drift")
         self.assertLess(check.index(decision), check.index("name: Run the real sync on the CURRENT version"))
 
+    def test_python_upgrade_avoids_version_specific_interpreter_apis(self):
+        """The upgrade workflow must not depend on one interpreter's internals."""
+        for name in ("sync-vorobey-hackerpolice.yml", "python-version-check.yml"):
+            path = self.ROOT / ".github" / "workflows" / name
+            with self.subTest(workflow=name):
+                self.assertNotIn("sys.version_info", path.read_text(encoding="utf-8"))
+
     def test_python_upgrade_runs_the_full_ci_gate_on_the_proposed_version(self):
         """Do not rely on a PR event to test the interpreter that will be proposed.
 
@@ -2870,6 +3541,257 @@ class PublishingFallbackTests(unittest.TestCase):
                 self.assertIn("compare/main...", summary.read_text(encoding="utf-8"))
                 self.assertEqual(git(checkout, "branch", "--show-current"), branch)
                 self.assertEqual(git(checkout, "worktree", "list", "--porcelain").count("worktree "), 1)
+
+
+class RestorePointShellTests(unittest.TestCase):
+    """Distinguish an absent snapshot path from an unreadable Git object."""
+
+    def test_missing_blob_is_not_verified_absence(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(
+            encoding="utf-8"
+        )
+        guard = next(
+            part for part in workflow.split("\n      - ") if part.startswith("name: Stop for review when the snapshot")
+        )
+        function = (
+            "restore_snapshot_absent() {"
+            + guard.split("restore_snapshot_absent() {", 1)[1].split("\n          }", 1)[0]
+            + "\n          }"
+        )
+        with tempfile.TemporaryDirectory() as temporary:
+            checkout = Path(temporary) / "checkout"
+            checkout.mkdir()
+
+            def run(command: list[str], cwd: Path, env: dict[str, str] | None = None):
+                return subprocess.run(
+                    command, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30
+                )
+
+            def git(*args: str) -> str:
+                result = run(["git", *args], checkout)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+
+            git("init", "-q")
+            git("config", "user.name", "test")
+            git("config", "user.email", "test@example.invalid")
+            snapshot = checkout / "snapshot/playerlist.vorobey-hackerpolice.json"
+            snapshot.parent.mkdir(parents=True)
+            snapshot.write_text('{"players": []}\n', encoding="utf-8")
+            git("add", ".")
+            git("commit", "-m", "with snapshot")
+            with_blob = git("rev-parse", "HEAD")
+            blob = git("rev-parse", f"{with_blob}:snapshot/playerlist.vorobey-hackerpolice.json")
+            git("rm", "snapshot/playerlist.vorobey-hackerpolice.json")
+            git("commit", "-m", "without snapshot")
+            without_path = git("rev-parse", "HEAD")
+
+            # Keep the commit and tree, but remove only the referenced loose
+            # blob. The path is still present in the commit tree.
+            object_path = checkout / ".git/objects" / blob[:2] / blob[2:]
+            self.assertTrue(object_path.is_file())
+            object_path.unlink()
+            self.assertNotEqual(
+                run(
+                    ["git", "cat-file", "-e", f"{with_blob}:snapshot/playerlist.vorobey-hackerpolice.json"], checkout
+                ).returncode,
+                0,
+            )
+            self.assertTrue(git("ls-tree", with_blob, "--", "snapshot/playerlist.vorobey-hackerpolice.json"))
+
+            def absent(sha: str) -> int:
+                env = {**os.environ, "SNAPSHOT": "snapshot/playerlist.vorobey-hackerpolice.json"}
+                return run(
+                    ["bash", "-c", function + '\nrestore_snapshot_absent "$1"\n', "bash", sha], checkout, env
+                ).returncode
+
+            self.assertNotEqual(absent(with_blob), 0, "an unreadable referenced blob was called a verified absence")
+            self.assertEqual(absent(without_path), 0, "a genuinely absent path was not accepted")
+            self.assertNotEqual(absent("0" * 40), 0, "a missing commit was called a verified absence")
+
+
+class MergedPullRequestShellTests(unittest.TestCase):
+    """Exercise merged-PR attribution with real Git objects and mocked API data."""
+
+    def test_merged_pr_requires_the_recorded_merge_and_bot_head_history(self):
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(
+            encoding="utf-8"
+        )
+        guard = next(
+            part for part in workflow.split("\n      - ") if part.startswith("name: Stop for review when the snapshot")
+        )
+        function = (
+            "merged_bot_pull_matches_head() {"
+            + guard.split("merged_bot_pull_matches_head() {", 1)[1].split("\n          }", 1)[0]
+            + "\n          }"
+        )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            remote = root / "remote.git"
+            checkout = root / "checkout"
+            binary = root / "bin"
+            runner = root / "runner"
+            binary.mkdir()
+            runner.mkdir()
+
+            def run(command: list[str], cwd: Path, env: dict[str, str] | None = None):
+                return subprocess.run(
+                    command, cwd=cwd, env=env, capture_output=True, text=True, encoding="utf-8", timeout=30
+                )
+
+            def git(cwd: Path, *args: str) -> str:
+                result = run(["git", *args], cwd)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                return result.stdout.strip()
+
+            git(root, "init", "--bare", str(remote))
+            git(root, "init", str(checkout))
+            git(checkout, "config", "user.name", "test")
+            git(checkout, "config", "user.email", "test@example.invalid")
+            git(checkout, "remote", "add", "origin", str(remote))
+            snapshot = checkout / "snapshot/playerlist.vorobey-hackerpolice.json"
+            snapshot.parent.mkdir(parents=True)
+            snapshot.write_text('{"players": []}\n', encoding="utf-8")
+            git(checkout, "add", ".")
+            git(checkout, "commit", "-m", "base")
+            base = git(checkout, "rev-parse", "HEAD")
+            main_branch = git(checkout, "symbolic-ref", "--short", "HEAD")
+            git(checkout, "push", "origin", f"HEAD:refs/heads/{main_branch}")
+
+            # A bot-created branch changes the snapshot and is merged with a
+            # separate merge commit. The head and merged trees have the same blob.
+            git(checkout, "checkout", "-qb", "bot/vorobey-hackerpolice-sync")
+            snapshot.write_text('{"players": [{"steamid": "[U:1:1]"}]}\n', encoding="utf-8")
+            git(checkout, "add", ".")
+            git(checkout, "commit", "-m", "bot update")
+            first_head = git(checkout, "rev-parse", "HEAD")
+            snapshot.write_text('{"players": [{"steamid": "[U:1:2]"}]}\n', encoding="utf-8")
+            git(checkout, "add", ".")
+            git(checkout, "commit", "-m", "second bot update")
+            head = git(checkout, "rev-parse", "HEAD")
+            git(checkout, "push", "origin", "HEAD:refs/heads/bot/vorobey-hackerpolice-sync")
+            git(checkout, "checkout", "-q", main_branch)
+            (checkout / "main.txt").write_text("main\n", encoding="utf-8")
+            git(checkout, "add", "main.txt")
+            git(checkout, "commit", "-m", "mainline")
+            git(checkout, "merge", "--no-ff", "bot/vorobey-hackerpolice-sync", "-m", "merge bot PR")
+            merge = git(checkout, "rev-parse", "HEAD")
+            git(checkout, "push", "origin", f"HEAD:refs/heads/{main_branch}")
+
+            # Keep a separate deletion commit for the missing-blob control.
+            git(checkout, "checkout", "-qb", "deleted", base)
+            git(checkout, "rm", "snapshot/playerlist.vorobey-hackerpolice.json")
+            git(checkout, "commit", "-m", "delete snapshot")
+            deleted = git(checkout, "rev-parse", "HEAD")
+            git(checkout, "push", "origin", "HEAD:refs/heads/deleted")
+            git(checkout, "checkout", "-q", main_branch)
+
+            fake_gh = binary / "gh"
+            fake_gh.write_text(
+                "#!/bin/sh\n"
+                'case " $* " in\n'
+                "  *base.sha*)\n"
+                # The extended query carries the base SHA, author type, PR
+                # number, and recorded merge commit after the original fields.
+                '    printf \'true\\tclosed\\tmain\\tbot/vorobey-hackerpolice-sync\\t%s\\t%s\\t%s\\t%s\\t%s\\t42\\t%s\\n\' "$FAKE_HEAD_SHA" "$FAKE_PR_AUTHOR" "$FAKE_HEAD_REPO" "$FAKE_BASE_SHA" "$FAKE_PR_AUTHOR_TYPE" "$FAKE_MERGE_SHA"\n'
+                "    ;;\n"
+                "  *user.login*)\n"
+                '    printf \'true\\tclosed\\tmain\\tbot/vorobey-hackerpolice-sync\\t%s\\t%s\\t%s\\n\' "$FAKE_HEAD_SHA" "$FAKE_PR_AUTHOR" "$FAKE_HEAD_REPO"\n'
+                "    ;;\n"
+                "  *) exit 1 ;;\n"
+                "esac\n",
+                encoding="utf-8",
+            )
+            fake_gh.chmod(0o755)
+            env = {
+                **os.environ,
+                "PATH": f"{binary}{os.pathsep}{os.environ['PATH']}",
+                "REPOSITORY": "example/project",
+                "BASE_BRANCH": "main",
+                "BOT_BRANCH": "bot/vorobey-hackerpolice-sync",
+                "SNAPSHOT": "snapshot/playerlist.vorobey-hackerpolice.json",
+                "RUNNER_TEMP": str(runner),
+                "FAKE_BASE_SHA": base,
+                "FAKE_HEAD_SHA": head,
+                "FAKE_MERGE_SHA": merge,
+                "FAKE_PR_AUTHOR": "github-actions[bot]",
+                "FAKE_PR_AUTHOR_TYPE": "Bot",
+                "FAKE_HEAD_REPO": "example/project",
+                "FAKE_HEAD_IDENTITY": "bot",
+                "FAKE_HUMAN_SHA": "",
+            }
+            script = f"""
+set -euo pipefail
+sha_pattern='^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'
+github_commit_identity() {{
+  if [[ "$1" == "$FAKE_HUMAN_SHA" ]]; then printf 'human\\n';
+  elif [[ "$1" == "$FAKE_HEAD_SHA" ]]; then printf '%s\\n' "$FAKE_HEAD_IDENTITY";
+  else printf 'bot\\n'; fi
+}}
+{function}
+merged_bot_pull_matches_head "$1"
+"""
+
+            def matches(sha: str, cwd: Path = checkout) -> int:
+                result = run(["bash", "-c", script, "bash", sha], cwd, env)
+                return result.returncode
+
+            # A genuine bot PR remains a valid control.
+            self.assertEqual(matches(merge), 0)
+
+            # A later human commit on the bot branch must not be laundered by
+            # the PR's original bot authorship or by equal final blobs.
+            env["FAKE_HEAD_IDENTITY"] = "human"
+            self.assertNotEqual(matches(merge), 0, "a human head commit was accepted")
+            env["FAKE_HEAD_IDENTITY"] = "bot"
+            env["FAKE_HUMAN_SHA"] = first_head
+            self.assertNotEqual(matches(merge), 0, "a human non-head commit was accepted")
+            env["FAKE_HUMAN_SHA"] = ""
+
+            # The requested commit must be the PR's recorded merge result, not
+            # merely the branch head with matching snapshot bytes.
+            self.assertNotEqual(matches(head), 0, "a direct head commit was accepted as the merge")
+
+            # PR authorship, its type, and source repository are server-provided
+            # identity, not information that a branch name can supply.
+            env["FAKE_PR_AUTHOR"] = "human"
+            self.assertNotEqual(matches(merge), 0, "a human-authored PR was accepted")
+            env["FAKE_PR_AUTHOR"] = "github-actions[bot]"
+            env["FAKE_PR_AUTHOR_TYPE"] = "User"
+            self.assertNotEqual(matches(merge), 0, "a non-bot PR author type was accepted")
+            env["FAKE_PR_AUTHOR_TYPE"] = "Bot"
+            env["FAKE_HEAD_REPO"] = "fork/project"
+            self.assertNotEqual(matches(merge), 0, "a fork-head PR was accepted")
+            env["FAKE_HEAD_REPO"] = "example/project"
+
+            # Empty failed blob lookups must never compare equal.
+            env["FAKE_HEAD_SHA"] = deleted
+            env["FAKE_MERGE_SHA"] = deleted
+            self.assertNotEqual(matches(deleted), 0, "a missing snapshot blob was accepted")
+
+            # The same proof must work after a shallow clone has fetched the
+            # missing ancestry; a shallow checkout is not a reason to guess.
+            env["FAKE_HEAD_SHA"] = head
+            env["FAKE_MERGE_SHA"] = merge
+            shallow = root / "shallow"
+            git(root, "clone", "--depth=1", f"file://{remote}", str(shallow))
+            self.assertEqual(matches(merge, shallow), 0, "a shallow checkout could not verify the PR")
+
+            # A range beyond the explicit bound must fail closed, even when all
+            # commits have bot identities and the final blobs are readable.
+            git(checkout, "checkout", "-qb", "oversized", base)
+            for index in range(101):
+                git(checkout, "commit", "--allow-empty", "-m", f"oversized {index}")
+            oversized_head = git(checkout, "rev-parse", "HEAD")
+            git(checkout, "push", "--force", "origin", "HEAD:refs/heads/bot/vorobey-hackerpolice-sync")
+            git(checkout, "checkout", "-q", main_branch)
+            git(checkout, "merge", "--no-ff", "oversized", "-m", "merge oversized PR")
+            oversized_merge = git(checkout, "rev-parse", "HEAD")
+            git(checkout, "push", "origin", f"HEAD:refs/heads/{main_branch}")
+            env["FAKE_HEAD_SHA"] = oversized_head
+            env["FAKE_MERGE_SHA"] = oversized_merge
+            self.assertNotEqual(matches(oversized_merge), 0, "an oversized PR range was accepted")
 
 
 if __name__ == "__main__":

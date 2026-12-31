@@ -345,6 +345,22 @@ class ClassifyPushTests(unittest.TestCase):
             with self.subTest(commit=broken):
                 self.assertEqual(self.classify(push_payload(commits=[bot_commit(), broken])), "unverifiable")
 
+    def test_merge_parent_metadata_is_unverifiable(self):
+        """A history record with two parents cannot be attributed to one author."""
+        merge = bot_commit(parents=[SHA_A, "c" * 40])
+        origin, reason = snapshot_review.classify_push_detail(
+            push_payload(commits=[merge]), snapshot_path=SNAPSHOT_PATH, before=SHA_A, after=SHA_B
+        )
+        self.assertEqual(origin, "unverifiable")
+        self.assertIn("merge", reason)
+
+        one_parent = bot_commit(parents=[SHA_A])
+        self.assertEqual(
+            self.classify(push_payload(commits=[one_parent])),
+            "bot",
+            "ordinary one-parent history records must retain their existing behavior",
+        )
+
     def test_a_complete_record_that_is_not_the_bot_is_a_human_edit(self):
         """A named human author is the case the review issue exists for."""
         named = human_commit(modified=[SNAPSHOT_PATH])
@@ -641,6 +657,24 @@ class SelectIssueTests(unittest.TestCase):
         payload = [{"number": 12, "title": ISSUE_TITLE, "body": "body text"}]
         self.assertEqual(select_issue(payload), (12, "body text"))
 
+    def test_an_explicit_non_bot_creator_is_not_a_review(self):
+        """A public same-title issue cannot supply review state."""
+        for field in ("author", "user"):
+            item = {"number": 999, "title": ISSUE_TITLE, "body": "forged"}
+            item[field] = "attacker" if field == "author" else {"login": "attacker"}
+            with self.subTest(field=field):
+                self.assertIsNone(select_issue([item]))
+        wrong_type = {
+            "number": 13,
+            "title": ISSUE_TITLE,
+            "body": "forged",
+            "author": BOT_AUTHOR_NAME,
+            "author_type": "User",
+        }
+        self.assertIsNone(select_issue([wrong_type]))
+        bot_item = {"number": 12, "title": ISSUE_TITLE, "body": "genuine", "author": BOT_AUTHOR_NAME}
+        self.assertEqual(select_issue([bot_item]), (12, "genuine"))
+
     def test_other_titles_are_skipped(self):
         payload = [{"number": 12, "title": "Something else", "body": "x"}]
         self.assertIsNone(select_issue(payload))
@@ -699,14 +733,40 @@ class MarkerTests(unittest.TestCase):
         # are dropped rather than handed to git.
         self.assertEqual(parse_marker(f"<!-- snapshot-review: restore-sha=abc latest-sha={SHA_B} -->"), (None, None))
         self.assertEqual(parse_marker(f"<!-- snapshot-review: restore-sha={SHA_A} latest-sha=abc -->"), (None, None))
-        self.assertEqual(
-            parse_resolved(f"<!-- snapshot-review: restore-sha={SHA_A} latest-sha=abc resolved=approved -->"),
-            "approved",
-        )
+        invalid = f"<!-- snapshot-review: restore-sha={SHA_A} latest-sha=abc resolved=approved -->"
+        self.assertEqual(parse_resolved(invalid), "")
+        # A malformed resolution must not hide the review from the closed-issue
+        # recovery path. It remains unresolved until a valid marker is recorded.
+        payload = [{"number": 42, "title": ISSUE_TITLE, "body": invalid}]
+        self.assertEqual(select_issue(payload, unresolved_only=True, timelines={42: []}), (42, invalid))
 
     def test_empty_latest_fails_closed(self):
         body = "<!-- snapshot-review: restore-sha=" + SHA_A + " latest-sha= -->"
         self.assertEqual(parse_marker(body), (None, None))
+
+    def test_resolution_requires_a_valid_state_marker(self):
+        invalid_bodies = (
+            f"<!-- snapshot-review: restore-sha=abc latest-sha={SHA_B} resolved=approved -->",
+            f"<!-- snapshot-review: restore-sha={SHA_A} latest-sha= resolved=approved -->",
+            f"<!-- snapshot-review: restore-sha={SHA_A} latest-sha=abc resolved=approved -->",
+        )
+        for body in invalid_bodies:
+            with self.subTest(body=body):
+                self.assertEqual(parse_resolved(body), "")
+                payload = [{"number": 42, "title": ISSUE_TITLE, "body": body}]
+                self.assertEqual(select_issue(payload, unresolved_only=True, timelines={42: []}), (42, body))
+
+        # An empty restore point is valid when the latest snapshot is valid.
+        valid = render_marker("", SHA_B, resolved="approved")
+        self.assertEqual(parse_marker(valid), (None, SHA_B))
+        self.assertEqual(parse_resolved(valid), "approved")
+        self.assertIsNone(
+            select_issue(
+                [{"number": 42, "title": ISSUE_TITLE, "body": valid}],
+                unresolved_only=True,
+                timelines={42: ResolutionProvenanceTests._events(valid)},
+            )
+        )
 
     def test_empty_restore_is_allowed_for_unverifiable(self):
         body = "<!-- snapshot-review: restore-sha= latest-sha=" + SHA_B + " -->"
@@ -715,6 +775,52 @@ class MarkerTests(unittest.TestCase):
     def test_render_marker_with_invalid_shas_renders_empty(self):
         self.assertEqual(render_marker("bad", SHA_B), f"<!-- snapshot-review: restore-sha= latest-sha={SHA_B} -->")
         self.assertEqual(render_marker(None, None), "<!-- snapshot-review: restore-sha= latest-sha= -->")
+
+
+class ResolutionProvenanceTests(unittest.TestCase):
+    @staticmethod
+    def _events(
+        body: str, decision: str = "approved", *, close_actor: str = BOT_AUTHOR_NAME
+    ) -> list[dict[str, object]]:
+        kind = {"approved": "approved", "restored": "restored", "undone": "manual_restore"}[decision]
+        restore, latest = parse_marker(body)
+        marker = render_marker(restore, latest, resolved=decision)
+        reply_marker = "<!-- snapshot-review-bot-reply -->"
+        comment = render_comment(kind).replace(reply_marker, marker + "\n" + reply_marker)
+        bot = {"login": BOT_AUTHOR_NAME, "type": "Bot"}
+        close_user = {"login": close_actor, "type": "Bot" if close_actor == BOT_AUTHOR_NAME else "User"}
+        return [
+            {"event": "commented", "actor": bot, "body": comment},
+            {"event": "closed", "actor": close_user},
+        ]
+
+    def _verified(self, body: str, events: object) -> str:
+        function = getattr(snapshot_review, "verified_resolution", None)
+        self.assertIsNotNone(function, "resolution provenance verifier is missing")
+        return function(body, events)
+
+    def test_a_bot_comment_and_close_verify_the_exact_resolution(self):
+        body = render_marker(SHA_A, SHA_B, resolved="approved")
+        self.assertEqual(self._verified(body, self._events(body)), "approved")
+
+    def test_an_edited_body_marker_does_not_reuse_an_old_approval(self):
+        original = render_marker(SHA_A, SHA_B, resolved="approved")
+        edited = render_marker(SHA_C, SHA_B, resolved="approved")
+        self.assertEqual(self._verified(edited, self._events(original)), "")
+
+    def test_a_human_close_or_comment_is_not_resolution_provenance(self):
+        body = render_marker(SHA_A, SHA_B, resolved="approved")
+        self.assertEqual(self._verified(body, self._events(body, close_actor="owner")), "")
+        events = self._events(body)
+        events[0]["actor"] = {"login": "owner", "type": "User"}
+        self.assertEqual(self._verified(body, events), "")
+
+    def test_a_missing_comment_or_an_old_approval_after_reopen_fails_closed(self):
+        body = render_marker(SHA_A, SHA_B, resolved="approved")
+        self.assertEqual(self._verified(body, [self._events(body)[1]]), "")
+        events = self._events(body)
+        events.insert(1, {"event": "reopened", "actor": {"login": "owner", "type": "User"}})
+        self.assertEqual(self._verified(body, events), "")
 
 
 class ResolutionTests(unittest.TestCase):
@@ -759,9 +865,21 @@ class ResolutionTests(unittest.TestCase):
             {"number": 90, "title": ISSUE_TITLE, "body": decided},
         ]
         self.assertEqual(select_issue(payload, newest=True), (90, decided))
-        self.assertEqual(select_issue(payload, newest=True, unresolved_only=True), (12, pending))
         self.assertEqual(
-            select_issue([{"number": 90, "title": ISSUE_TITLE, "body": decided}], unresolved_only=True), None
+            select_issue(
+                payload,
+                newest=True,
+                unresolved_only=True,
+                timelines={12: [], 90: ResolutionProvenanceTests._events(decided)},
+            ),
+            (12, pending),
+        )
+        self.assertIsNone(
+            select_issue(
+                [{"number": 90, "title": ISSUE_TITLE, "body": decided}],
+                unresolved_only=True,
+                timelines={90: ResolutionProvenanceTests._events(decided)},
+            )
         )
 
     def test_only_the_trailing_marker_decides_the_state(self):
@@ -904,6 +1022,21 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertEqual(body.count("- Reply `/restore` to restore the previous snapshot"), 1)
         self.assertNotIn("usable SteamID", body)
         self.assertNotIn("1 usable SteamIDs", body)
+
+    def test_empty_latest_withholds_approve_but_keeps_restore(self):
+        for current in (b'{"players": []}', b'{"players": [{"steamid": "not-a-steamid"}]}'):
+            with self.subTest(current=current):
+                body = render_issue_body(
+                    previous_bytes=snapshot_bytes("[U:1:1]"),
+                    current_bytes=current,
+                    restore_sha=SHA_A,
+                    latest_sha=SHA_B,
+                    repository="owner/repo",
+                    origin="human",
+                )
+                self.assertIn("- Reply `/restore`", body)
+                self.assertNotIn("- Reply `/approve`", body)
+                self.assertIn("no usable SteamIDs", body)
 
     def test_unverifiable_never_claims_human_and_never_offers_restore(self):
         body = render_issue_body(
@@ -1580,6 +1713,19 @@ class ClassifyCommandTests(unittest.TestCase):
         )
         self.assertEqual(decision.decision, "unreadable_approve")
 
+    def test_empty_or_all_malformed_snapshots_cannot_be_approved(self):
+        for current in (b'{"players": []}', b'{"players": [{"steamid": "not-a-steamid"}]}'):
+            with self.subTest(current=current):
+                decision = classify_command(
+                    body="/approve",
+                    association="OWNER",
+                    author="maintainer",
+                    current_bytes=current,
+                    latest_bytes=current,
+                )
+                self.assertEqual(decision.decision, "unreadable_approve")
+                self.assertIn("no usable SteamIDs", decision.error or "")
+
     def test_restore_is_allowed_when_current_is_unreadable(self):
         decision = classify_command(
             body="/restore", association="OWNER", author="maintainer", current_bytes=b"broken", latest_bytes=b"broken"
@@ -1875,6 +2021,32 @@ class CliTests(TempDirTestCase):
         self.assertIn("decision=approve", out)
         self.assertIn("decision=approve", output_file.read_text(encoding="utf-8"))
 
+    def test_parse_command_rejects_an_empty_snapshot(self):
+        comment = self.root / "comment.md"
+        current = self.root / "cur.json"
+        latest = self.root / "latest.json"
+        comment.write_text("/approve", encoding="utf-8")
+        current.write_bytes(b'{"players": []}')
+        latest.write_bytes(b'{"players": []}')
+        code, out, _ = self.run_cli(
+            [
+                "parse-command",
+                "--comment-body-file",
+                str(comment),
+                "--association",
+                "OWNER",
+                "--author",
+                "maintainer",
+                "--current",
+                str(current),
+                "--latest",
+                str(latest),
+            ]
+        )
+        self.assertEqual(code, 0)
+        self.assertIn("decision=unreadable_approve", out)
+        self.assertIn("no usable SteamIDs", out)
+
     def test_parse_command_unauthorized(self):
         comment = self.root / "comment.md"
         current = self.root / "cur.json"
@@ -2105,6 +2277,77 @@ class CliTests(TempDirTestCase):
         self.assertEqual(written.count("snapshot-review:"), 1)
         self.assertEqual(parse_resolved(written), "approved")
 
+    def test_resolution_comment_cli_binds_the_state_marker(self):
+        body_file = self.root / "body.md"
+        body_file.write_text(render_marker(SHA_A, SHA_B), encoding="utf-8")
+        out_file = self.root / "resolution-comment.md"
+        code, _, err = self.run_cli(
+            [
+                "render-resolution-comment",
+                "--body-file",
+                str(body_file),
+                "--decision",
+                "approved",
+                "--output",
+                str(out_file),
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        comment = out_file.read_text(encoding="utf-8")
+        self.assertEqual(parse_marker(comment), (SHA_A, SHA_B))
+        self.assertEqual(parse_resolved(comment), "approved")
+        self.assertEqual(
+            comment, snapshot_review.render_resolution_comment(body_file.read_text(encoding="utf-8"), "approved")
+        )
+
+    def test_parse_marker_verifies_resolution_from_a_timeline(self):
+        body = render_marker(SHA_A, SHA_B, resolved="approved")
+        body_file = self.root / "body.md"
+        body_file.write_text(body, encoding="utf-8")
+        timeline_file = self.root / "timeline.json"
+        timeline_file.write_text(json.dumps(ResolutionProvenanceTests._events(body)), encoding="utf-8")
+        code, out, err = self.run_cli(
+            ["parse-marker", "--body-file", str(body_file), "--timeline-file", str(timeline_file)]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("resolved=approved", out)
+        edited_file = self.root / "edited.md"
+        edited_file.write_text(render_marker(SHA_C, SHA_B, resolved="approved"), encoding="utf-8")
+        code, out, err = self.run_cli(
+            ["parse-marker", "--body-file", str(edited_file), "--timeline-file", str(timeline_file)]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("resolved=\n", out)
+
+    def test_resolution_filter_requires_timeline_evidence(self):
+        list_file = self.root / "issues.json"
+        body = render_marker(SHA_A, SHA_B, resolved="approved")
+        list_file.write_text(
+            json.dumps([{"number": 9, "title": ISSUE_TITLE, "body": body, "author": BOT_AUTHOR_NAME}]),
+            encoding="utf-8",
+        )
+        code, _, err = self.run_cli(
+            ["select-issue", "--resolved-only", "--list-file", str(list_file), "--output", str(self.root / "out.md")]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("timeline", err)
+        timeline_dir = self.root / "timelines"
+        timeline_dir.mkdir()
+        code, out, err = self.run_cli(
+            [
+                "select-issue",
+                "--resolved-only",
+                "--timeline-dir",
+                str(timeline_dir),
+                "--list-file",
+                str(list_file),
+                "--output",
+                str(self.root / "out.md"),
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("found=false", out)
+
     def test_mark_resolved_rejects_an_unknown_decision(self):
         body_file = self.root / "body.md"
         body_file.write_text(render_marker(SHA_A, SHA_B), encoding="utf-8")
@@ -2127,9 +2370,23 @@ class CliTests(TempDirTestCase):
             ),
             encoding="utf-8",
         )
+        timeline_dir = self.root / "timelines"
+        timeline_dir.mkdir()
+        (timeline_dir / "3.json").write_text("[]", encoding="utf-8")
+        (timeline_dir / "77.json").write_text(json.dumps(ResolutionProvenanceTests._events(decided)), encoding="utf-8")
         out_file = self.root / "picked.md"
         code, out, _ = self.run_cli(
-            ["select-issue", "--newest", "--unresolved-only", "--list-file", str(list_file), "--output", str(out_file)]
+            [
+                "select-issue",
+                "--newest",
+                "--unresolved-only",
+                "--timeline-dir",
+                str(timeline_dir),
+                "--list-file",
+                str(list_file),
+                "--output",
+                str(out_file),
+            ]
         )
         self.assertEqual(code, 0)
         self.assertIn("issue_number=3", out)
