@@ -300,9 +300,8 @@ jobs:
           }
 
           # Read the snapshot at one commit, fetching only that commit when the
-          # shallow checkout does not have it. The caller removes the partial
-          # file when this fails, so a truncated read cannot be mistaken for a
-          # real previous snapshot.
+          # shallow checkout does not have it. The helper bounds the Git blob
+          # read and publishes no partial destination when the read fails.
           snapshot_at() {
             local sha="$1" dest="$2"
             if [[ ! "$sha" =~ $sha_pattern ]]; then
@@ -313,7 +312,8 @@ jobs:
                 return 1
               fi
             fi
-            git show "$sha:$SNAPSHOT" > "$dest" 2>/dev/null
+            python3 scripts/snapshot_git.py --revision "$sha" --snapshot "$SNAPSHOT" \
+              --output "$dest" 2>/dev/null
           }
 
           # True only when the restore commit is present and has no snapshot file: a
@@ -1485,7 +1485,8 @@ jobs:
           if ! git fetch --no-tags --depth=1 origin "$latest_sha" >/dev/null 2>&1; then
             pause_review "Could not fetch the snapshot version shown in the review issue."
           fi
-          if ! git show "$latest_sha:$SNAPSHOT" > "$RUNNER_TEMP/issue-snapshot.json"; then
+          if ! python3 scripts/snapshot_git.py --revision "$latest_sha" --snapshot "$SNAPSHOT" \
+            --output "$RUNNER_TEMP/issue-snapshot.json"; then
             rm -f "$RUNNER_TEMP/issue-snapshot.json"
             pause_review "Could not read the snapshot version shown in the review issue."
           fi
@@ -1542,11 +1543,10 @@ jobs:
           if ! git fetch --no-tags --depth=1 origin "$restore_sha" >/dev/null 2>&1; then
             pause_review "Could not fetch the restore-point commit; the sync stays paused."
           fi
-          if ! git show "$restore_sha:$SNAPSHOT" > "$RUNNER_TEMP/restore-snapshot.json"; then
-            rm -f "$RUNNER_TEMP/restore-snapshot.json"
+          if ! python3 scripts/snapshot_git.py --revision "$restore_sha" --snapshot "$SNAPSHOT" \
+            --output "$SNAPSHOT"; then
             pause_review "Could not read the restore-point snapshot; the sync stays paused."
           fi
-          cp -- "$RUNNER_TEMP/restore-snapshot.json" "$SNAPSHOT"
           git add -- "$SNAPSHOT"
 
           if git diff --cached --quiet; then

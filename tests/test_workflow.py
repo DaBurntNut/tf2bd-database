@@ -99,6 +99,7 @@ class WorkflowContractTests(unittest.TestCase):
         "scripts/sync_vorobey_hackerpolice.py",
         "scripts/python_version_check.py",
         "scripts/snapshot_review.py",
+        "scripts/snapshot_git.py",
     )
 
     def workflow_files(self) -> list[Path]:
@@ -836,7 +837,10 @@ class WorkflowContractTests(unittest.TestCase):
             if name == self.REVIEW_STEP_NAME:
                 # The command step also needs credentials before it reads the
                 # reviewed snapshot out of Git.
-                self.assertLess(step.index("gh auth setup-git"), step.index('git show "$latest_sha:$SNAPSHOT"'))
+                self.assertLess(
+                    step.index("gh auth setup-git"),
+                    step.index('python3 scripts/snapshot_git.py --revision "$latest_sha"'),
+                )
 
     def test_the_second_test_pass_actually_ticks_the_clock(self):
         """Verify that the second test step enables ticking-clock mode.
@@ -1744,8 +1748,9 @@ accepted_review_sha
         offered as a pull request and the bot stays paused until it is merged.
         """
         step = self.review_step()
-        self.assertIn('git show "$restore_sha:$SNAPSHOT" > "$RUNNER_TEMP/restore-snapshot.json"', step)
-        self.assertIn('cp -- "$RUNNER_TEMP/restore-snapshot.json" "$SNAPSHOT"', step)
+        self.assertIn('python3 scripts/snapshot_git.py --revision "$restore_sha" --snapshot "$SNAPSHOT"', step)
+        self.assertIn('--output "$SNAPSHOT"', step)
+        self.assertNotIn('cp -- "$RUNNER_TEMP/restore-snapshot.json" "$SNAPSHOT"', step)
         self.assertIn('git add -- "$SNAPSHOT"', step)
         self.assertNotIn('"$DATABASE"', step, "a snapshot restore must not rewrite the database")
         self.assertIn('git push origin "HEAD:$BASE_BRANCH"', step)
@@ -1775,7 +1780,9 @@ accepted_review_sha
         self.assertIn('--author "$COMMENT_AUTHOR"', step)
         self.assertIn('--current "$SNAPSHOT"', step)
         self.assertIn('--latest "$RUNNER_TEMP/issue-snapshot.json"', step)
-        self.assertIn('git show "$latest_sha:$SNAPSHOT" > "$RUNNER_TEMP/issue-snapshot.json"', step)
+        self.assertIn('python3 scripts/snapshot_git.py --revision "$latest_sha" --snapshot "$SNAPSHOT"', step)
+        self.assertIn('--output "$RUNNER_TEMP/issue-snapshot.json"', step)
+        self.assertNotIn('git show "$latest_sha:$SNAPSHOT"', step)
         for decision in ("unauthorized", "both", "stale", "not_alone", "unreadable_approve", "no_command"):
             self.assertIn(decision, step, f"the workflow ignores the {decision} decision")
         self.assertIn(
