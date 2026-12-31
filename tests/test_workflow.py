@@ -2195,6 +2195,22 @@ exit 3
         self.assertIn('--decision "$decision"', review)
         self.assertIn("gh issue comment", review)
 
+    def test_open_review_body_requires_server_verified_edit_history(self):
+        """A mutable body cannot authorize a restore or a review command."""
+        guard = self.guard_step()
+        review = self.review_step()
+        for step in (guard, review):
+            self.assertIn("verify-body", step)
+            self.assertIn("userContentEdits", step)
+            self.assertIn("hasNextPage", step)
+        self.assertIn("--body-file", guard, "the guard must bind the verified body to the listed body")
+        self.assertIn('fetch_verified_review_body "$closed_number" "$issue_title" CLOSED', guard)
+        self.assertIn('fetch_verified_review_body "$issue_number" "$issue_title" OPEN', guard)
+        self.assertIn('fetch_verified_review_body "$ISSUE_NUMBER" "$ISSUE_TITLE_TEXT" OPEN', review)
+        self.assertIn('--body-file "$review_body_file"', guard)
+        self.assertIn("Could not verify the snapshot review body", guard)
+        self.assertIn("Could not verify the snapshot review body", review)
+
     def test_review_commands_require_a_bot_created_issue(self):
         """A direct comment must not authorize a human-created look-alike issue."""
         review = self.review_step()

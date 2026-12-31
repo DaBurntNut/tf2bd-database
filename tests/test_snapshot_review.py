@@ -822,6 +822,160 @@ class ResolutionProvenanceTests(unittest.TestCase):
         events.insert(1, {"event": "reopened", "actor": {"login": "owner", "type": "User"}})
         self.assertEqual(self._verified(body, events), "")
 
+    def test_a_reopen_after_the_close_invalidates_the_resolution(self):
+        body = render_marker(SHA_A, SHA_B, resolved="approved")
+        events = self._events(body)
+        events.append({"event": "reopened", "actor": {"login": "owner", "type": "User"}})
+
+        self.assertEqual(self._verified(body, events), "")
+        self.assertIsNone(
+            select_issue(
+                [
+                    {
+                        "number": 90,
+                        "title": ISSUE_TITLE,
+                        "body": body,
+                        "author": BOT_AUTHOR_NAME,
+                        "author_type": "Bot",
+                    }
+                ],
+                resolved_only=True,
+                timelines={90: events},
+            )
+        )
+
+
+class BodyProvenanceTests(unittest.TestCase):
+    """An editable issue body needs server-verified edit provenance."""
+
+    @staticmethod
+    def _payload(
+        body: str,
+        *,
+        edits: list[dict[str, object]] | None = None,
+        has_next_page: bool = False,
+        end_cursor: str | None = None,
+        author: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        if edits is None:
+            edits = [
+                {
+                    "editedAt": "2026-01-01T00:00:00Z",
+                    "editor": {"login": "github-actions", "__typename": "Bot"},
+                }
+            ]
+        if author is None:
+            author = {"login": "github-actions", "__typename": "Bot"}
+        return {
+            "data": {
+                "repository": {
+                    "issue": {
+                        "number": 42,
+                        "title": ISSUE_TITLE,
+                        "state": "OPEN",
+                        "body": body,
+                        "author": author,
+                        "userContentEdits": {
+                            "nodes": edits,
+                            "pageInfo": {"hasNextPage": has_next_page, "endCursor": end_cursor},
+                        },
+                    }
+                }
+            }
+        }
+
+    def _verify(self, payload: object, *, expected_body: str | None = None) -> str:
+        return snapshot_review.verify_issue_body(
+            payload,
+            number=42,
+            title=ISSUE_TITLE,
+            state="OPEN",
+            expected_body=expected_body,
+        )
+
+    def test_bot_creator_and_bot_only_edit_history_verify_the_body(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        self.assertEqual(self._verify(self._payload(body)), body)
+        self.assertEqual(self._verify(self._payload(body, edits=[])), body)
+
+    def _verify_pages(self, payloads: list[object]) -> str:
+        return snapshot_review.verify_issue_body_pages(
+            payloads,
+            number=42,
+            title=ISSUE_TITLE,
+            state="OPEN",
+        )
+
+    def test_complete_edit_history_pages_verify_the_same_body(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        bot = {"login": "github-actions", "__typename": "Bot"}
+        first = self._payload(
+            body,
+            edits=[{"editedAt": "2026-01-01T00:00:00Z", "editor": bot}],
+            has_next_page=True,
+            end_cursor="cursor-1",
+        )
+        second = self._payload(
+            body,
+            edits=[{"editedAt": "2026-01-02T00:00:00Z", "editor": bot}],
+        )
+        self.assertEqual(self._verify_pages([first, second]), body)
+
+    def test_a_body_change_or_broken_page_chain_fails_closed(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        edited = "Edited\n" + render_marker(SHA_C, SHA_B)
+        first = self._payload(body, has_next_page=True, end_cursor="cursor-1")
+        with self.subTest(body_changed=True), self.assertRaises(SyncError):
+            self._verify_pages([first, self._payload(edited)])
+        with self.subTest(missing_next_page=True), self.assertRaises(SyncError):
+            self._verify_pages([self._payload(body), self._payload(body)])
+
+    def test_graphql_errors_fail_closed(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        payload = self._payload(body)
+        payload["errors"] = [{"message": "partial response"}]
+        with self.assertRaises(SyncError):
+            self._verify(payload)
+
+    def test_a_non_bot_body_edit_is_rejected(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        edits = [
+            {
+                "editedAt": "2026-01-01T00:00:00Z",
+                "editor": {"login": "github-actions", "__typename": "Bot"},
+            },
+            {
+                "editedAt": "2026-01-02T00:00:00Z",
+                "editor": {"login": "owner", "__typename": "User"},
+            },
+        ]
+        with self.assertRaises(SyncError):
+            self._verify(self._payload(body, edits=edits))
+
+    def test_truncated_or_malformed_edit_history_fails_closed(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        with self.subTest(truncated=True), self.assertRaises(SyncError):
+            self._verify(self._payload(body, has_next_page=True))
+        edits = [{"editedAt": "2026-01-01T00:00:00Z", "editor": None}]
+        with self.subTest(malformed_editor=True), self.assertRaises(SyncError):
+            self._verify(self._payload(body, edits=edits))
+        payload = self._payload(body)
+        del payload["data"]["repository"]["issue"]["userContentEdits"]
+        with self.subTest(missing_history=True), self.assertRaises(SyncError):
+            self._verify(payload)
+
+    def test_the_rest_body_must_match_the_graphql_body(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        edited = "Review edited\n" + render_marker(SHA_C, SHA_B)
+        with self.assertRaises(SyncError):
+            self._verify(self._payload(body), expected_body=edited)
+
+    def test_a_non_bot_creator_is_rejected(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        author = {"login": "owner", "__typename": "User"}
+        with self.assertRaises(SyncError):
+            self._verify(self._payload(body, author=author))
+
 
 class ResolutionTests(unittest.TestCase):
     def test_marker_round_trips_without_a_resolution(self):
@@ -2257,6 +2411,45 @@ class CliTests(TempDirTestCase):
         self.assertEqual(code, 0)
         self.assertIn("found=false", out)
         self.assertFalse((self.root / "b.md").exists())
+
+    def test_verify_body_accepts_repeated_graphql_pages(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        bot = {"login": "github-actions", "__typename": "Bot"}
+        first = BodyProvenanceTests._payload(
+            body,
+            edits=[{"editedAt": "2026-01-01T00:00:00Z", "editor": bot}],
+            has_next_page=True,
+            end_cursor="cursor-1",
+        )
+        second = BodyProvenanceTests._payload(
+            body,
+            edits=[{"editedAt": "2026-01-02T00:00:00Z", "editor": bot}],
+        )
+        first_file = self.root / "first.json"
+        second_file = self.root / "second.json"
+        first_file.write_text(json.dumps(first), encoding="utf-8")
+        second_file.write_text(json.dumps(second), encoding="utf-8")
+        output = self.root / "verified.md"
+        code, out, err = self.run_cli(
+            [
+                "verify-body",
+                "--issue-file",
+                str(first_file),
+                "--issue-file",
+                str(second_file),
+                "--number",
+                "42",
+                "--title",
+                ISSUE_TITLE,
+                "--state",
+                "OPEN",
+                "--output",
+                str(output),
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "verified=true\n")
+        self.assertEqual(output.read_text(encoding="utf-8"), body)
 
     def test_parse_marker_reports_the_resolution(self):
         body_file = self.root / "body.md"

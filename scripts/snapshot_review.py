@@ -21,6 +21,8 @@ Usage:
         --restore-sha <sha> --latest-sha <sha> --repo owner/repo \
         --origin human --output issue-body.md
     python3 scripts/snapshot_review.py parse-marker --body-file issue-body.md
+    python3 scripts/snapshot_review.py verify-body --issue-file issue.json --number 42 \
+        --title 'Snapshot changed — review required' --state OPEN --output verified-body.md
     python3 scripts/snapshot_review.py parse-command --comment-body-file comment.md \
         --association OWNER --current cur.json --latest latest.json
     python3 scripts/snapshot_review.py render-comment --kind approved --output comment.md
@@ -104,6 +106,8 @@ __all__ = [
     "select_issue",
     "validate_sha",
     "verified_resolution",
+    "verify_issue_body",
+    "verify_issue_body_pages",
 ]
 
 LOGGER = logging.getLogger("snapshot_review")
@@ -115,6 +119,11 @@ ISSUE_TITLE = "Snapshot changed — review required"
 # update; anything else needs maintainer review.
 BOT_AUTHOR_NAME = "github-actions[bot]"
 BOT_AUTHOR_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
+# GraphQL reports the Actions bot without the REST ``[bot]`` suffix. Both
+# spellings are accepted only together with GraphQL's ``Bot`` typename; a
+# different bot or a user account is not provenance for an editable body.
+BOT_GRAPHQL_AUTHOR_NAME = "github-actions"
+BOT_ACTOR_LOGINS = frozenset({BOT_AUTHOR_NAME, BOT_GRAPHQL_AUTHOR_NAME})
 
 # Origins returned by classify_push for one push's snapshot change.
 ORIGIN_BOT = "bot"
@@ -841,6 +850,116 @@ def parse_resolved(body: str) -> str:
     return resolved if resolved in RESOLUTIONS else ""
 
 
+def _graphql_issue(payload: object) -> Mapping[str, object]:
+    """Extract one issue from a GraphQL response, rejecting partial errors."""
+    if not isinstance(payload, Mapping):
+        raise SyncError("the GraphQL issue response is not an object")
+    if "errors" in payload and payload["errors"] != []:
+        raise SyncError("the GraphQL issue response contains errors")
+    data = payload.get("data")
+    if not isinstance(data, Mapping):
+        raise SyncError("the GraphQL issue response has no data object")
+    repository = data.get("repository")
+    if not isinstance(repository, Mapping):
+        raise SyncError("the GraphQL issue response has no repository object")
+    issue = repository.get("issue")
+    if not isinstance(issue, Mapping):
+        raise SyncError("the GraphQL issue response has no issue object")
+    return issue
+
+
+def _is_actions_bot(actor: object) -> bool:
+    if not isinstance(actor, Mapping):
+        return False
+    login = actor.get("login")
+    return isinstance(login, str) and login in BOT_ACTOR_LOGINS and actor.get("__typename") == "Bot"
+
+
+def verify_issue_body_pages(
+    payloads: list[object],
+    *,
+    number: int,
+    title: str,
+    state: str,
+    expected_body: str | None = None,
+) -> str:
+    """Return a body verified from a complete sequence of GraphQL pages.
+
+    Every page must describe the same issue body, creator, state, and title.
+    The pages must form a complete ``userContentEdits`` history: all but the
+    last page have a next page and cursor, and the last page does not. Every
+    recorded editor must be the Actions bot. Thus a human edit cannot be hidden
+    by paging, and a body changed while pages were being fetched fails closed.
+    ``expected_body`` optionally binds the pages to a separate REST body read.
+    """
+    if not isinstance(payloads, list) or not payloads:
+        raise SyncError("the GraphQL issue response page list is empty")
+    body: str | None = None
+    for index, payload in enumerate(payloads):
+        issue = _graphql_issue(payload)
+        issue_number = issue.get("number")
+        if (
+            not isinstance(issue_number, int)
+            or isinstance(issue_number, bool)
+            or issue_number != number
+            or issue.get("title") != title
+            or issue.get("state") != state
+        ):
+            raise SyncError("the GraphQL issue identity does not match the requested review")
+        page_body = issue.get("body")
+        if not isinstance(page_body, str):
+            raise SyncError("the GraphQL issue body is not text")
+        if body is None:
+            body = page_body
+        elif page_body != body:
+            raise SyncError("the issue body changed while reading its edit history")
+        if expected_body is not None and page_body != expected_body:
+            raise SyncError("the issue body changed between the REST and GraphQL reads")
+        if not _is_actions_bot(issue.get("author")):
+            raise SyncError("the GraphQL issue creator is not the Actions bot")
+
+        edits = issue.get("userContentEdits")
+        if not isinstance(edits, Mapping):
+            raise SyncError("the GraphQL issue edit history is missing")
+        nodes = edits.get("nodes")
+        page_info = edits.get("pageInfo")
+        if not isinstance(nodes, list) or not isinstance(page_info, Mapping):
+            raise SyncError("the GraphQL issue edit history is malformed")
+        has_next = page_info.get("hasNextPage")
+        if not isinstance(has_next, bool):
+            raise SyncError("the GraphQL issue edit history has no valid page state")
+        if index + 1 < len(payloads):
+            cursor = page_info.get("endCursor")
+            if not has_next or not isinstance(cursor, str) or not cursor:
+                raise SyncError("the GraphQL issue edit history is truncated or inconsistent")
+        elif has_next:
+            raise SyncError("the GraphQL issue edit history is truncated")
+        for entry in nodes:
+            if not isinstance(entry, Mapping):
+                raise SyncError("a GraphQL issue edit record is not an object")
+            edited_at = entry.get("editedAt")
+            editor = entry.get("editor")
+            if not isinstance(edited_at, str) or not edited_at or not isinstance(editor, Mapping):
+                raise SyncError("a GraphQL issue edit record is incomplete")
+            if not _is_actions_bot(editor):
+                raise SyncError("the issue body has a non-bot edit; refusing to use its marker")
+    if body is None:  # The nonempty page list and text check make this unreachable.
+        raise SyncError("the GraphQL issue response has no body")
+    return body
+
+
+def verify_issue_body(
+    payload: object,
+    *,
+    number: int,
+    title: str,
+    state: str,
+    expected_body: str | None = None,
+) -> str:
+    """Verify one GraphQL issue response, including its complete edit history."""
+    return verify_issue_body_pages([payload], number=number, title=title, state=state, expected_body=expected_body)
+
+
 def mark_resolved(body: str, decision: str) -> str:
     """Rewrite the issue body's marker to record how the review was resolved.
 
@@ -1185,6 +1304,11 @@ def verified_resolution(body: str, events: object) -> str:
     close_index = close_indexes[-1]
     if not _is_bot_actor(events[close_index].get("actor")):
         return ""
+    # The issue list and timeline are fetched separately. A reopen after the
+    # selected close means the review is no longer closed, even if the earlier
+    # list still contains it; an older approval must not authorize that state.
+    if any(event.get("event") == "reopened" for event in events[close_index + 1 :]):
+        return ""
     expected_comment = render_resolution_comment(body, decision)
     # An old outcome comment cannot authorize a close after a later reopen.
     start = 0
@@ -1501,6 +1625,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="git's answer to whether this push changed the snapshot file",
     )
 
+    verify = subparsers.add_parser("verify-body", help="verify an issue body and its complete GraphQL edit provenance")
+    verify.add_argument(
+        "--issue-file",
+        required=True,
+        action="append",
+        metavar="PATH",
+        help="GraphQL issue response JSON file; repeat for each edit-history page",
+    )
+    verify.add_argument("--number", required=True, type=int, metavar="NUMBER", help="expected issue number")
+    verify.add_argument("--title", required=True, metavar="TITLE", help="expected exact issue title")
+    verify.add_argument("--state", required=True, choices=("OPEN", "CLOSED"), help="expected issue state")
+    verify.add_argument(
+        "--body-file",
+        metavar="PATH",
+        help="optional REST body that must exactly match the GraphQL body",
+    )
+    verify.add_argument("--output", required=True, metavar="PATH", help="verified issue body output file")
+
     issue = subparsers.add_parser("select-issue", help="find the open snapshot-review issue")
     issue.add_argument("--list-file", required=True, metavar="PATH", help="gh issue list JSON file")
     issue.add_argument("--output", required=True, metavar="PATH", help="issue body output file")
@@ -1540,6 +1682,21 @@ def _run_compare(args: argparse.Namespace) -> int:
         previous_unavailable=args.previous_unavailable,
     )
     _write_text_file(Path(args.output), body)
+    return 0
+
+
+def _run_verify_body(args: argparse.Namespace) -> int:
+    payloads = [_read_json_file(Path(path)) for path in args.issue_file]
+    expected_body = _read_text_file(Path(args.body_file)) if args.body_file is not None else None
+    body = verify_issue_body_pages(
+        payloads,
+        number=args.number,
+        title=args.title,
+        state=args.state,
+        expected_body=expected_body,
+    )
+    _write_text_file(Path(args.output), body)
+    print("verified=true")
     return 0
 
 
@@ -1682,6 +1839,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "compare":
             return _run_compare(args)
+        if args.command == "verify-body":
+            return _run_verify_body(args)
         if args.command == "parse-marker":
             return _run_parse_marker(args)
         if args.command == "mark-resolved":
