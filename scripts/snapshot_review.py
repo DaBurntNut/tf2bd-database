@@ -1318,7 +1318,7 @@ def _open_github_output(path: str) -> TextIO:
     """Open a regular GitHub output file for append and reject nonregular files."""
     target = Path(path)
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
-    fd = _open_regular_file_descriptor(target, flags, mode=0o666)
+    fd = _open_regular_file_descriptor(target, flags, mode=0o666, follow_symlinks=False)
     try:
         handle = os.fdopen(fd, "a", encoding="utf-8")
         fd = -1

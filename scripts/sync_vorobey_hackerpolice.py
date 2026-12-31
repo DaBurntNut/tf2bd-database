@@ -188,7 +188,7 @@ def _open_github_output(path: str) -> TextIO:
     """Open a regular GitHub output file for append and reject nonregular files."""
     target = Path(path)
     flags = os.O_WRONLY | os.O_APPEND | os.O_CREAT
-    fd = _open_regular_file_descriptor(target, flags, mode=0o666)
+    fd = _open_regular_file_descriptor(target, flags, mode=0o666, follow_symlinks=False)
     try:
         handle = os.fdopen(fd, "a", encoding="utf-8")
         fd = -1  # The text handle now owns the descriptor.
@@ -357,7 +357,12 @@ def _atomic_write_bytes(path: Path, data: bytes) -> None:
     # Resolve a symlink so the replacement lands on its target, not on the link itself.
     target = path
     if path.is_symlink():
-        target = path.resolve(strict=False)
+        try:
+            target = path.resolve(strict=False)
+        except RuntimeError as exc:
+            # pathlib reports loops differently across supported Python versions.
+            # Preserve the CLI's path-safe ELOOP error instead of leaking RuntimeError.
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), os.fspath(path)) from exc
         # A symlink loop resolves to a link that is still a symlink. Replacing it would
         # overwrite the link, so refuse with the same ELOOP error the caller reports.
         if target.is_symlink():
@@ -484,7 +489,8 @@ def _same_file(first: Path, second: Path) -> bool:
         except FileNotFoundError:
             second_status = None
         return first_status is not None and second_status is not None and os.path.samestat(first_status, second_status)
-    except (OSError, ValueError) as exc:
+    except (OSError, RuntimeError, ValueError) as exc:
+        # pathlib may raise RuntimeError for a symlink loop rather than OSError.
         raise SyncError("cannot verify whether output and input paths refer to the same file") from exc
 
 

@@ -873,6 +873,15 @@ class WorkflowContractTests(unittest.TestCase):
     def test_the_pull_request_targets_the_default_branch_explicitly(self):
         self.assertIn("base: ${{ env.BASE_BRANCH }}", self.workflow)
 
+    def test_the_pull_request_action_pins_both_git_identities_to_the_bot(self):
+        block = self.workflow.split("uses: peter-evans/create-pull-request@", 1)[1].split("\n      - ", 1)[0]
+        identity = "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+        # The action otherwise defaults author to the human workflow actor.
+        # Keep both fields explicit so the strict server-identity guard does not
+        # reject every normally published bot PR or accept a human commit.
+        self.assertIn(f'author: "{identity}"', block)
+        self.assertIn(f'committer: "{identity}"', block)
+
     def test_the_python_version_writer_only_runs_from_the_default_branch(self):
         """A dispatch from a non-default ref must not run branch-controlled writer code.
 
@@ -3595,9 +3604,9 @@ class RestorePointShellTests(unittest.TestCase):
 
 
 class MergedPullRequestShellTests(unittest.TestCase):
-    """Exercise the merged-PR snapshot comparison with real Git objects."""
+    """Exercise merged-PR attribution with real Git objects and mocked API data."""
 
-    def test_merged_pr_identity_and_blob_checks(self):
+    def test_merged_pr_requires_the_recorded_merge_and_bot_head_history(self):
         workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/sync-vorobey-hackerpolice.yml").read_text(
             encoding="utf-8"
         )
@@ -3615,7 +3624,9 @@ class MergedPullRequestShellTests(unittest.TestCase):
             remote = root / "remote.git"
             checkout = root / "checkout"
             binary = root / "bin"
+            runner = root / "runner"
             binary.mkdir()
+            runner.mkdir()
 
             def run(command: list[str], cwd: Path, env: dict[str, str] | None = None):
                 return subprocess.run(
@@ -3638,22 +3649,50 @@ class MergedPullRequestShellTests(unittest.TestCase):
             git(checkout, "add", ".")
             git(checkout, "commit", "-m", "base")
             base = git(checkout, "rev-parse", "HEAD")
-            git(checkout, "push", "origin", "HEAD:refs/heads/main")
+            main_branch = git(checkout, "symbolic-ref", "--short", "HEAD")
+            git(checkout, "push", "origin", f"HEAD:refs/heads/{main_branch}")
+
+            # A bot-created branch changes the snapshot and is merged with a
+            # separate merge commit. The head and merged trees have the same blob.
+            git(checkout, "checkout", "-qb", "bot/vorobey-hackerpolice-sync")
+            snapshot.write_text('{"players": [{"steamid": "[U:1:1]"}]}\n', encoding="utf-8")
+            git(checkout, "add", ".")
+            git(checkout, "commit", "-m", "bot update")
+            first_head = git(checkout, "rev-parse", "HEAD")
+            snapshot.write_text('{"players": [{"steamid": "[U:1:2]"}]}\n', encoding="utf-8")
+            git(checkout, "add", ".")
+            git(checkout, "commit", "-m", "second bot update")
+            head = git(checkout, "rev-parse", "HEAD")
+            git(checkout, "push", "origin", "HEAD:refs/heads/bot/vorobey-hackerpolice-sync")
+            git(checkout, "checkout", "-q", main_branch)
+            (checkout / "main.txt").write_text("main\n", encoding="utf-8")
+            git(checkout, "add", "main.txt")
+            git(checkout, "commit", "-m", "mainline")
+            git(checkout, "merge", "--no-ff", "bot/vorobey-hackerpolice-sync", "-m", "merge bot PR")
+            merge = git(checkout, "rev-parse", "HEAD")
+            git(checkout, "push", "origin", f"HEAD:refs/heads/{main_branch}")
+
+            # Keep a separate deletion commit for the missing-blob control.
+            git(checkout, "checkout", "-qb", "deleted", base)
             git(checkout, "rm", "snapshot/playerlist.vorobey-hackerpolice.json")
             git(checkout, "commit", "-m", "delete snapshot")
             deleted = git(checkout, "rev-parse", "HEAD")
-            git(checkout, "push", "origin", "HEAD:refs/heads/main")
+            git(checkout, "push", "origin", "HEAD:refs/heads/deleted")
+            git(checkout, "checkout", "-q", main_branch)
 
             fake_gh = binary / "gh"
             fake_gh.write_text(
                 "#!/bin/sh\n"
                 'case " $* " in\n'
+                "  *base.sha*)\n"
+                # The extended query carries the base SHA, author type, PR
+                # number, and recorded merge commit after the original fields.
+                '    printf \'true\\tclosed\\tmain\\tbot/vorobey-hackerpolice-sync\\t%s\\t%s\\t%s\\t%s\\t%s\\t42\\t%s\\n\' "$FAKE_HEAD_SHA" "$FAKE_PR_AUTHOR" "$FAKE_HEAD_REPO" "$FAKE_BASE_SHA" "$FAKE_PR_AUTHOR_TYPE" "$FAKE_MERGE_SHA"\n'
+                "    ;;\n"
                 "  *user.login*)\n"
                 '    printf \'true\\tclosed\\tmain\\tbot/vorobey-hackerpolice-sync\\t%s\\t%s\\t%s\\n\' "$FAKE_HEAD_SHA" "$FAKE_PR_AUTHOR" "$FAKE_HEAD_REPO"\n'
                 "    ;;\n"
-                "  *)\n"
-                "    printf 'true\\tclosed\\tmain\\tbot/vorobey-hackerpolice-sync\\t%s\\n' \"$FAKE_HEAD_SHA\"\n"
-                "    ;;\n"
+                "  *) exit 1 ;;\n"
                 "esac\n",
                 encoding="utf-8",
             )
@@ -3665,32 +3704,87 @@ class MergedPullRequestShellTests(unittest.TestCase):
                 "BASE_BRANCH": "main",
                 "BOT_BRANCH": "bot/vorobey-hackerpolice-sync",
                 "SNAPSHOT": "snapshot/playerlist.vorobey-hackerpolice.json",
+                "RUNNER_TEMP": str(runner),
+                "FAKE_BASE_SHA": base,
+                "FAKE_HEAD_SHA": head,
+                "FAKE_MERGE_SHA": merge,
                 "FAKE_PR_AUTHOR": "github-actions[bot]",
+                "FAKE_PR_AUTHOR_TYPE": "Bot",
                 "FAKE_HEAD_REPO": "example/project",
+                "FAKE_HEAD_IDENTITY": "bot",
+                "FAKE_HUMAN_SHA": "",
             }
+            script = f"""
+set -euo pipefail
+sha_pattern='^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'
+github_commit_identity() {{
+  if [[ "$1" == "$FAKE_HUMAN_SHA" ]]; then printf 'human\\n';
+  elif [[ "$1" == "$FAKE_HEAD_SHA" ]]; then printf '%s\\n' "$FAKE_HEAD_IDENTITY";
+  else printf 'bot\\n'; fi
+}}
+{function}
+merged_bot_pull_matches_head "$1"
+"""
 
-            def matches(sha: str) -> int:
-                env["FAKE_HEAD_SHA"] = sha
-                result = run(
-                    ["bash", "-c", function + '\nmerged_bot_pull_matches_head "$1"\n', "bash", sha],
-                    checkout,
-                    env,
-                )
+            def matches(sha: str, cwd: Path = checkout) -> int:
+                result = run(["bash", "-c", script, "bash", sha], cwd, env)
                 return result.returncode
 
-            # The same fast-forward commit has no snapshot blob on either side.
-            # Empty failed lookups must not compare equal and authorize a merge.
-            self.assertNotEqual(matches(deleted), 0, "a missing snapshot blob was accepted")
-            # A readable, identical blob remains a valid control.
-            self.assertEqual(matches(base), 0)
+            # A genuine bot PR remains a valid control.
+            self.assertEqual(matches(merge), 0)
 
-            # PR authorship and the source repository are server-provided
+            # A later human commit on the bot branch must not be laundered by
+            # the PR's original bot authorship or by equal final blobs.
+            env["FAKE_HEAD_IDENTITY"] = "human"
+            self.assertNotEqual(matches(merge), 0, "a human head commit was accepted")
+            env["FAKE_HEAD_IDENTITY"] = "bot"
+            env["FAKE_HUMAN_SHA"] = first_head
+            self.assertNotEqual(matches(merge), 0, "a human non-head commit was accepted")
+            env["FAKE_HUMAN_SHA"] = ""
+
+            # The requested commit must be the PR's recorded merge result, not
+            # merely the branch head with matching snapshot bytes.
+            self.assertNotEqual(matches(head), 0, "a direct head commit was accepted as the merge")
+
+            # PR authorship, its type, and source repository are server-provided
             # identity, not information that a branch name can supply.
             env["FAKE_PR_AUTHOR"] = "human"
-            self.assertNotEqual(matches(base), 0, "a human-authored PR was accepted")
+            self.assertNotEqual(matches(merge), 0, "a human-authored PR was accepted")
             env["FAKE_PR_AUTHOR"] = "github-actions[bot]"
+            env["FAKE_PR_AUTHOR_TYPE"] = "User"
+            self.assertNotEqual(matches(merge), 0, "a non-bot PR author type was accepted")
+            env["FAKE_PR_AUTHOR_TYPE"] = "Bot"
             env["FAKE_HEAD_REPO"] = "fork/project"
-            self.assertNotEqual(matches(base), 0, "a fork-head PR was accepted")
+            self.assertNotEqual(matches(merge), 0, "a fork-head PR was accepted")
+            env["FAKE_HEAD_REPO"] = "example/project"
+
+            # Empty failed blob lookups must never compare equal.
+            env["FAKE_HEAD_SHA"] = deleted
+            env["FAKE_MERGE_SHA"] = deleted
+            self.assertNotEqual(matches(deleted), 0, "a missing snapshot blob was accepted")
+
+            # The same proof must work after a shallow clone has fetched the
+            # missing ancestry; a shallow checkout is not a reason to guess.
+            env["FAKE_HEAD_SHA"] = head
+            env["FAKE_MERGE_SHA"] = merge
+            shallow = root / "shallow"
+            git(root, "clone", "--depth=1", f"file://{remote}", str(shallow))
+            self.assertEqual(matches(merge, shallow), 0, "a shallow checkout could not verify the PR")
+
+            # A range beyond the explicit bound must fail closed, even when all
+            # commits have bot identities and the final blobs are readable.
+            git(checkout, "checkout", "-qb", "oversized", base)
+            for index in range(101):
+                git(checkout, "commit", "--allow-empty", "-m", f"oversized {index}")
+            oversized_head = git(checkout, "rev-parse", "HEAD")
+            git(checkout, "push", "--force", "origin", "HEAD:refs/heads/bot/vorobey-hackerpolice-sync")
+            git(checkout, "checkout", "-q", main_branch)
+            git(checkout, "merge", "--no-ff", "oversized", "-m", "merge oversized PR")
+            oversized_merge = git(checkout, "rev-parse", "HEAD")
+            git(checkout, "push", "origin", f"HEAD:refs/heads/{main_branch}")
+            env["FAKE_HEAD_SHA"] = oversized_head
+            env["FAKE_MERGE_SHA"] = oversized_merge
+            self.assertNotEqual(matches(oversized_merge), 0, "an oversized PR range was accepted")
 
 
 if __name__ == "__main__":

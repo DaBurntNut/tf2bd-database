@@ -1273,6 +1273,79 @@ class GithubOutputTests(unittest.TestCase):
             target = Path(tmp) / "output"
             assert_fdopen_failure_closes_descriptor(self, lambda: sync_module._open_github_output(str(target)), OSError)
 
+    def test_github_output_does_not_follow_a_symlink_to_another_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "output"
+            outside = root / "outside"
+            outside.write_text("original\n", encoding="utf-8")
+            target.symlink_to(outside)
+            with (
+                mock.patch.dict(os.environ, {"GITHUB_OUTPUT": str(target)}),
+                self.assertRaises(SyncError),
+            ):
+                sync_module._write_github_outputs(changed=True)
+            self.assertTrue(target.is_symlink())
+            self.assertEqual(outside.read_text(encoding="utf-8"), "original\n")
+
+    def test_open_output_must_be_the_file_that_was_checked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "output"
+            other = root / "other"
+            target.write_bytes(b"checked")
+            other.write_bytes(b"substituted")
+            with (
+                mock.patch("playerlist.os.fstat", return_value=other.stat()),
+                self.assertRaises(OSError),
+            ):
+                sync_module._open_github_output(str(target))
+            self.assertEqual(target.read_bytes(), b"checked")
+
+    def test_a_regular_file_replaced_before_open_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "source"
+            replacement = root / "replacement"
+            target.write_bytes(b"checked")
+            replacement.write_bytes(b"substituted")
+            real_open = os.open
+
+            def replace_before_open(path, flags, mode=0o666):
+                if Path(path) == target:
+                    target.unlink()
+                    replacement.rename(target)
+                return real_open(path, flags, mode)
+
+            with (
+                mock.patch("playerlist.os.open", side_effect=replace_before_open),
+                self.assertRaises(OSError),
+            ):
+                playerlist_module.read_bounded_regular_file(target, 100)
+
+    def test_a_regular_file_replaced_after_open_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "output"
+            replacement = root / "replacement"
+            target.write_bytes(b"checked")
+            replacement.write_bytes(b"substituted")
+            real_fstat = os.fstat
+
+            def replace_after_fstat(fd):
+                status = real_fstat(fd)
+                target.unlink()
+                replacement.rename(target)
+                return status
+
+            with (
+                mock.patch("playerlist.os.fstat", side_effect=replace_after_fstat),
+                self.assertRaises(OSError),
+            ):
+                sync_module._open_github_output(str(target))
+            self.assertEqual(target.read_bytes(), b"substituted")
+            self.assertFalse(replacement.exists())
+
     @unittest.skipUnless(hasattr(os, "mkfifo"), "needs named pipes")
     def test_fifo_output_is_refused_without_waiting_for_a_reader(self):
         with tempfile.TemporaryDirectory() as tmp:

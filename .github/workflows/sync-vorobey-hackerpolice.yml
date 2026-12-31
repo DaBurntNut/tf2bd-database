@@ -359,29 +359,80 @@ jobs:
             esac
           }
 
-          # A merged bot pull request carries the bot's own snapshot content even
-          # when the merge or squash commit names a human author, so matching the
-          # default branch against the pull request head verifies the update
-          # without trusting the commit author alone.
+          # A merged bot pull request can carry the bot's own snapshot content
+          # even when the merge or squash commit names a human author. Accept
+          # that shortcut only for the exact recorded merge result, with a
+          # same-repository bot-authored PR and server-verified Actions-bot
+          # author and committer identities for every commit in its base-to-head
+          # range. A later human commit, a direct push, or an incomplete range
+          # therefore fails closed.
           merged_bot_pull_matches_head() {
             local sha="$1" row state merged base head_ref head_sha head_blob merged_blob pr_author head_repo
-            if ! row=$(gh api "repos/$REPOSITORY/commits/$sha/pulls" --jq 'if length == 1 then .[0] | [(.merged_at != null | tostring), .state, .base.ref, .head.ref, .head.sha, .user.login, .head.repo.full_name] | @tsv else empty end' 2>/dev/null); then
+            local base_sha pr_author_type number merge_sha commits commit
+            local count=0 head_seen=false
+            local -a unshallow=()
+            # Pin the REST version that provides merge_commit_sha. If that
+            # metadata is absent or malformed, the shortcut is unavailable.
+            if ! row=$(gh api --header 'X-GitHub-Api-Version: 2022-11-28' \
+              "repos/$REPOSITORY/commits/$sha/pulls" --jq 'if length == 1 then .[0] | [(.merged_at != null | tostring), .state, .base.ref, .head.ref, .head.sha, .user.login, .head.repo.full_name, .base.sha, (.user.type // ""), (.number | tostring), (.merge_commit_sha // "")] | @tsv else empty end' 2>/dev/null); then
               return 1
             fi
             if [[ -z "$row" ]]; then
               return 1
             fi
-            IFS=$'\t' read -r merged state base head_ref head_sha pr_author head_repo <<< "$row"
+            IFS=$'\t' read -r merged state base head_ref head_sha pr_author head_repo base_sha pr_author_type number merge_sha <<< "$row"
             if [[ "$merged" != "true" || "$state" != "closed" ]]; then
               return 1
             fi
             if [[ "$base" != "$BASE_BRANCH" || "$head_ref" != "$BOT_BRANCH" ]]; then
               return 1
             fi
-            if [[ "$pr_author" != "github-actions[bot]" || "$head_repo" != "$REPOSITORY" ]]; then
+            if [[ "$pr_author" != "github-actions[bot]" || "$pr_author_type" != "Bot" || "$head_repo" != "$REPOSITORY" ]]; then
               return 1
             fi
-            if ! git fetch --no-tags --depth=1 origin "$head_sha" >/dev/null 2>&1; then
+            if [[ ! "$base_sha" =~ $sha_pattern ]] || [[ ! "$head_sha" =~ $sha_pattern ]] ||
+              [[ ! "$merge_sha" =~ $sha_pattern ]] || [[ "$merge_sha" != "$sha" ]] || [[ ! "$number" =~ ^[0-9]+$ ]]; then
+              return 1
+            fi
+            unshallow=()
+            if [[ -f "$(git rev-parse --git-path shallow)" ]]; then
+              unshallow=(--unshallow)
+            fi
+            if ! git fetch --no-tags --filter=blob:none "${unshallow[@]}" origin "$base_sha" "$head_sha" "$sha" >/dev/null 2>&1; then
+              return 1
+            fi
+            if ! git cat-file -e "$base_sha^{commit}" 2>/dev/null ||
+              ! git cat-file -e "$head_sha^{commit}" 2>/dev/null ||
+              ! git cat-file -e "$sha^{commit}" 2>/dev/null ||
+              ! git merge-base --is-ancestor "$base_sha" "$head_sha" 2>/dev/null; then
+              return 1
+            fi
+            # The 101-record bound makes an oversized PR fail closed rather
+            # than silently verifying only its newest commits. The head must
+            # occur in the complete range, and every commit needs server-side
+            # Actions-bot identity, not just a mutable Git author field.
+            commits="$RUNNER_TEMP/pr-commits-$number.txt"
+            rm -f "$commits"
+            if ! git rev-list --max-count=101 "$base_sha..$head_sha" > "$commits"; then
+              return 1
+            fi
+            while IFS= read -r commit; do
+              [[ -z "$commit" ]] && continue
+              if [[ ! "$commit" =~ $sha_pattern ]]; then
+                return 1
+              fi
+              count=$((count + 1))
+              if (( count > 100 )); then
+                return 1
+              fi
+              if [[ "$commit" == "$head_sha" ]]; then
+                head_seen=true
+              fi
+              if [[ "$(github_commit_identity "$commit")" != "bot" ]]; then
+                return 1
+              fi
+            done < "$commits"
+            if [[ "$head_seen" != "true" ]] || (( count == 0 )); then
               return 1
             fi
             if ! head_blob=$(git rev-parse --verify "$head_sha:$SNAPSHOT" 2>/dev/null) || [[ -z "$head_blob" ]]; then
@@ -390,7 +441,10 @@ jobs:
             if ! merged_blob=$(git rev-parse --verify "$sha:$SNAPSHOT" 2>/dev/null) || [[ -z "$merged_blob" ]]; then
               return 1
             fi
-            [[ "$head_blob" == "$merged_blob" ]]
+            if [[ "$head_blob" != "$merged_blob" ]]; then
+              return 1
+            fi
+            rm -f "$commits"
           }
 
           # Git author names and email addresses are mutable. Before a bot-classified
@@ -1626,6 +1680,11 @@ jobs:
         uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
         with:
           token: ${{ secrets.BOT_TOKEN || github.token }}
+          # The action defaults its commit author to the human workflow actor.
+          # Pin both Git identities to the same bot as the server-side PR author
+          # so strict commit attribution remains possible without weakening it.
+          author: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
+          committer: "github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>"
           add-paths: |
             ${{ env.DATABASE }}
             ${{ env.SNAPSHOT }}
