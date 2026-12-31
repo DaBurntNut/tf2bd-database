@@ -6535,6 +6535,19 @@
 				"cheater"
 			],
 			"last_seen": {
+				"player_name": "Book",
+				"time": 1798721584
+			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
+			"steamid": "[U:1:1604465594]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
 				"player_name": "....",
 				"time": 1795886164
 			},
@@ -7656,7 +7669,7 @@
 		},
 		{
 			"attributes": [
-				"suspicious"
+				"cheater"
 			],
 			"last_seen": {
 				"player_name": "cavioulijackson",
