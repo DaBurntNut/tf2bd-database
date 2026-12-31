@@ -104,6 +104,7 @@ __all__ = [
     "render_marker",
     "render_resolution_comment",
     "select_issue",
+    "validate_review_list",
     "validate_sha",
     "verified_resolution",
     "verify_issue_body",
@@ -737,6 +738,83 @@ def select_issue(
     return min(matches, key=lambda entry: entry[0])
 
 
+def validate_review_list(payload: object, *, timelines: Mapping[int, object]) -> None:
+    """Reject title edits that could hide a bot-created snapshot review.
+
+    Review discovery currently uses the exact title, so a renamed review would
+    otherwise disappear from both open and closed selections. The REST timeline
+    records title changes as ``renamed`` events with a ``rename.from``/``to``
+    object. For every Actions-bot issue, build the graph of those title changes
+    and reject it when its current title is connected to ``ISSUE_TITLE``. This
+    catches both a renamed review and one renamed away and back, while leaving
+    unrelated bot issues and their rename history alone.
+
+    A missing or malformed bot timeline is unknown review state and therefore
+    fails closed. Timelines for non-bot issues are not needed or trusted for
+    this check. The caller must supply the complete, server-provided timelines
+    for every bot-authored entry in ``payload``.
+    """
+    if not isinstance(payload, list):
+        raise SyncError("the review-issue list is not a JSON array")
+    if not isinstance(timelines, Mapping):
+        raise SyncError("review-list validation requires server-provided timelines")
+
+    for item in payload:
+        if not isinstance(item, Mapping):
+            raise SyncError("a review-issue entry is not an object")
+        number = item.get("number")
+        title = item.get("title")
+        if not isinstance(number, int) or isinstance(number, bool):
+            raise SyncError("a review-issue entry has no issue number")
+        if not isinstance(title, str):
+            raise SyncError("a review-issue entry has no title")
+        if item.get("author") != BOT_AUTHOR_NAME:
+            continue
+        if "author_type" in item and item["author_type"] != "Bot":
+            raise SyncError("a bot review entry has inconsistent creator metadata")
+
+        events = timelines.get(number)
+        if not isinstance(events, list):
+            raise SyncError("a bot review entry has no complete timeline")
+        if any(not isinstance(event, Mapping) for event in events):
+            raise SyncError("a bot review timeline entry is not an object")
+
+        # Undirected edges preserve the title history even if the API returns
+        # events in an unexpected order. A review renamed through several
+        # intermediate titles remains connected to the original title.
+        title_graph: dict[str, set[str]] = {}
+        for event in events:
+            if event.get("event") != "renamed":
+                continue
+            rename = event.get("rename")
+            if not isinstance(rename, Mapping):
+                raise SyncError("a renamed review event has no rename object")
+            source = rename.get("from")
+            destination = rename.get("to")
+            if not isinstance(source, str) or not source or not isinstance(destination, str) or not destination:
+                raise SyncError("a renamed review event has incomplete title history")
+            title_graph.setdefault(source, set()).add(destination)
+            title_graph.setdefault(destination, set()).add(source)
+
+        if title == ISSUE_TITLE:
+            if ISSUE_TITLE in title_graph:
+                raise SyncError("the snapshot review title has been edited; review state is unknown")
+            continue
+
+        # An unrelated bot issue can have its own rename history. Only a chain
+        # connecting its current title to the review title is suspicious.
+        pending = [title]
+        seen = {title}
+        while pending:
+            current = pending.pop()
+            for neighbor in title_graph.get(current, ()):
+                if neighbor == ISSUE_TITLE:
+                    raise SyncError("the snapshot review title has been edited; review state is unknown")
+                if neighbor not in seen:
+                    seen.add(neighbor)
+                    pending.append(neighbor)
+
+
 def _command_scan(body: str) -> tuple[set[str], set[str]]:
     """Return ``(mentions, instructions)`` for one comment body.
 
@@ -1315,14 +1393,25 @@ def verified_resolution(body: str, events: object) -> str:
     for index in range(close_index):
         if events[index].get("event") == "reopened":
             start = index + 1
-    for event in events[start:close_index]:
-        if (
-            event.get("event") == "commented"
-            and _is_bot_actor(event.get("actor"))
-            and event.get("body") == expected_comment
-        ):
-            return decision
-    return ""
+    # A failed close can leave an issue open after its outcome comment. A later
+    # command can then add another outcome before the close succeeds, without
+    # a reopen. Accept only the latest bot resolution-style reply, not any
+    # older comment that happens to match the current body. Other bot replies
+    # are irrelevant; a malformed resolution-style reply fails closed too.
+    outcome_comment: str | None = None
+    for event in reversed(events[start:close_index]):
+        if event.get("event") != "commented" or not _is_bot_actor(event.get("actor")):
+            continue
+        event_body = event.get("body")
+        if not isinstance(event_body, str):
+            return ""
+        if BOT_REPLY_MARKER not in event_body or "snapshot-review:" not in event_body:
+            continue
+        outcome_comment = event_body
+        break
+    if outcome_comment != expected_comment:
+        return ""
+    return decision
 
 
 def _comment_text(kind: str, *, error: str | None = None, pr_url: str | None = None) -> str:
@@ -1643,6 +1732,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     verify.add_argument("--output", required=True, metavar="PATH", help="verified issue body output file")
 
+    validate = subparsers.add_parser(
+        "validate-review-list", help="reject title edits that could hide a snapshot review"
+    )
+    validate.add_argument("--list-file", required=True, metavar="PATH", help="gh issue list JSON file")
+    validate.add_argument(
+        "--timeline-dir",
+        required=True,
+        metavar="PATH",
+        help="directory containing REST timelines named <issue-number>.json",
+    )
+
     issue = subparsers.add_parser("select-issue", help="find the open snapshot-review issue")
     issue.add_argument("--list-file", required=True, metavar="PATH", help="gh issue list JSON file")
     issue.add_argument("--output", required=True, metavar="PATH", help="issue body output file")
@@ -1787,26 +1887,40 @@ def _run_classify_push(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_timelines(payload: object, directory: Path) -> dict[int, object]:
+    """Load the available server timelines for numbered issue-list entries."""
+    if not isinstance(payload, list):
+        raise SyncError("the review-issue list is not a JSON array")
+    if not directory.is_dir():
+        raise SyncError(read_error_message(display_path(directory), "not a directory"))
+    timelines: dict[int, object] = {}
+    for item in payload:
+        if not isinstance(item, Mapping):
+            continue
+        number = item.get("number")
+        if not isinstance(number, int) or isinstance(number, bool):
+            continue
+        timeline_file = directory / f"{number}.json"
+        if timeline_file.exists():
+            timelines[number] = _read_json_file(timeline_file)
+    return timelines
+
+
+def _run_validate_review_list(args: argparse.Namespace) -> int:
+    payload = _read_json_file(Path(args.list_file))
+    timelines = _load_timelines(payload, Path(args.timeline_dir))
+    validate_review_list(payload, timelines=timelines)
+    print("validated=true")
+    return 0
+
+
 def _run_select_issue(args: argparse.Namespace) -> int:
     payload = _read_json_file(Path(args.list_file))
     timelines: dict[int, object] | None = None
     if args.unresolved_only or args.resolved_only:
         if args.timeline_dir is None:
             raise SyncError("resolution filtering requires --timeline-dir")
-        directory = Path(args.timeline_dir)
-        if not directory.is_dir():
-            raise SyncError(read_error_message(display_path(directory), "not a directory"))
-        timelines = {}
-        if isinstance(payload, list):
-            for item in payload:
-                if not isinstance(item, Mapping):
-                    continue
-                number = item.get("number")
-                if not isinstance(number, int) or isinstance(number, bool):
-                    continue
-                timeline_file = directory / f"{number}.json"
-                if timeline_file.exists():
-                    timelines[number] = _read_json_file(timeline_file)
+        timelines = _load_timelines(payload, Path(args.timeline_dir))
     found = select_issue(
         payload,
         newest=args.newest,
@@ -1857,6 +1971,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_git_evidence(args)
         if args.command == "classify-push":
             return _run_classify_push(args)
+        if args.command == "validate-review-list":
+            return _run_validate_review_list(args)
         if args.command == "select-issue":
             return _run_select_issue(args)
         if args.command == "issue-title":

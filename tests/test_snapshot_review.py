@@ -844,6 +844,76 @@ class ResolutionProvenanceTests(unittest.TestCase):
             )
         )
 
+    def test_a_later_outcome_replaces_an_older_resolution(self):
+        approved = render_marker(SHA_A, SHA_B, resolved="approved")
+        restored = render_marker(SHA_A, SHA_B, resolved="restored")
+        bot = {"login": BOT_AUTHOR_NAME, "type": "Bot"}
+        events = [
+            {
+                "event": "commented",
+                "actor": bot,
+                "body": snapshot_review.render_resolution_comment(approved, "approved"),
+            },
+            {
+                "event": "commented",
+                "actor": bot,
+                "body": snapshot_review.render_resolution_comment(restored, "restored"),
+            },
+            {"event": "closed", "actor": bot},
+        ]
+
+        # A failed close can leave a retryable open issue with more than one
+        # outcome comment and no reopen between them. An older approval must
+        # not authorize a body rewritten after the later restore outcome.
+        self.assertEqual(self._verified(approved, events), "")
+        self.assertEqual(self._verified(restored, events), "restored")
+
+
+class ReviewListProvenanceTests(unittest.TestCase):
+    @staticmethod
+    def _item(title: str = ISSUE_TITLE) -> dict[str, object]:
+        return {
+            "number": 42,
+            "title": title,
+            "body": "review body",
+            "author": BOT_AUTHOR_NAME,
+            "author_type": "Bot",
+        }
+
+    @staticmethod
+    def _rename(source: str, destination: str) -> dict[str, object]:
+        return {
+            "event": "renamed",
+            "actor": {"login": "owner", "type": "User"},
+            "rename": {"from": source, "to": destination},
+        }
+
+    def _validate(self, payload: object, timelines: object) -> None:
+        function = getattr(snapshot_review, "validate_review_list", None)
+        self.assertIsNotNone(function, "review-list rename validation is missing")
+        function(payload, timelines=timelines)
+
+    def test_a_renamed_review_is_rejected_even_when_its_title_no_longer_matches(self):
+        renamed = "maintainer renamed this issue"
+        with self.assertRaises(SyncError):
+            self._validate([self._item(renamed)], {42: [self._rename(ISSUE_TITLE, renamed)]})
+
+    def test_a_review_title_renamed_away_and_back_is_rejected(self):
+        events = [self._rename(ISSUE_TITLE, "temporary"), self._rename("temporary", ISSUE_TITLE)]
+        with self.assertRaises(SyncError):
+            self._validate([self._item()], {42: events})
+
+    def test_an_unrelated_bot_rename_does_not_pause_the_review_guard(self):
+        item = self._item("Release notes")
+        self._validate([item], {42: [self._rename("Old release notes", "Release notes")]})
+
+    def test_a_missing_bot_timeline_fails_closed(self):
+        with self.assertRaises(SyncError):
+            self._validate([self._item()], {})
+
+    def test_an_exact_title_without_rename_events_remains_valid(self):
+        self._validate([self._item()], {42: []})
+
 
 class BodyProvenanceTests(unittest.TestCase):
     """An editable issue body needs server-verified edit provenance."""

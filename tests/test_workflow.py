@@ -1684,6 +1684,8 @@ printf 'failure='; github_commit_identity {"d" * 40}
 set -euo pipefail
 sha_pattern='^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'
 RUNNER_TEMP={root}
+issue_title='Snapshot changed — review required'
+fetch_verified_review_body() {{ [[ "${{VERIFY_FAIL:-0}}" != "1" ]]; }}
 field() {{ printf '%s\\n' "$1" | sed -n "s/^$2=//p" | head -n 1; }}
 python3() {{
   case " $* " in
@@ -1696,10 +1698,18 @@ python3() {{
 accepted_review_sha
 """
 
-            def run(found: str, resolution: str, latest: str) -> subprocess.CompletedProcess[str]:
+            def run(
+                found: str, resolution: str, latest: str, verify_fail: str = "0"
+            ) -> subprocess.CompletedProcess[str]:
                 return subprocess.run(
                     ["bash", "-c", script],
-                    env={**os.environ, "FOUND": found, "RESOLUTION": resolution, "LATEST": latest},
+                    env={
+                        **os.environ,
+                        "FOUND": found,
+                        "RESOLUTION": resolution,
+                        "LATEST": latest,
+                        "VERIFY_FAIL": verify_fail,
+                    },
                     capture_output=True,
                     text=True,
                     encoding="utf-8",
@@ -1712,6 +1722,8 @@ accepted_review_sha
             valid = run("true", "approved", "b" * 40)
             self.assertEqual(valid.returncode, 0, valid.stderr)
             self.assertEqual(valid.stdout, "b" * 40 + "\n")
+            failed_verification = run("true", "approved", "b" * 40, verify_fail="1")
+            self.assertNotEqual(failed_verification.returncode, 0)
             for found, resolution, latest in (
                 ("garbage", "approved", "b" * 40),
                 ("true", "", "b" * 40),
@@ -1972,6 +1984,15 @@ exit 3
             self.assertIn("found=true", selected.stdout)
             self.assertIn("issue_number=501", selected.stdout)
 
+    def test_review_discovery_rejects_renamed_bot_reviews(self):
+        """An editable title cannot make a bot review disappear from discovery."""
+        guard = self.guard_step()
+        self.assertIn('select(.author == "github-actions[bot]")', guard)
+        self.assertIn("rename: .rename", guard)
+        self.assertIn("validate-review-list", guard)
+        self.assertIn('fetch_review_timelines "$RUNNER_TEMP/review-issues.json"', guard)
+        self.assertIn('fetch_review_timelines "$RUNNER_TEMP/closed-issues.json"', guard)
+
     def test_issue_listings_are_never_left_to_the_tool_default(self):
         """Every review lookup paginates instead of using a bounded list.
 
@@ -2143,7 +2164,8 @@ exit 3
         # Reuses the closed review listing, and re-lists only when it is missing.
         self.assertIn('--list-file "$RUNNER_TEMP/closed-issues.json"', helper)
         self.assertIn("select-issue --newest", helper)
-        self.assertIn('[[ -n "$(field "$marked" resolved)" ]]', helper)
+        self.assertIn('fetch_verified_review_body "$decided_number" "$issue_title" CLOSED', helper)
+        self.assertIn('[[ -z "$(field "$marked" resolved)" || -z "$(field "$marked" latest_sha)" ]]', helper)
         self.assertIn('cmp -s "$reviewed" "$SNAPSHOT"', helper)
         self.assertEqual(helper.count('field "$marked" resolved'), 1)
 
