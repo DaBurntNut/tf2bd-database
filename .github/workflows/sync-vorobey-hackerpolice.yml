@@ -359,7 +359,7 @@ jobs:
             if [[ "$expected_body" != "-" ]]; then
               verify_args+=(--body-file "$expected_body")
             fi
-            if ! python3 scripts/snapshot_review.py verify-body "${verify_args[@]}"; then
+            if ! python3 scripts/snapshot_review.py verify-body "${verify_args[@]}" >&2; then
               rm -f "${responses[@]}" "$output"
               return 1
             fi
@@ -1583,7 +1583,7 @@ jobs:
             if [[ "$expected_body" != "-" ]]; then
               verify_args+=(--body-file "$expected_body")
             fi
-            if ! python3 scripts/snapshot_review.py verify-body "${verify_args[@]}"; then
+            if ! python3 scripts/snapshot_review.py verify-body "${verify_args[@]}" >&2; then
               rm -f "${responses[@]}" "$output"
               return 1
             fi

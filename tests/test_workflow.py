@@ -1676,6 +1676,8 @@ printf 'failure='; github_commit_identity {"d" * 40}
         start = guard.index("          accepted_review_sha() {")
         end = guard.index("\n          }", start) + len("\n          }")
         helper = guard[start:end]
+        self.assertIn('fetch_verified_review_body "$number" "$issue_title" CLOSED', helper)
+        self.assertIn('--body-file "$RUNNER_TEMP/accepted-issue-body-verified.md"', helper)
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "closed-issues.json").write_text("[]", encoding="utf-8")
@@ -1992,6 +1994,11 @@ exit 3
         self.assertIn("validate-review-list", guard)
         self.assertIn('fetch_review_timelines "$RUNNER_TEMP/review-issues.json"', guard)
         self.assertIn('fetch_review_timelines "$RUNNER_TEMP/closed-issues.json"', guard)
+
+    def test_verify_body_diagnostics_do_not_pollute_captured_results(self):
+        """Verifier chatter must not corrupt command-substitution results."""
+        self.assertEqual(self.guard_step().count('verify-body "${verify_args[@]}" >&2'), 1)
+        self.assertEqual(self.review_step().count('verify-body "${verify_args[@]}" >&2'), 1)
 
     def test_issue_listings_are_never_left_to_the_tool_default(self):
         """Every review lookup paginates instead of using a bounded list.
