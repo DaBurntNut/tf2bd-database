@@ -4,7 +4,7 @@
 		"authors": [
 			"Garou3299 and those who contributed to https://github.com/Garou3299/tf2bd-database/discussions/1"
 		],
-		"description": "A database of Team Fortress 2 players flagged for cheating, suspicious behavior, or racist behavior.",
+		"description": "Database of Cheaters and Suspicious Players in Team Fortress 2.",
 		"title": "Garou3299 TF2BD Database",
 		"update_url": "https://raw.githubusercontent.com/Garou3299/tf2bd-database/refs/heads/master/playerlist.garou3299.json"
 	},
@@ -215,10 +215,11 @@
 			],
 			"last_seen": {
 				"player_name": "YAKUB",
-				"time": 1782749511
+				"time": 1798635630
 			},
 			"proof": [
-				"[auto] automatically marked: Racist | reason: \"its ok my nigger\""
+				"[auto] automatically marked: Racist | reason: \"its ok my nigger\"",
+				"[auto] automatically marked: Racist | reason: \"make a tele exit on roof nigga\""
 			],
 			"steamid": "[U:1:100103699]"
 		},
@@ -244,6 +245,19 @@
 				"Reason: Listed as a cheater on Vorobey hackerpolice list"
 			],
 			"steamid": "[U:1:104304644]"
+		},
+		{
+			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "Unico",
+				"time": 1797168933
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:111727295]"
 		},
 		{
 			"attributes": [
@@ -280,6 +294,19 @@
 				"[auto] automatically marked: Racist | reason: \"these knockback niggas keep on ruining my ubers\""
 			],
 			"steamid": "[U:1:117412948]"
+		},
+		{
+			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "LARA",
+				"time": 1797618685
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"fucking nigger\""
+			],
+			"steamid": "[U:1:117672542]"
 		},
 		{
 			"attributes": [
@@ -358,6 +385,19 @@
 				"time": 1795453670
 			},
 			"steamid": "[U:1:128034940]"
+		},
+		{
+			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "Kuming for A Cutie",
+				"time": 1798566276
+			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
+			"steamid": "[U:1:131493051]"
 		},
 		{
 			"attributes": [
@@ -498,6 +538,19 @@
 				"racist"
 			],
 			"last_seen": {
+				"player_name": "Dee",
+				"time": 1798300043
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"fuyck off nigger\""
+			],
+			"steamid": "[U:1:162669739]"
+		},
+		{
+			"attributes": [
+				"racist"
+			],
+			"last_seen": {
 				"player_name": ".",
 				"time": 1784296849
 			},
@@ -522,10 +575,18 @@
 			],
 			"last_seen": {
 				"player_name": "aldogrichards",
-				"time": 1779629791
+				"time": 1798559501
 			},
 			"proof": [
-				"[auto] automatically marked: Racist | reason: \"black nigger\""
+				"[auto] automatically marked: Racist | reason: \"black nigger\"",
+				"[auto] automatically marked: Racist | reason: \"FUCK YOU NIGGER!\"",
+				"[auto] automatically marked: Racist | reason: \"FUCK YOU NIGGER!FUCK YOU NIGGER!FUCK YOU NIGGER!FUCK YOU NIGGER!FUCK YOU NIGGER!\"",
+				"[auto] automatically marked: Racist | reason: \"YEAH FUCK YOU NIGGER!\"",
+				"[auto] automatically marked: Racist | reason: \"FUCK YOU NIGGERS!\"",
+				"[auto] automatically marked: Racist | reason: \"ALL NIGGERS WILL DIE HERE\"",
+				"[auto] automatically marked: Racist | reason: \"HALF A NIGGER IS A WHOLE NIGGER\"",
+				"[auto] automatically marked: Racist | reason: \"YOU CAN TALK WHEN A NIGGER FUCKS YOUR BELOVED MOTHER\"",
+				"[auto] automatically marked: Racist | reason: \"ATTENTIOON! THERE IS A NIGGER NAMED NOOB.EXE IN OUR TEAM. PLEASE KICK HIM!\""
 			],
 			"steamid": "[U:1:172334023]"
 		},
@@ -617,7 +678,7 @@
 				"time": 1796316238
 			},
 			"proof": [
-				"Playing together with his friend [U:1:104304644]"
+				"Playing together with his friend [U:1:104304644], who was a known cheater on Vorobey hackerpolice list."
 			],
 			"steamid": "[U:1:183442670]"
 		},
@@ -627,14 +688,15 @@
 			],
 			"last_seen": {
 				"player_name": "Homophobic gay sex",
-				"time": 1795183112
+				"time": 1798472352
 			},
 			"proof": [
 				"[auto] automatically marked: Racist | reason: \"Nigga is you cheating?\"",
 				"[auto] automatically marked: Racist | reason: \"Niggas\"",
 				"[auto] automatically marked: Racist | reason: \"I will molesdt you lil nigga\"",
 				"[auto] automatically marked: Racist | reason: \"Nigga is yo cheatin?\"",
-				"[auto] automatically marked: Racist | reason: \"Nigga is you cheatin?\""
+				"[auto] automatically marked: Racist | reason: \"Nigga is you cheatin?\"",
+				"[auto] automatically marked: Racist | reason: \"How old is this lil nigga?\""
 			],
 			"steamid": "[U:1:186218510]"
 		},
@@ -756,6 +818,32 @@
 				"[auto] automatically marked: Racist | reason: \"is ginger nigga\""
 			],
 			"steamid": "[U:1:211291497]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "hartphys",
+				"time": 1798304280
+			},
+			"proof": [
+				"Bot Account"
+			],
+			"steamid": "[U:1:212796563]"
+		},
+		{
+			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "hyak",
+				"time": 1798205576
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:215434897]"
 		},
 		{
 			"attributes": [
@@ -991,6 +1079,19 @@
 		},
 		{
 			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "wish",
+				"time": 1797781859
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"im dabest spy in team go other class nigga\""
+			],
+			"steamid": "[U:1:274216416]"
+		},
+		{
+			"attributes": [
 				"cheater"
 			],
 			"last_seen": {
@@ -1205,6 +1306,19 @@
 				"racist"
 			],
 			"last_seen": {
+				"player_name": "beluga",
+				"time": 1796836741
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"NIGGER\""
+			],
+			"steamid": "[U:1:355168749]"
+		},
+		{
+			"attributes": [
+				"racist"
+			],
+			"last_seen": {
 				"player_name": "goon emperor",
 				"time": 1780941000
 			},
@@ -1256,10 +1370,11 @@
 			],
 			"last_seen": {
 				"player_name": "HAMBURBER",
-				"time": 1796059572
+				"time": 1797182806
 			},
 			"proof": [
-				"[auto] automatically marked: Racist | reason: \"someone kill nigger soldier above\""
+				"[auto] automatically marked: Racist | reason: \"someone kill nigger soldier above\"",
+				"[auto] automatically marked: Racist | reason: \"dumb niggas\""
 			],
 			"steamid": "[U:1:380724375]"
 		},
@@ -1415,6 +1530,20 @@
 		},
 		{
 			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "Dr. Goon",
+				"time": 1797954725
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"fucking nigger\"",
+				"[auto] automatically marked: Racist | reason: \"ok nigger\""
+			],
+			"steamid": "[U:1:421403666]"
+		},
+		{
+			"attributes": [
 				"cheater"
 			],
 			"last_seen": {
@@ -1425,6 +1554,19 @@
 				"Silent Aim, ESP & Anti-backstab"
 			],
 			"steamid": "[U:1:422798683]"
+		},
+		{
+			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "Kanade",
+				"time": 1796406680
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"nigga\""
+			],
+			"steamid": "[U:1:423327882]"
 		},
 		{
 			"attributes": [
@@ -1445,6 +1587,19 @@
 				"time": 1780665480
 			},
 			"steamid": "[U:1:428916295]"
+		},
+		{
+			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "narcissistic film watcher",
+				"time": 1798477581
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:429586564]"
 		},
 		{
 			"attributes": [
@@ -1574,6 +1729,19 @@
 				"racist"
 			],
 			"last_seen": {
+				"player_name": "MohannedHOS",
+				"time": 1797266122
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"team nigga stand up!\""
+			],
+			"steamid": "[U:1:450199695]"
+		},
+		{
+			"attributes": [
+				"racist"
+			],
+			"last_seen": {
 				"player_name": "GlueSniffer",
 				"time": 1789063664
 			},
@@ -1669,6 +1837,100 @@
 		},
 		{
 			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "\ud83d\ude02",
+				"time": 1798637259
+			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
+			"steamid": "[U:1:624552699]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "nexal \u232c",
+				"time": 1797602087
+			},
+			"proof": [
+				"Bot Account"
+			],
+			"steamid": "[U:1:624982785]"
+		},
+		{
+			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "cavej5153",
+				"time": 1797268232
+			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
+			"steamid": "[U:1:630777153]"
+		},
+		{
+			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "Flabba Babba Wabba Jabba Noonga",
+				"time": 1797445906
+			},
+			"proof": [
+				"ESP & Crit Bucket"
+			],
+			"steamid": "[U:1:631000080]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "spy radar",
+				"time": 1796835899
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:633541252]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "niggabigdickplayergamer123",
+				"time": 1796475968
+			},
+			"proof": [
+				"Aimbot & ESP"
+			],
+			"steamid": "[U:1:634619558]"
+		},
+		{
+			"attributes": [
+				"cheater",
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "lobotimized bot",
+				"time": 1796578531
+			},
+			"proof": [
+				"Silent Aim & ESP",
+				"[auto] automatically marked: Racist | reason: \"desperate nigga\"",
+				"[auto] automatically marked: Racist | reason: \"niggers\""
+			],
+			"steamid": "[U:1:639804523]"
+		},
+		{
+			"attributes": [
 				"suspicious"
 			],
 			"last_seen": {
@@ -1685,10 +1947,52 @@
 				"cheater"
 			],
 			"last_seen": {
+				"player_name": "The Bodyshot of '87",
+				"time": 1798303951
+			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
+			"steamid": "[U:1:641431001]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "babacoco",
+				"time": 1797867743
+			},
+			"proof": [
+				"Aimbot & ESP"
+			],
+			"steamid": "[U:1:643316019]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
 				"player_name": "Nice Guy",
 				"time": 1794765209
 			},
 			"steamid": "[U:1:645477942]"
+		},
+		{
+			"attributes": [
+				"cheater",
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "Martini-Henry",
+				"time": 1796730143
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"fucking nigger\"",
+				"Silent Aim & ESP",
+				"[auto] automatically marked: Racist | reason: \"no life nigga lmao\""
+			],
+			"steamid": "[U:1:646538825]"
 		},
 		{
 			"attributes": [
@@ -1708,6 +2012,19 @@
 				"cheater"
 			],
 			"last_seen": {
+				"player_name": "Rollin''",
+				"time": 1798465851
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:650602730]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
 				"player_name": "howard",
 				"time": 1792865289
 			},
@@ -1715,6 +2032,19 @@
 				"Silent Aim & ESP"
 			],
 			"steamid": "[U:1:656239531]"
+		},
+		{
+			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "Mui",
+				"time": 1798566910
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:656980691]"
 		},
 		{
 			"attributes": [
@@ -1881,6 +2211,34 @@
 		},
 		{
 			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "...",
+				"time": 1797445619
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:664552516]"
+		},
+		{
+			"attributes": [
+				"cheater",
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "THON",
+				"time": 1797265120
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list",
+				"[auto] automatically marked: Racist | reason: \"nigger\""
+			],
+			"steamid": "[U:1:666616956]"
+		},
+		{
+			"attributes": [
 				"suspicious"
 			],
 			"last_seen": {
@@ -1900,7 +2258,23 @@
 				"player_name": "starxnamoon",
 				"time": 1794331370
 			},
+			"proof": [
+				"ESP"
+			],
 			"steamid": "[U:1:671572854]"
+		},
+		{
+			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "mutu_180",
+				"time": 1797612668
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:672357760]"
 		},
 		{
 			"attributes": [
@@ -1914,6 +2288,24 @@
 				"ESP & Crit Bucket"
 			],
 			"steamid": "[U:1:673127243]"
+		},
+		{
+			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "Hxwkyy",
+				"time": 1797960404
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"nigga u js spam ;(\"",
+				"[auto] automatically marked: Racist | reason: \"comeone niggers\"",
+				"[auto] automatically marked: Racist | reason: \"date a fat nigger\"",
+				"[auto] automatically marked: Racist | reason: \"ns nigga\"",
+				"[auto] automatically marked: Racist | reason: \"fucking nigger\"",
+				"[auto] automatically marked: Racist | reason: \"spy camping retarded nigger\""
+			],
+			"steamid": "[U:1:675880936]"
 		},
 		{
 			"attributes": [
@@ -1950,6 +2342,19 @@
 				"Silent Aim, Crit Bucket & ESP"
 			],
 			"steamid": "[U:1:676358012]"
+		},
+		{
+			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "Tyrannous Troy",
+				"time": 1797177808
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:676551351]"
 		},
 		{
 			"attributes": [
@@ -2136,6 +2541,19 @@
 				"Bot Account"
 			],
 			"steamid": "[U:1:703930817]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "you always getting full",
+				"time": 1797441606
+			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
+			"steamid": "[U:1:704121311]"
 		},
 		{
 			"attributes": [
@@ -2402,6 +2820,19 @@
 				"cheater"
 			],
 			"last_seen": {
+				"player_name": "finn",
+				"time": 1796477830
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:718399558]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
 				"player_name": "adorable filter",
 				"time": 1795437504
 			},
@@ -2448,7 +2879,7 @@
 		},
 		{
 			"attributes": [
-				"cheater"
+				"suspicious"
 			],
 			"last_seen": {
 				"player_name": "Oy Vey, the Goyim know!",
@@ -2513,12 +2944,15 @@
 		},
 		{
 			"attributes": [
-				"cheater"
+				"suspicious"
 			],
 			"last_seen": {
 				"player_name": "Yuno",
 				"time": 1794938231
 			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
 			"steamid": "[U:1:733591217]"
 		},
 		{
@@ -2585,6 +3019,19 @@
 				"Silent Aim, ESP & Crit Bucket"
 			],
 			"steamid": "[U:1:737226394]"
+		},
+		{
+			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "Jarate (lebronjames6810)",
+				"time": 1797444865
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"nigger blu\""
+			],
+			"steamid": "[U:1:738167411]"
 		},
 		{
 			"attributes": [
@@ -2722,6 +3169,19 @@
 				"cheater"
 			],
 			"last_seen": {
+				"player_name": "i love your girlfriend",
+				"time": 1798205824
+			},
+			"proof": [
+				"Aimbot & ESP"
+			],
+			"steamid": "[U:1:751864881]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
 				"player_name": "cheater",
 				"time": 1789748543
 			},
@@ -2762,7 +3222,7 @@
 		},
 		{
 			"attributes": [
-				"cheater"
+				"suspicious"
 			],
 			"last_seen": {
 				"player_name": "i recommend to HATE ENA BBQ!",
@@ -2792,6 +3252,19 @@
 				"time": 1795437989
 			},
 			"steamid": "[U:1:766137112]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "me",
+				"time": 1797861006
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:766348129]"
 		},
 		{
 			"attributes": [
@@ -2981,6 +3454,19 @@
 				"cheater"
 			],
 			"last_seen": {
+				"player_name": "SYS//:<CallBackPing>",
+				"time": 1796928273
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:813748655]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
 				"player_name": "\u266b WSDGOTY \u30c4",
 				"time": 1792857250
 			},
@@ -3001,6 +3487,19 @@
 				"[auto] automatically marked: Racist | reason: \"nigga out here butterknifing me to death\""
 			],
 			"steamid": "[U:1:822177965]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "heang",
+				"time": 1797865861
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:830464543]"
 		},
 		{
 			"attributes": [
@@ -3083,6 +3582,19 @@
 				"suspicious"
 			],
 			"last_seen": {
+				"player_name": "Not_xz",
+				"time": 1796735067
+			},
+			"proof": [
+				"Playing together with a cheater [U:1:1891884927]"
+			],
+			"steamid": "[U:1:848727039]"
+		},
+		{
+			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
 				"player_name": "\u041f\u043b\u0430\u0447\u044c\u0411\u043e\u043b\u044c\u0448\u0435",
 				"time": 1795881778
 			},
@@ -3116,6 +3628,20 @@
 				"[auto] automatically marked: Racist | reason: \"nigger^\""
 			],
 			"steamid": "[U:1:861076577]"
+		},
+		{
+			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "zz",
+				"time": 1796928845
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"nigger\"",
+				"[auto] automatically marked: Racist | reason: \"no hes just a nigger\""
+			],
+			"steamid": "[U:1:863260853]"
 		},
 		{
 			"attributes": [
@@ -3694,6 +4220,19 @@
 		},
 		{
 			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "june007",
+				"time": 1798302745
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:1039630562]"
+		},
+		{
+			"attributes": [
 				"cheater"
 			],
 			"last_seen": {
@@ -3707,7 +4246,7 @@
 		},
 		{
 			"attributes": [
-				"cheater"
+				"suspicious"
 			],
 			"last_seen": {
 				"player_name": "PrinceLoveTakis",
@@ -3786,6 +4325,19 @@
 		},
 		{
 			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "man in rick owens",
+				"time": 1796563649
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:1053299036]"
+		},
+		{
+			"attributes": [
 				"racist"
 			],
 			"last_seen": {
@@ -3804,10 +4356,11 @@
 			],
 			"last_seen": {
 				"player_name": "Testicular Manslaughter",
-				"time": 1790956884
+				"time": 1798216084
 			},
 			"proof": [
-				"[auto] automatically marked: Racist | reason: \"this nigga devil is cheating\""
+				"[auto] automatically marked: Racist | reason: \"this nigga devil is cheating\"",
+				"[auto] automatically marked: Racist | reason: \"riddu is a nigger\""
 			],
 			"steamid": "[U:1:1053888193]"
 		},
@@ -3870,6 +4423,19 @@
 				"time": 1779988389
 			},
 			"steamid": "[U:1:1067892869]"
+		},
+		{
+			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "Bank_Sell",
+				"time": 1798298683
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:1068195792]"
 		},
 		{
 			"attributes": [
@@ -4049,11 +4615,12 @@
 				"racist"
 			],
 			"last_seen": {
-				"player_name": "Arthur",
-				"time": 1794072362
+				"player_name": "Are You Falling In Love?",
+				"time": 1797356852
 			},
 			"proof": [
-				"[auto] automatically marked: Racist | reason: \"nigga\""
+				"[auto] automatically marked: Racist | reason: \"nigga\"",
+				"[auto] automatically marked: Racist | reason: \"nigger\""
 			],
 			"steamid": "[U:1:1097348177]"
 		},
@@ -4124,14 +4691,16 @@
 				"racist"
 			],
 			"last_seen": {
-				"player_name": "buy me australium pro ks medigu",
-				"time": 1796319264
+				"player_name": "somewhat reliable medic i guess",
+				"time": 1796574358
 			},
 			"proof": [
 				"[auto] automatically marked: Racist | reason: \"NIGGER\"",
 				"[auto] automatically marked: Racist | reason: \"nIGGER\"",
 				"[auto] automatically marked: Racist | reason: \"NIGGER HEPL\"",
-				"[auto] automatically marked: Racist | reason: \"nigger you two MOVE\""
+				"[auto] automatically marked: Racist | reason: \"nigger you two MOVE\"",
+				"[auto] automatically marked: Racist | reason: \"nigga\"",
+				"[auto] automatically marked: Racist | reason: \"nigger\""
 			],
 			"steamid": "[U:1:1101538086]"
 		},
@@ -4222,6 +4791,19 @@
 		},
 		{
 			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "76561199084821381",
+				"time": 1798125566
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:1124555653]"
+		},
+		{
+			"attributes": [
 				"racist"
 			],
 			"last_seen": {
@@ -4233,6 +4815,19 @@
 				"[auto] automatically marked: Racist | reason: \"we are still ballin niggas\""
 			],
 			"steamid": "[U:1:1126086039]"
+		},
+		{
+			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "paul abdul",
+				"time": 1798482055
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"kill these niggers\""
+			],
+			"steamid": "[U:1:1132537350]"
 		},
 		{
 			"attributes": [
@@ -4576,6 +5171,19 @@
 				"racist"
 			],
 			"last_seen": {
+				"player_name": "HumourousBear",
+				"time": 1798214102
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"yo vacc nigga\""
+			],
+			"steamid": "[U:1:1193271863]"
+		},
+		{
+			"attributes": [
+				"racist"
+			],
+			"last_seen": {
 				"player_name": "Akira",
 				"time": 1783701877
 			},
@@ -4610,6 +5218,19 @@
 				"https://youtu.be/t7P9g7Ul4X8"
 			],
 			"steamid": "[U:1:1199049224]"
+		},
+		{
+			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "Brucifer",
+				"time": 1798391054
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"nigga sagoory\""
+			],
+			"steamid": "[U:1:1200427625]"
 		},
 		{
 			"attributes": [
@@ -4673,6 +5294,19 @@
 		},
 		{
 			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "U WOT?",
+				"time": 1797349816
+			},
+			"proof": [
+				"Playing together with his friend [U:1:269327660], who was a known cheater on Vorobey hackerpolice list."
+			],
+			"steamid": "[U:1:1224100357]"
+		},
+		{
+			"attributes": [
 				"cheater"
 			],
 			"last_seen": {
@@ -4683,6 +5317,19 @@
 				"https://youtu.be/hf1TIfdjnJo?t=1680"
 			],
 			"steamid": "[U:1:1224631604]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "Emiya",
+				"time": 1798472892
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:1230848912]"
 		},
 		{
 			"attributes": [
@@ -4885,6 +5532,19 @@
 		},
 		{
 			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "KabOoM!?!",
+				"time": 1797170930
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:1276937782]"
+		},
+		{
+			"attributes": [
 				"cheater"
 			],
 			"last_seen": {
@@ -4931,7 +5591,7 @@
 		},
 		{
 			"attributes": [
-				"cheater"
+				"suspicious"
 			],
 			"last_seen": {
 				"player_name": "ROBLOX",
@@ -4956,7 +5616,7 @@
 		},
 		{
 			"attributes": [
-				"cheater"
+				"suspicious"
 			],
 			"last_seen": {
 				"player_name": "raaaaaaaaaaaaaaaaaaaa",
@@ -5146,6 +5806,21 @@
 		},
 		{
 			"attributes": [
+				"suspicious",
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "Abbie",
+				"time": 1797445376
+			},
+			"proof": [
+				"ESP",
+				"[auto] automatically marked: Racist | reason: \"nigga blaster\""
+			],
+			"steamid": "[U:1:1431566702]"
+		},
+		{
+			"attributes": [
 				"racist"
 			],
 			"last_seen": {
@@ -5285,6 +5960,32 @@
 				"cheater"
 			],
 			"last_seen": {
+				"player_name": "I3Smilez",
+				"time": 1797094899
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:1485754359]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "spooky",
+				"time": 1798557415
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:1486009757]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
 				"player_name": "GunMoGomun",
 				"time": 1789660650
 			},
@@ -5365,7 +6066,20 @@
 		},
 		{
 			"attributes": [
-				"cheater",
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "Maman",
+				"time": 1797788767
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:1512775188]"
+		},
+		{
+			"attributes": [
+				"suspicious",
 				"racist"
 			],
 			"last_seen": {
@@ -5433,6 +6147,19 @@
 		},
 		{
 			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "SHIBAL",
+				"time": 1797438706
+			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
+			"steamid": "[U:1:1524845886]"
+		},
+		{
+			"attributes": [
 				"racist"
 			],
 			"last_seen": {
@@ -5472,7 +6199,7 @@
 		},
 		{
 			"attributes": [
-				"cheater"
+				"suspicious"
 			],
 			"last_seen": {
 				"player_name": "T-S",
@@ -5541,6 +6268,19 @@
 				"ESP & Crit Bucket"
 			],
 			"steamid": "[U:1:1551115645]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "Marineantae",
+				"time": 1798127545
+			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
+			"steamid": "[U:1:1562247898]"
 		},
 		{
 			"attributes": [
@@ -5795,6 +6535,19 @@
 				"cheater"
 			],
 			"last_seen": {
+				"player_name": "Book",
+				"time": 1798721584
+			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
+			"steamid": "[U:1:1604465594]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
 				"player_name": "....",
 				"time": 1795886164
 			},
@@ -5854,6 +6607,19 @@
 				"cheater"
 			],
 			"last_seen": {
+				"player_name": "blake",
+				"time": 1797168403
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:1626068357]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
 				"player_name": "F\u0e1acker",
 				"time": 1779989319
 			},
@@ -5901,6 +6667,19 @@
 		},
 		{
 			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "MrDoge",
+				"time": 1797354650
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:1675856764]"
+		},
+		{
+			"attributes": [
 				"cheater"
 			],
 			"last_seen": {
@@ -5908,6 +6687,19 @@
 				"time": 1784640641
 			},
 			"steamid": "[U:1:1676664121]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "alot of piss",
+				"time": 1797168127
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:1681255991]"
 		},
 		{
 			"attributes": [
@@ -5934,6 +6726,19 @@
 		},
 		{
 			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "Rolin",
+				"time": 1796580015
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:1696203068]"
+		},
+		{
+			"attributes": [
 				"suspicious"
 			],
 			"last_seen": {
@@ -5944,6 +6749,19 @@
 				"ESP"
 			],
 			"steamid": "[U:1:1697810101]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "MaybeBaby",
+				"time": 1797871802
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:1698211563]"
 		},
 		{
 			"attributes": [
@@ -5993,6 +6811,19 @@
 		},
 		{
 			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "Segton Slay",
+				"time": 1797772741
+			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
+			"steamid": "[U:1:1709548408]"
+		},
+		{
+			"attributes": [
 				"cheater"
 			],
 			"last_seen": {
@@ -6006,7 +6837,7 @@
 		},
 		{
 			"attributes": [
-				"cheater"
+				"suspicious"
 			],
 			"last_seen": {
 				"player_name": "*",
@@ -6019,18 +6850,19 @@
 				"racist"
 			],
 			"last_seen": {
-				"player_name": "maybepurple",
-				"time": 1793451495
+				"player_name": "smoke",
+				"time": 1797350060
 			},
 			"proof": [
 				"[auto] automatically marked: Racist | reason: \"heal pls nigger\"",
-				"[auto] automatically marked: Racist | reason: \"NIGGER\""
+				"[auto] automatically marked: Racist | reason: \"NIGGER\"",
+				"[auto] automatically marked: Racist | reason: \"I will carry nigga\""
 			],
 			"steamid": "[U:1:1717215315]"
 		},
 		{
 			"attributes": [
-				"cheater"
+				"suspicious"
 			],
 			"last_seen": {
 				"player_name": "balling",
@@ -6167,6 +6999,32 @@
 		},
 		{
 			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "Zelly",
+				"time": 1797178915
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:1807434017]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "cincoooooo",
+				"time": 1797170293
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:1811113427]"
+		},
+		{
+			"attributes": [
 				"racist"
 			],
 			"last_seen": {
@@ -6177,6 +7035,19 @@
 				"[auto] automatically marked: Racist | reason: \"gay ass nigga\""
 			],
 			"steamid": "[U:1:1812902520]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "MoodieMaggie",
+				"time": 1796733247
+			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
+			"steamid": "[U:1:1814701758]"
 		},
 		{
 			"attributes": [
@@ -6213,7 +7084,6 @@
 		},
 		{
 			"attributes": [
-				"cheater",
 				"racist"
 			],
 			"last_seen": {
@@ -6351,6 +7221,32 @@
 				"cheater"
 			],
 			"last_seen": {
+				"player_name": "Seras Victoria",
+				"time": 1796408720
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:1858385954]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "REDD TEAM",
+				"time": 1796730794
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:1859084660]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
 				"player_name": "Earl",
 				"time": 1788096953
 			},
@@ -6430,6 +7326,32 @@
 				"time": 1780581886
 			},
 			"steamid": "[U:1:1887070740]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "Mr.Roblox",
+				"time": 1796733266
+			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
+			"steamid": "[U:1:1891884927]"
+		},
+		{
+			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "Zero",
+				"time": 1796494163
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"nigga what the fuck\""
+			],
+			"steamid": "[U:1:1893653296]"
 		},
 		{
 			"attributes": [
@@ -6623,6 +7545,19 @@
 				"cheater"
 			],
 			"last_seen": {
+				"player_name": "Where is He?",
+				"time": 1797168389
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:1922280942]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
 				"player_name": "DingleBalls.",
 				"time": 1793115638
 			},
@@ -6656,6 +7591,19 @@
 				"Crit Bucket"
 			],
 			"steamid": "[U:1:1923859903]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "medic sex",
+				"time": 1797264395
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:1924581317]"
 		},
 		{
 			"attributes": [
@@ -6718,6 +7666,19 @@
 				"ESP"
 			],
 			"steamid": "[U:1:1927492886]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "cavioulijackson",
+				"time": 1798565270
+			},
+			"proof": [
+				"Silent Aim & ESP"
+			],
+			"steamid": "[U:1:1933443383]"
 		}
 	]
 }
