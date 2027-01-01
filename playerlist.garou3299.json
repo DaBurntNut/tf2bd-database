@@ -91,6 +91,19 @@
 		},
 		{
 			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "\u2b52\u8fde\u5403\u996d\u90fd\u5acc\u7d2f\u7684ruru\u718a",
+				"time": 1798730697
+			},
+			"proof": [
+				"Friend of [U:1:1416349613] ?"
+			],
+			"steamid": "[U:1:57720453]"
+		},
+		{
+			"attributes": [
 				"racist"
 			],
 			"last_seen": {
@@ -921,6 +934,19 @@
 				"ESP"
 			],
 			"steamid": "[U:1:231623374]"
+		},
+		{
+			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "tacorat",
+				"time": 1798741555
+			},
+			"proof": [
+				"Playing together with his friend [U:1:883708625], who was a known cheater on Vorobey hackerpolice list."
+			],
+			"steamid": "[U:1:233316477]"
 		},
 		{
 			"attributes": [
@@ -2384,6 +2410,20 @@
 		},
 		{
 			"attributes": [
+				"racist"
+			],
+			"last_seen": {
+				"player_name": "ariel",
+				"time": 1798731198
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"whoever plays scout on dustbowl should be raped in the ass by a nigger\"",
+				"[auto] automatically marked: Racist | reason: \"nigga wat\""
+			],
+			"steamid": "[U:1:678451529]"
+		},
+		{
+			"attributes": [
 				"cheater"
 			],
 			"last_seen": {
@@ -3711,6 +3751,19 @@
 				"cheater"
 			],
 			"last_seen": {
+				"player_name": "Gyde",
+				"time": 1798740309
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:883708625]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
 				"player_name": "nobody",
 				"time": 1779888927
 			},
@@ -4807,6 +4860,32 @@
 				"racist"
 			],
 			"last_seen": {
+				"player_name": "akigaid",
+				"time": 1798739018
+			},
+			"proof": [
+				"[auto] automatically marked: Racist | reason: \"You js bad nigga\""
+			],
+			"steamid": "[U:1:1124227003]"
+		},
+		{
+			"attributes": [
+				"suspicious"
+			],
+			"last_seen": {
+				"player_name": "76561199084821381",
+				"time": 1798125566
+			},
+			"proof": [
+				"ESP"
+			],
+			"steamid": "[U:1:1124555653]"
+		},
+		{
+			"attributes": [
+				"racist"
+			],
+			"last_seen": {
 				"player_name": "tomboy sweat guzzler",
 				"time": 1784636440
 			},
@@ -5751,6 +5830,19 @@
 				"time": 1778590606
 			},
 			"steamid": "[U:1:1415670896]"
+		},
+		{
+			"attributes": [
+				"cheater"
+			],
+			"last_seen": {
+				"player_name": "\u8fde\u547c\u5438\u90fd\u5acc\u7d2f\u7684Momichi\u718a",
+				"time": 1798730538
+			},
+			"proof": [
+				"Reason: Listed as a cheater on Vorobey hackerpolice list"
+			],
+			"steamid": "[U:1:1416349613]"
 		},
 		{
 			"attributes": [
