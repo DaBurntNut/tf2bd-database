@@ -2216,7 +2216,7 @@ exit 3
         start = guard.index("python3 scripts/snapshot_review.py mark-resolved")
         call = guard[start : guard.index(")", start)]
         self.assertIn('--latest-sha "$resolution_latest"', call)
-        self.assertIn('resolution_latest=$(git rev-parse --verify HEAD', guard)
+        self.assertIn("resolution_latest=$(git rev-parse --verify HEAD", guard)
 
     def test_restore_command_resolution_binds_the_actual_commit(self):
         review = self.review_step()
@@ -2230,9 +2230,7 @@ exit 3
             root = Path(temporary)
             binary = root / "bin"
             binary.mkdir()
-            (root / "review-issue-body.md").write_text(
-                snapshot_review.render_marker(sha_a, sha_b), encoding="utf-8"
-            )
+            (root / "review-issue-body.md").write_text(snapshot_review.render_marker(sha_a, sha_b), encoding="utf-8")
             fake_gh = binary / "gh"
             fake_gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             fake_gh.chmod(0o755)
@@ -2280,9 +2278,7 @@ resolve_and_close restored {sha_c}
             head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True, encoding="utf-8").strip()
             binary = root / "bin"
             binary.mkdir()
-            (root / "review-issue-body.md").write_text(
-                snapshot_review.render_marker(sha_a, sha_b), encoding="utf-8"
-            )
+            (root / "review-issue-body.md").write_text(snapshot_review.render_marker(sha_a, sha_b), encoding="utf-8")
             fake_gh = binary / "gh"
             fake_gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
             fake_gh.chmod(0o755)
@@ -2320,9 +2316,7 @@ resolve_and_close restored
         helper = guard[start:end]
         sha_a = "a" * 40
         sha_b = "b" * 40
-        body = snapshot_review.mark_resolved(
-            snapshot_review.render_marker(sha_a, sha_b), "approved"
-        )
+        body = snapshot_review.mark_resolved(snapshot_review.render_marker(sha_a, sha_b), "approved")
         bot = {"login": snapshot_review.BOT_AUTHOR_NAME, "type": "Bot"}
         valid_events = [
             {
@@ -2332,8 +2326,9 @@ resolve_and_close restored
             },
             {"event": "closed", "actor": bot},
         ]
-        reopened_events = valid_events + [
-            {"event": "reopened", "actor": {"login": "owner", "type": "User"}}
+        reopened_events = [
+            *valid_events,
+            {"event": "reopened", "actor": {"login": "owner", "type": "User"}},
         ]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
