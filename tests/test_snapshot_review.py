@@ -1070,6 +1070,15 @@ class ResolutionTests(unittest.TestCase):
         self.assertEqual(parse_resolved(updated), "restored")
         self.assertIn("Some text.", updated)
 
+    def test_mark_resolved_can_bind_restore_to_the_actual_commit(self):
+        body = render_marker(SHA_A, SHA_B)
+        updated = mark_resolved(body, "restored", latest_sha=SHA_C)
+        self.assertEqual(parse_marker(updated), (SHA_A, SHA_C))
+        self.assertEqual(parse_resolved(updated), "restored")
+        self.assertEqual(parse_marker(body), (SHA_A, SHA_B))
+        with self.assertRaises(SyncError):
+            mark_resolved(body, "restored", latest_sha="not-a-sha")
+
     def test_mark_resolved_rejects_unknown_decisions_and_bad_markers(self):
         with self.assertRaises(SyncError):
             mark_resolved(render_marker(SHA_A, SHA_B), "whatever")
@@ -2539,6 +2548,26 @@ class CliTests(TempDirTestCase):
         written = out_file.read_text(encoding="utf-8")
         self.assertEqual(written.count("snapshot-review:"), 1)
         self.assertEqual(parse_resolved(written), "approved")
+
+    def test_mark_resolved_cli_can_advance_the_latest_sha(self):
+        body_file = self.root / "body.md"
+        body_file.write_text(render_marker(SHA_A, SHA_B), encoding="utf-8")
+        out_file = self.root / "resolved.md"
+        code, _, err = self.run_cli(
+            [
+                "mark-resolved",
+                "--body-file",
+                str(body_file),
+                "--decision",
+                "restored",
+                "--latest-sha",
+                SHA_C,
+                "--output",
+                str(out_file),
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(parse_marker(out_file.read_text(encoding="utf-8")), (SHA_A, SHA_C))
 
     def test_resolution_comment_cli_binds_the_state_marker(self):
         body_file = self.root / "body.md"

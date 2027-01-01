@@ -1038,18 +1038,24 @@ def verify_issue_body(
     return verify_issue_body_pages([payload], number=number, title=title, state=state, expected_body=expected_body)
 
 
-def mark_resolved(body: str, decision: str) -> str:
+def mark_resolved(body: str, decision: str, *, latest_sha: str | None = None) -> str:
     """Rewrite the issue body's marker to record how the review was resolved.
 
     Raises ``SyncError`` for an unknown decision or a body with no valid marker,
     because silently appending a second marker would leave the issue describing
-    two different states.
+    two different states. ``latest_sha`` optionally binds a restore resolution
+    to the actual commit that restored the snapshot; approvals retain the
+    reviewed SHA unless a caller explicitly supplies a replacement.
     """
     if decision not in RESOLUTIONS:
         raise SyncError(f"unknown review resolution: {decision}")
     restore, latest = parse_marker(body)
     if latest is None:
         raise SyncError("the review issue has no valid state marker to resolve")
+    if latest_sha is not None:
+        if not validate_sha(latest_sha) or is_null_sha(latest_sha):
+            raise SyncError("the replacement latest SHA is not a full commit SHA")
+        latest = latest_sha
     marker = render_marker(restore, latest, resolved=decision)
     stripped = _MARKER_RE.sub("", body).rstrip()
     return f"{stripped}\n{marker}\n"
@@ -1656,6 +1662,11 @@ def build_parser() -> argparse.ArgumentParser:
     resolve = subparsers.add_parser("mark-resolved", help="record how a review was resolved in the issue body")
     resolve.add_argument("--body-file", required=True, metavar="PATH", help="issue body file")
     resolve.add_argument("--decision", required=True, metavar="DECISION", help="approved, restored, or undone")
+    resolve.add_argument(
+        "--latest-sha",
+        metavar="SHA",
+        help="bind the resolution to the actual restore commit instead of the reviewed edit",
+    )
     resolve.add_argument("--output", required=True, metavar="PATH", help="resolved body output file")
 
     resolution_comment = subparsers.add_parser(
@@ -1816,7 +1827,7 @@ def _run_parse_marker(args: argparse.Namespace) -> int:
 
 def _run_mark_resolved(args: argparse.Namespace) -> int:
     body = _read_text_file(Path(args.body_file))
-    _write_text_file(Path(args.output), mark_resolved(body, args.decision))
+    _write_text_file(Path(args.output), mark_resolved(body, args.decision, latest_sha=args.latest_sha))
     return 0
 
 

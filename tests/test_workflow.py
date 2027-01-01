@@ -1688,6 +1688,7 @@ sha_pattern='^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'
 RUNNER_TEMP={root}
 issue_title='Snapshot changed — review required'
 fetch_verified_review_body() {{ [[ "${{VERIFY_FAIL:-0}}" != "1" ]]; }}
+fetch_review_timelines() {{ return 0; }}
 field() {{ printf '%s\\n' "$1" | sed -n "s/^$2=//p" | head -n 1; }}
 python3() {{
   case " $* " in
@@ -2209,6 +2210,187 @@ exit 3
         )
         guard = self.guard_step()
         self.assertIn("--decision undone", guard)
+
+    def test_manual_restore_resolution_advances_the_latest_sha(self):
+        guard = self.guard_step()
+        start = guard.index("python3 scripts/snapshot_review.py mark-resolved")
+        call = guard[start : guard.index(")", start)]
+        self.assertIn('--latest-sha "$resolution_latest"', call)
+        self.assertIn('resolution_latest=$(git rev-parse --verify HEAD', guard)
+
+    def test_restore_command_resolution_binds_the_actual_commit(self):
+        review = self.review_step()
+        start = review.index("          resolve_and_close() {")
+        end = review.index("\n          }", start) + len("\n          }")
+        helper = review[start:end]
+        sha_a = "a" * 40
+        sha_b = "b" * 40
+        sha_c = "c" * 40
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            binary = root / "bin"
+            binary.mkdir()
+            (root / "review-issue-body.md").write_text(
+                snapshot_review.render_marker(sha_a, sha_b), encoding="utf-8"
+            )
+            fake_gh = binary / "gh"
+            fake_gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_gh.chmod(0o755)
+            script = f"""
+set -euo pipefail
+sha_pattern='^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'
+RUNNER_TEMP={root}
+REPOSITORY=example/repo
+ISSUE_NUMBER=42
+{helper}
+resolve_and_close restored {sha_c}
+"""
+            result = subprocess.run(
+                ["bash", "-c", script],
+                cwd=self.root,
+                env={**os.environ, "PATH": f"{binary}{os.pathsep}{os.environ['PATH']}"},
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            resolved = (root / "review-issue-resolved.md").read_text(encoding="utf-8")
+            comment = (root / "review-resolution-comment.md").read_text(encoding="utf-8")
+            self.assertEqual(snapshot_review.parse_marker(resolved), (sha_a, sha_c))
+            self.assertEqual(snapshot_review.parse_marker(comment), (sha_a, sha_c))
+
+    def test_restore_command_resolution_defaults_to_head(self):
+        review = self.review_step()
+        start = review.index("          resolve_and_close() {")
+        end = review.index("\n          }", start) + len("\n          }")
+        helper = review[start:end]
+        sha_a = "a" * 40
+        sha_b = "b" * 40
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            repo = root / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.invalid"], cwd=repo, check=True)
+            (repo / "snapshot.json").write_text("restored\n", encoding="utf-8")
+            subprocess.run(["git", "add", "snapshot.json"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-qm", "restore"], cwd=repo, check=True)
+            head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True, encoding="utf-8").strip()
+            binary = root / "bin"
+            binary.mkdir()
+            (root / "review-issue-body.md").write_text(
+                snapshot_review.render_marker(sha_a, sha_b), encoding="utf-8"
+            )
+            fake_gh = binary / "gh"
+            fake_gh.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_gh.chmod(0o755)
+            script = f"""
+set -euo pipefail
+sha_pattern='^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'
+RUNNER_TEMP={root}
+REPOSITORY=example/repo
+ISSUE_NUMBER=42
+{helper}
+resolve_and_close restored
+"""
+            result = subprocess.run(
+                ["bash", "-c", script],
+                cwd=self.root,
+                env={
+                    **os.environ,
+                    "PATH": f"{binary}{os.pathsep}{os.environ['PATH']}",
+                    "GIT_DIR": str(repo / ".git"),
+                    "GIT_WORK_TREE": str(repo),
+                },
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                timeout=30,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            resolved = (root / "review-issue-resolved.md").read_text(encoding="utf-8")
+            self.assertEqual(snapshot_review.parse_marker(resolved), (sha_a, head))
+
+    def test_accepted_review_refreshes_timeline_before_using_resolution(self):
+        guard = self.guard_step()
+        start = guard.index("          accepted_review_sha() {")
+        end = guard.index("\n          }", start) + len("\n          }")
+        helper = guard[start:end]
+        sha_a = "a" * 40
+        sha_b = "b" * 40
+        body = snapshot_review.mark_resolved(
+            snapshot_review.render_marker(sha_a, sha_b), "approved"
+        )
+        bot = {"login": snapshot_review.BOT_AUTHOR_NAME, "type": "Bot"}
+        valid_events = [
+            {
+                "event": "commented",
+                "actor": bot,
+                "body": snapshot_review.render_resolution_comment(body, "approved"),
+            },
+            {"event": "closed", "actor": bot},
+        ]
+        reopened_events = valid_events + [
+            {"event": "reopened", "actor": {"login": "owner", "type": "User"}}
+        ]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            timelines = root / "closed-timelines"
+            timelines.mkdir()
+            item = {
+                "number": 42,
+                "title": snapshot_review.ISSUE_TITLE,
+                "body": body,
+                "author": snapshot_review.BOT_AUTHOR_NAME,
+                "author_type": "Bot",
+            }
+            (root / "closed-issues.json").write_text(json.dumps([item]), encoding="utf-8")
+            valid_file = root / "valid.json"
+            reopen_file = root / "reopen.json"
+            valid_file.write_text(json.dumps(valid_events), encoding="utf-8")
+            reopen_file.write_text(json.dumps(reopened_events), encoding="utf-8")
+            (timelines / "42.json").write_text(json.dumps(valid_events), encoding="utf-8")
+            script = f"""
+set -euo pipefail
+sha_pattern='^([0-9a-f]{{40}}|[0-9a-f]{{64}})$'
+RUNNER_TEMP={root}
+issue_title={json.dumps(snapshot_review.ISSUE_TITLE)}
+field() {{ printf '%s\\n' "$1" | sed -n "s/^$2=//p" | head -n 1; }}
+fetch_verified_review_body() {{ cp "$4" "$5"; }}
+fetch_review_timelines() {{ cp "$REFRESH_TIMELINE" "$2/42.json"; }}
+{helper}
+accepted_review_sha
+"""
+
+            def run(refresh: Path) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(
+                    ["bash", "-c", script],
+                    cwd=self.root,
+                    env={**os.environ, "REFRESH_TIMELINE": str(refresh)},
+                    capture_output=True,
+                    text=True,
+                    encoding="utf-8",
+                    timeout=30,
+                )
+
+            valid = run(valid_file)
+            self.assertEqual(valid.returncode, 0, valid.stderr)
+            self.assertEqual(valid.stdout, sha_b + "\n")
+            reopened = run(reopen_file)
+            self.assertNotEqual(
+                reopened.returncode, 0, "a reopen during body verification must invalidate the old resolution"
+            )
+
+    def test_history_fallback_rechecks_timeline_before_accounting(self):
+        history = self.history_helper()
+        self.assertIn('--timeline-file "$RUNNER_TEMP/closed-timelines/$decided_number.json"', history)
+        verified = history.index('fetch_verified_review_body "$decided_number"')
+        refreshed = history.index("fetch_review_timelines", verified)
+        parsed = history.index("parse-marker", refreshed)
+        self.assertLess(verified, refreshed)
+        self.assertLess(refreshed, parsed)
 
     def test_closed_review_resolution_requires_server_timeline_evidence(self):
         guard = self.guard_step()

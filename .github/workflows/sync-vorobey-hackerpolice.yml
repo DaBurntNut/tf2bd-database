@@ -643,6 +643,11 @@ jobs:
               "$RUNNER_TEMP/accepted-issue-body.md" "$RUNNER_TEMP/accepted-issue-body-verified.md"; then
               return 1
             fi
+            # The timeline may have changed while the body was being verified.
+            # Refresh it before using an old resolution as an ancestry boundary.
+            if ! fetch_review_timelines "$RUNNER_TEMP/closed-issues.json" "$RUNNER_TEMP/closed-timelines"; then
+              return 1
+            fi
             if ! marked=$(python3 scripts/snapshot_review.py parse-marker \
               --body-file "$RUNNER_TEMP/accepted-issue-body-verified.md" \
               --timeline-file "$RUNNER_TEMP/closed-timelines/$number.json"); then
@@ -1087,8 +1092,15 @@ jobs:
                   rm -f "$reviewed"
                   return 1
                 fi
+                # A reopen can arrive after the initial selection and body
+                # verification. Re-read the timeline before accepting it.
+                if ! fetch_review_timelines "$RUNNER_TEMP/closed-issues.json" "$RUNNER_TEMP/closed-timelines"; then
+                  rm -f "$reviewed"
+                  return 1
+                fi
                 if ! marked=$(python3 scripts/snapshot_review.py parse-marker \
-                  --body-file "$RUNNER_TEMP/decided-issue-body-verified.md"); then
+                  --body-file "$RUNNER_TEMP/decided-issue-body-verified.md" \
+                  --timeline-file "$RUNNER_TEMP/closed-timelines/$decided_number.json"); then
                   rm -f "$reviewed"
                   return 1
                 fi
@@ -1362,8 +1374,17 @@ jobs:
               pause_run "Could not compare the snapshot with its restore point; this sync is paused."
             fi
             if [[ "$(field "$checked" manual_restore)" == "true" ]]; then
+              # Bind the resolution to the commit whose snapshot bytes were just
+              # verified, not to the pre-restore edit in the open review body.
+              if ! resolution_latest=$(git rev-parse --verify HEAD 2>/dev/null); then
+                pause_run "Could not identify the restore commit; this sync is paused."
+              fi
+              if [[ ! "$resolution_latest" =~ $sha_pattern ]]; then
+                pause_run "Could not identify the restore commit; this sync is paused."
+              fi
               if ! python3 scripts/snapshot_review.py mark-resolved \
                 --body-file "$review_body_file" --decision undone \
+                --latest-sha "$resolution_latest" \
                 --output "$RUNNER_TEMP/review-issue-resolved.md"; then
                 pause_run "Could not record the resolution on the snapshot review issue; this sync is paused."
               fi
@@ -1596,9 +1617,25 @@ jobs:
           # timeline events instead of trusting editable body text alone.
           resolve_and_close() {
             local decision="$1"
+            local latest_override="${2:-}"
+            local latest_args=()
+            # A restore resolution must name the commit now at HEAD, not the
+            # pre-restore edit in the review body. Approval retains the reviewed
+            # SHA; an explicit override is useful to isolated callers/tests.
+            if [[ "$decision" == "restored" && -z "$latest_override" ]]; then
+              if ! latest_override=$(git rev-parse --verify HEAD 2>/dev/null); then
+                return 1
+              fi
+            fi
+            if [[ -n "$latest_override" ]]; then
+              if [[ ! "$latest_override" =~ $sha_pattern ]] || [[ "$latest_override" =~ ^0+$ ]]; then
+                return 1
+              fi
+              latest_args=(--latest-sha "$latest_override")
+            fi
             if ! python3 scripts/snapshot_review.py mark-resolved \
               --body-file "$RUNNER_TEMP/review-issue-body.md" --decision "$decision" \
-              --output "$RUNNER_TEMP/review-issue-resolved.md"; then
+              "${latest_args[@]}" --output "$RUNNER_TEMP/review-issue-resolved.md"; then
               return 1
             fi
             if ! python3 scripts/snapshot_review.py render-resolution-comment \
