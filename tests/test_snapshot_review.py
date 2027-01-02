@@ -272,6 +272,22 @@ class ParseCommandsTests(unittest.TestCase):
         self.assertEqual(parse_instructions(quoted), (False, True))
         self.assertEqual(parse_commands(quoted), (False, True))
 
+    def test_fenced_code_commands_are_not_commands(self):
+        for body in (
+            "```text\n/restore\n```",
+            "~~~text\n/approve\n~~~",
+            "Example:\n```text\n/restore\n```\nThanks",
+            "```text\n/restore",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(parse_commands(body), (False, False))
+                self.assertEqual(parse_instructions(body), (False, False))
+
+    def test_real_command_after_a_closed_fence_still_works(self):
+        body = "```text\nexample\n```\n/restore"
+        self.assertEqual(parse_commands(body), (True, False))
+        self.assertEqual(parse_instructions(body), (True, False))
+
     def test_homoglyph_command_matches_nothing(self):
         self.assertEqual(parse_commands("/appr\u043eve"), (False, False))
         self.assertEqual(parse_instructions("/app\u043fr\u0435st\u043ere"), (False, False))
@@ -1994,6 +2010,18 @@ class ClassifyCommandTests(unittest.TestCase):
             latest_bytes=self.latest,
         )
         self.assertEqual(decision.decision, "no_command")
+
+    def test_fenced_code_command_is_not_applied(self):
+        for body in ("```text\n/restore\n```", "~~~text\n/approve\n~~~"):
+            with self.subTest(body=body):
+                decision = classify_command(
+                    body=body,
+                    association="OWNER",
+                    author="maintainer",
+                    current_bytes=self.current,
+                    latest_bytes=self.latest,
+                )
+                self.assertEqual(decision.decision, "no_command")
 
     def test_bot_reply_is_never_read_as_a_command(self):
         # The bot's own replies name commands, so they would re-trigger the
