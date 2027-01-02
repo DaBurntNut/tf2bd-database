@@ -723,12 +723,19 @@ class SelectIssueTests(unittest.TestCase):
         payload = [{"number": 12, "title": "Something else", "body": "x"}]
         self.assertIsNone(select_issue(payload))
 
-    def test_lowest_number_wins(self):
+    def test_duplicate_default_selection_fails_closed(self):
+        """An arbitrary open review must never decide which other review is ignored.
+
+        Normal selection is fail-closed when two or more reviews match. Callers
+        recovering closed history can explicitly request the newest match.
+        """
         payload = [
             {"number": 30, "title": ISSUE_TITLE, "body": "newest"},
             {"number": 7, "title": ISSUE_TITLE, "body": "oldest"},
         ]
-        self.assertEqual(select_issue(payload), (7, "oldest"))
+        with self.assertRaises(SyncError):
+            select_issue(payload)
+        self.assertEqual(select_issue(payload, newest=True), (30, "newest"))
 
     def test_missing_body_becomes_empty(self):
         self.assertEqual(select_issue([{"number": 3, "title": ISSUE_TITLE}]), (3, ""))
