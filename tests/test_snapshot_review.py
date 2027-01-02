@@ -317,7 +317,7 @@ class ParseCommandsTests(unittest.TestCase):
             "<pre>\n/restore\n</pre>",
             "<code>\n/approve\n</code>",
             "<code>example\n/restore\n</code>",
-            "<code class=\"example\">example\n/approve\n</code>",
+            '<code class="example">example\n/approve\n</code>',
             "<!--\n/restore\n-->",
             "` /restore and /approve `",
         ):
