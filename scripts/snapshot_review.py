@@ -1077,7 +1077,7 @@ def render_marker(
 
 def _compare_url(repository: str, restore_sha: str | None, latest_sha: str | None) -> str | None:
     """Build the GitHub comparison URL, or ``None`` when it cannot be built safely."""
-    if _REPO_RE.match(repository) is None:
+    if _REPO_RE.fullmatch(repository) is None:
         return None
     if restore_sha is None or latest_sha is None:
         return None

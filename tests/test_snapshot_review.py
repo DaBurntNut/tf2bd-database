@@ -1536,6 +1536,18 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertNotIn("comparison link", body)
         self.assertNotIn("`bad`", body)
 
+    def test_repository_with_trailing_line_feed_omits_comparison_link(self):
+        body = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=snapshot_bytes("[U:1:2]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo\n",
+            origin="human",
+        )
+        self.assertNotIn("comparison link", body)
+        self.assertNotIn("https://github.com/owner/repo\n", body)
+
     def test_only_the_latest_snapshot_unreadable_blames_the_latest_only(self):
         body = render_issue_body(
             previous_bytes=snapshot_bytes("[U:1:1]"),
