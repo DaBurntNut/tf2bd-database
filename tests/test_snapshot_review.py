@@ -1186,7 +1186,8 @@ class ResolutionTests(unittest.TestCase):
             {"number": 5, "title": ISSUE_TITLE, "body": "old"},
             {"number": 90, "title": ISSUE_TITLE, "body": "new"},
         ]
-        self.assertEqual(select_issue(payload), (5, "old"))
+        with self.assertRaises(SyncError):
+            select_issue(payload)
         self.assertEqual(select_issue(payload, newest=True), (90, "new"))
 
 
