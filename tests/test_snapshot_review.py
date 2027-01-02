@@ -2602,6 +2602,38 @@ class CliTests(TempDirTestCase):
         self.assertIn("found=true", written)
         self.assertIn("issue_number=9", written)
 
+    def test_select_issue_rejects_duplicate_default_matches(self):
+        list_file = self.root / "issues.json"
+        list_file.write_text(
+            json.dumps(
+                [
+                    {"number": 7, "title": ISSUE_TITLE, "body": "old"},
+                    {"number": 30, "title": ISSUE_TITLE, "body": "new"},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        code, _, err = self.run_cli(
+            ["select-issue", "--list-file", str(list_file), "--output", str(self.root / "b.md")]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("multiple snapshot-review issues", err)
+        self.assertFalse((self.root / "b.md").exists())
+
+        code, out, _ = self.run_cli(
+            [
+                "select-issue",
+                "--newest",
+                "--list-file",
+                str(list_file),
+                "--output",
+                str(self.root / "newest.md"),
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("issue_number=30", out)
+        self.assertEqual((self.root / "newest.md").read_text(encoding="utf-8"), "new")
+
     def test_select_issue_without_a_match(self):
         list_file = self.root / "issues.json"
         list_file.write_text(json.dumps([{"number": 9, "title": "Other", "body": "x"}]), encoding="utf-8")
