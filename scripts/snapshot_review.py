@@ -820,12 +820,34 @@ def validate_review_list(payload: object, *, timelines: Mapping[int, object]) ->
                     pending.append(neighbor)
 
 
-_FENCE_OPEN_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$", re.ASCII)
-_FENCE_CLOSE_RE = re.compile(r"^ {0,3}(?P<fence>`+|~+)[ \t]*$", re.ASCII)
+_FENCE_OPEN_RE = re.compile(
+    r"^(?P<indent> {0,3})(?:(?P<list>[-+*]|\d{1,9}[.)])(?P<padding>[ \t]+))?"
+    r"(?P<fence>`{3,}|~{3,})(?P<info>.*)$",
+    re.ASCII,
+)
+_FENCE_CLOSE_RE = re.compile(r"^(?P<fence>`+|~+)[ \t]*$", re.ASCII)
 
 
-def _opening_fence(line: str) -> tuple[str, int] | None:
-    """Return the fence character and length when a line opens a code fence."""
+def _indent_columns(line: str) -> int:
+    """Return the visual indentation of a line's leading spaces and tabs."""
+    columns = 0
+    for character in line:
+        if character == " ":
+            columns += 1
+        elif character == "\t":
+            columns += 4 - columns % 4
+        else:
+            break
+    return columns
+
+
+def _opening_fence(line: str) -> tuple[str, int, int] | None:
+    """Return ``(character, length, content indent)`` for a code fence.
+
+    A list marker can share the opener's line. Its content column is the
+    indentation required for lines to remain in that list item; without a list
+    marker, the fence itself is top-level and has no such requirement.
+    """
     match = _FENCE_OPEN_RE.fullmatch(line)
     if match is None:
         return None
@@ -833,12 +855,21 @@ def _opening_fence(line: str) -> tuple[str, int] | None:
     # CommonMark does not allow a backtick in a backtick fence's info string.
     if fence[0] == "`" and "`" in match.group("info"):
         return None
-    return fence[0], len(fence)
+    list_marker = match.group("list")
+    if list_marker is None:
+        content_indent = 0
+    else:
+        prefix = match.group("indent") + list_marker + (match.group("padding") or "")
+        content_indent = len(prefix.expandtabs(4))
+    return fence[0], len(fence), content_indent
 
 
-def _is_fence_close(line: str, character: str, minimum_length: int) -> bool:
-    """Return whether a line closes the active code fence."""
-    match = _FENCE_CLOSE_RE.fullmatch(line)
+def _is_fence_close(line: str, character: str, minimum_length: int, content_indent: int) -> bool:
+    """Return whether a line closes the active code fence at its container level."""
+    indent = _indent_columns(line)
+    if indent < content_indent or indent > content_indent + 3:
+        return False
+    match = _FENCE_CLOSE_RE.fullmatch(line.lstrip(" \t"))
     if match is None:
         return False
     fence = match.group("fence")
@@ -853,19 +884,30 @@ def _command_scan(body: str) -> tuple[set[str], set[str]]:
     entire line, ignoring surrounding whitespace. Both are case-insensitive
     and require a word boundary after the command, so ``/restores`` counts as
     neither. An unclosed fence consumes the rest of the comment rather than
-    allowing its contents to become commands.
+    allowing its contents to become commands. List-prefixed fences retain their
+    container indentation boundary, so an unindented command after the list is
+    still recognized.
     """
     mentions: set[str] = set()
     instructions: set[str] = set()
-    fence: tuple[str, int] | None = None
+    fence: tuple[str, int, int] | None = None
     for raw_line in body.splitlines():
+        if fence is not None:
+            character, minimum_length, content_indent = fence
+            if not raw_line.strip():
+                # Blank lines do not end either a top-level or list-item fence.
+                continue
+            if _indent_columns(raw_line) < content_indent:
+                # The list item ended. Process this line as outside the fence;
+                # it may be a real command or a new top-level fence.
+                fence = None
+            else:
+                if _is_fence_close(raw_line, character, minimum_length, content_indent):
+                    fence = None
+                continue
         line = raw_line.lstrip()
         # A quoted line repeats someone else's words; it is never an instruction.
         if line.startswith(">"):
-            continue
-        if fence is not None:
-            if _is_fence_close(raw_line, *fence):
-                fence = None
             continue
         opening = _opening_fence(raw_line)
         if opening is not None:
