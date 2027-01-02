@@ -63,6 +63,11 @@ class ValidateShaTests(unittest.TestCase):
         self.assertFalse(validate_sha(""))
         self.assertFalse(validate_sha(SHA_A + " "))
 
+    def test_rejects_a_trailing_line_feed(self):
+        for value in (SHA_A + "\n", SHA_C + "\n", "0" * 40 + "\n"):
+            with self.subTest(value=repr(value)):
+                self.assertFalse(validate_sha(value))
+
 
 class ParseSnapshotBytesTests(unittest.TestCase):
     def test_missing_file_is_an_error(self):
@@ -442,6 +447,17 @@ class ClassifyPushTests(unittest.TestCase):
     def test_branch_deletion_sha_is_unverifiable(self):
         """A deletion removes the snapshot instead of changing it, so it proves nothing."""
         self.assertEqual(self.classify(push_payload(after="0" * 40), after="0" * 40), "unverifiable")
+
+    def test_trailing_line_feed_in_push_bounds_is_unverifiable(self):
+        for before, after in (
+            (SHA_A + "\n", SHA_B),
+            (SHA_A, SHA_B + "\n"),
+            ("0" * 40 + "\n", SHA_B),
+            (SHA_A, "0" * 40 + "\n"),
+        ):
+            with self.subTest(before=repr(before), after=repr(after)):
+                payload = push_payload(before=before, after=after, head_commit={"id": after})
+                self.assertEqual(self.classify(payload, before=before, after=after), "unverifiable")
 
     def test_mismatched_payload_bounds_are_unverifiable(self):
         self.assertEqual(self.classify(push_payload(before=SHA_C)), "unverifiable")

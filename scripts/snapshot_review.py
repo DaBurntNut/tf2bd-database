@@ -245,7 +245,8 @@ def _one_line(value: str) -> str:
 
 def validate_sha(value: str) -> bool:
     """Return whether ``value`` is a full lowercase hex commit SHA."""
-    return _SHA_RE.match(value) is not None
+    # ``$`` can match before a final newline; fullmatch rejects that malformed input.
+    return _SHA_RE.fullmatch(value) is not None
 
 
 def is_null_sha(value: str) -> bool:
