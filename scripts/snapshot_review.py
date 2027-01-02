@@ -47,6 +47,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
+from urllib.parse import urlsplit
 
 from playerlist import (
     MAX_FILE_BYTES,
@@ -157,8 +158,8 @@ MAX_SNAPSHOT_BYTES = MAX_FILE_BYTES
 
 _SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$", re.ASCII)
 # GitHub sends an all-zero SHA as the missing end of a branch creation or
-# deletion. It is well-formed hex, so it passes _SHA_RE; treat it separately.
-_NULL_SHA_RE = re.compile(r"^0+$", re.ASCII)
+# deletion. It has commit-shaped hex, but it is not a commit to fetch or compare.
+_NULL_SHA_RE = re.compile(r"^(?:0{40}|0{64})$", re.ASCII)
 _MARKER_RE = re.compile(
     r"<!--\s*snapshot-review:\s*restore-sha=([0-9a-f]*)\s+latest-sha=([0-9a-f]*)"
     r"(?:\s+resolved=([a-z-]*))?\s*-->",
@@ -244,9 +245,10 @@ def _one_line(value: str) -> str:
 
 
 def validate_sha(value: str) -> bool:
-    """Return whether ``value`` is a full lowercase hex commit SHA."""
+    """Return whether ``value`` is a full, nonzero lowercase commit SHA."""
     # ``$`` can match before a final newline; fullmatch rejects that malformed input.
-    return _SHA_RE.fullmatch(value) is not None
+    # An all-zero ID is GitHub's missing-commit sentinel, not a commit to read.
+    return _SHA_RE.fullmatch(value) is not None and _NULL_SHA_RE.fullmatch(value) is None
 
 
 def is_null_sha(value: str) -> bool:
@@ -439,13 +441,13 @@ def classify_push_detail(
     """
     if not isinstance(payload, Mapping):
         return ORIGIN_UNVERIFIABLE, "the push payload is not a JSON object"
-    if not validate_sha(before) or not validate_sha(after):
-        return ORIGIN_UNVERIFIABLE, "either end of the push is not a full commit SHA"
     # A branch creation can carry a commit list that looks exactly like a bot
     # update, and a deletion has no commit on the after side. Neither gives a
     # before and after pair to compare, so the push proves nothing.
     if is_null_sha(before) or is_null_sha(after):
         return ORIGIN_UNVERIFIABLE, "the push created or deleted the branch, so there is no previous commit"
+    if not validate_sha(before) or not validate_sha(after):
+        return ORIGIN_UNVERIFIABLE, "either end of the push is not a full commit SHA"
     if payload.get("before") != before or payload.get("after") != after:
         return ORIGIN_UNVERIFIABLE, "the payload before and after do not match the push bounds"
     commits = payload.get("commits")
@@ -1054,8 +1056,8 @@ def mark_resolved(body: str, decision: str, *, latest_sha: str | None = None) ->
     if latest is None:
         raise SyncError("the review issue has no valid state marker to resolve")
     if latest_sha is not None:
-        if not validate_sha(latest_sha) or is_null_sha(latest_sha):
-            raise SyncError("the replacement latest SHA is not a full commit SHA")
+        if not validate_sha(latest_sha):
+            raise SyncError("the replacement latest SHA is not a full, nonzero commit SHA")
         latest = latest_sha
     marker = render_marker(restore, latest, resolved=decision)
     stripped = _MARKER_RE.sub("", body).rstrip()
@@ -1154,10 +1156,12 @@ def render_issue_body(
     ``classify_push`` can return, ``bot``, must never reach this renderer: the
     workflow maps it to no review, because a verified bot update opens none.
 
-    Both variants offer ``/restore`` only when the previous snapshot was read,
-    so a restore is never advertised from a guessed previous state. When that
-    snapshot is readable, an unattributed change still says so: the unknown is
-    who edited the file, not what the file used to contain.
+    Both variants offer ``/restore`` only when the previous snapshot was read
+    and a valid restore commit was supplied, so a restore is never advertised
+    from a guessed previous state. ``/approve`` likewise requires a usable
+    latest snapshot and a valid latest commit. When the previous snapshot is
+    readable, an unattributed change still says so: the unknown is who edited
+    the file, not what the file used to contain.
 
     The added and removed SteamIDs are deliberately not listed here: the
     comparison link is the only place they appear, so do not re-add the counts
@@ -1183,9 +1187,12 @@ def render_issue_body(
     diff = compare_snapshots(previous_bytes, current_bytes)
     previous_ok = diff.previous.index is not None
     current_ok = diff.current.index is not None
-    approve_ok = _approval_ready(diff.current)
     unverifiable = origin == "unverifiable"
-    restore_known = restore_sha is not None and validate_sha(restore_sha)
+    restore_known = restore_sha is not None and restore_sha != "" and validate_sha(restore_sha)
+    latest_known = latest_sha is not None and validate_sha(latest_sha)
+    restore_offer = previous_ok and restore_known
+    approve_ok = _approval_ready(diff.current) and latest_known
+    identifiers_valid = (restore_sha is None or restore_sha == "" or restore_known) and latest_known
     # Set when the investigate sentence belongs after the command sentence, not in the opening.
     investigate_after_commands = False
     lines: list[str] = ["## Snapshot changed — review required", ""]
@@ -1228,11 +1235,11 @@ def render_issue_body(
         lines.append(f"Review what changed: [comparison link]({compare_url})")
 
     lines.append("")
-    if previous_ok:
+    if restore_offer:
         lines.append("- Reply `/restore` to restore the previous snapshot and run a fresh sync.")
     if approve_ok:
         lines.append("- Reply `/approve` to accept this snapshot and run a fresh sync.")
-    if previous_ok or approve_ok:
+    if restore_offer or approve_ok:
         lines.append("")
         lines.append(_ONE_COMMAND_SENTENCE)
     command_reasons = _command_reason_lines(
@@ -1240,15 +1247,23 @@ def render_issue_body(
         previous_looked_up=previous_bytes is not None or restore_known,
         # Without a valid restore point nothing was read, so "cannot be read" would be wrong.
         previous_unavailable=previous_unavailable and restore_known,
+        restore_known=restore_known,
+        restore_supplied=restore_sha is not None and restore_sha != "",
+        latest_known=latest_known,
     )
     if command_reasons:
-        if previous_ok or approve_ok:
+        if restore_offer or approve_ok:
             lines.append("")
         lines.extend(command_reasons)
     paragraphs: list[str] = []
     if investigate_after_commands:
         paragraphs.append("Please investigate rather than guessing.")
-    if not previous_ok and not approve_ok:
+    if not identifiers_valid:
+        paragraphs.append(
+            "The snapshot commit identifiers are missing or invalid. Please investigate rather than guessing; "
+            "the affected restore or approval command is not offered."
+        )
+    elif not restore_offer and not approve_ok:
         # A missing latest file has nothing to edit, so the step is to add it back.
         if current_bytes is None:
             step = "Next step: Add the latest snapshot file back so it can be read."
@@ -1263,9 +1278,9 @@ def render_issue_body(
             "that they disappeared from the upstream list."
         )
     # With neither snapshot readable, the "Next step" paragraph already says each change updates the issue.
-    if not unverifiable and (previous_ok or approve_ok):
+    if not unverifiable and (restore_offer or approve_ok):
         again = "If the snapshot changes again, this issue will be updated and you'll need to review the new version."
-        if previous_ok:
+        if restore_offer:
             again += " If you manually restore the exact previous snapshot, the bot can resume and close this issue."
         paragraphs.append(again)
     paragraphs.append(
@@ -1283,32 +1298,43 @@ def render_issue_body(
 
 
 def _command_reason_lines(
-    diff: SnapshotDiff, *, previous_looked_up: bool, previous_unavailable: bool = False
+    diff: SnapshotDiff,
+    *,
+    previous_looked_up: bool,
+    previous_unavailable: bool = False,
+    restore_known: bool = True,
+    restore_supplied: bool = True,
+    latest_known: bool = True,
 ) -> list[str]:
-    """Render one sentence saying why ``/restore`` or ``/approve`` is not offered.
+    """Render why a restore or approval command is not offered.
 
-    Nothing is rendered when both snapshots can be read. Otherwise the sentence
-    names each unreadable side and the reason it could not be read. When no
-    restore point is known and no previous snapshot was provided, the previous
-    snapshot was never looked up, so the sentence says the restore point is
-    unknown instead of that the file was not found. When the restore point could
-    not be read (``previous_unavailable``), the previous snapshot is described as
-    unreadable, not missing.
+    Readability and commit identity are checked separately. An empty restore
+    SHA means that no restore point was supplied; a malformed or null SHA is
+    not a usable restore point. An unreadable snapshot keeps its specific parse
+    reason, while a readable snapshot with an invalid commit identifier says
+    that the identifier is unknown.
     """
-    previous_ok = diff.previous.index is not None
-    current_ok = _approval_ready(diff.current)
+    previous_readable = diff.previous.index is not None
+    current_readable = _approval_ready(diff.current)
+    previous_ok = previous_readable and restore_known
+    current_ok = current_readable and latest_known
     if previous_ok and current_ok:
         return []
-    if not previous_ok and previous_unavailable:
+    if not restore_known and restore_supplied:
+        previous = "the restore point is unknown"
+    elif not previous_readable and previous_unavailable:
         previous = "the previous snapshot at the restore point cannot be read"
-    elif previous_ok or previous_looked_up:
+    elif previous_readable or previous_looked_up:
         if diff.previous.reason == MISSING_SNAPSHOT_REASON:
             previous = "the previous snapshot does not exist at the restore point"
         else:
             previous = f"the previous snapshot {_read_reason(diff.previous)}"
     else:
         previous = "the restore point is unknown"
-    latest = f"the latest snapshot {_approval_reason(diff.current)}"
+    if current_readable and not latest_known:
+        latest = "the latest snapshot commit is unknown"
+    else:
+        latest = f"the latest snapshot {_approval_reason(diff.current)}"
     if not previous_ok and not current_ok:
         return [f"Neither command is offered: {previous}, and {latest}."]
     if not previous_ok:
@@ -1333,7 +1359,9 @@ def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = 
     command classifier returns but which have no comment of their own.
 
     Every body ends with ``BOT_REPLY_MARKER`` on its own line, so the bot never
-    reads its own comment as a command.
+    reads its own comment as a command. A nonempty restoration PR URL must be a
+    safe HTTPS URL without whitespace, control characters, or credentials;
+    otherwise the render fails closed instead of publishing injected text.
     """
     return _comment_text(kind, error=error, pr_url=pr_url) + BOT_REPLY_MARKER + "\n"
 
@@ -1421,6 +1449,27 @@ def verified_resolution(body: str, events: object) -> str:
     return decision
 
 
+def _valid_pr_url(value: str) -> bool:
+    """Return whether a pull-request URL is safe to interpolate into a comment."""
+    if any(character.isspace() or ord(character) < 32 or ord(character) == 127 for character in value):
+        return False
+    try:
+        parsed = urlsplit(value)
+        # Accessing these properties also validates malformed ports and hosts.
+        port = parsed.port
+        hostname = parsed.hostname
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.netloc)
+        and hostname is not None
+        and parsed.username is None
+        and parsed.password is None
+        and (port is None or 0 < port < 65536)
+    )
+
+
 def _comment_text(kind: str, *, error: str | None = None, pr_url: str | None = None) -> str:
     """Return the visible text of a bot comment, without the hidden marker."""
     if kind == DECISION_NOT_ALONE:
@@ -1450,6 +1499,8 @@ def _comment_text(kind: str, *, error: str | None = None, pr_url: str | None = N
     if kind == "restored":
         return "Restored the previous snapshot. Closing this issue and running a fresh sync.\n"
     if kind == "restore_pr":
+        if pr_url and not _valid_pr_url(pr_url):
+            raise SyncError("the restoration pull-request URL is not a safe HTTPS URL")
         link = f" {pr_url}" if pr_url else ""
         return (
             "A direct restore was blocked, so the restoration is offered in a pull request:" + link + "\n"

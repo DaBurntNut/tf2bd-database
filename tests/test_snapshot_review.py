@@ -25,6 +25,7 @@ from snapshot_review import (
     classify_push,
     compare_snapshots,
     is_authorized,
+    is_null_sha,
     is_readable,
     main,
     mark_resolved,
@@ -44,6 +45,7 @@ from sources import SyncError
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 SHA_C = "c" * 64
+NULL_SHA = "0" * 40
 
 
 def snapshot_bytes(*steamids: str) -> bytes:
@@ -67,6 +69,16 @@ class ValidateShaTests(unittest.TestCase):
         for value in (SHA_A + "\n", SHA_C + "\n", "0" * 40 + "\n"):
             with self.subTest(value=repr(value)):
                 self.assertFalse(validate_sha(value))
+
+    def test_rejects_null_commit_ids(self):
+        for value in (NULL_SHA, "0" * 64):
+            with self.subTest(value=value):
+                self.assertFalse(validate_sha(value))
+
+    def test_null_id_recognition_requires_a_commit_length(self):
+        for value in ("0", "0" * 39, "0" * 41, "0" * 63, "0" * 65):
+            with self.subTest(value=repr(value)):
+                self.assertFalse(is_null_sha(value))
 
 
 class ParseSnapshotBytesTests(unittest.TestCase):
@@ -743,6 +755,13 @@ class MarkerTests(unittest.TestCase):
         body = "<!-- snapshot-review: restore-sha=" + SHA_A + " latest-sha=xyz -->"
         self.assertEqual(parse_marker(body), (None, None))
 
+    def test_null_shas_fail_closed(self):
+        for restore, latest in ((NULL_SHA, SHA_B), (SHA_A, NULL_SHA), (NULL_SHA, NULL_SHA)):
+            with self.subTest(restore=restore, latest=latest):
+                body = f"<!-- snapshot-review: restore-sha={restore} latest-sha={latest} resolved=approved -->"
+                self.assertEqual(parse_marker(body), (None, None))
+                self.assertEqual(parse_resolved(body), "")
+
     def test_hex_shas_too_short_to_use_fail_closed(self):
         # The marker pattern accepts any run of hex digits, so a truncated SHA
         # still parses; it cannot be used to read a state, so both ends of it
@@ -790,6 +809,7 @@ class MarkerTests(unittest.TestCase):
 
     def test_render_marker_with_invalid_shas_renders_empty(self):
         self.assertEqual(render_marker("bad", SHA_B), f"<!-- snapshot-review: restore-sha= latest-sha={SHA_B} -->")
+        self.assertEqual(render_marker(NULL_SHA, NULL_SHA), "<!-- snapshot-review: restore-sha= latest-sha= -->")
         self.assertEqual(render_marker(None, None), "<!-- snapshot-review: restore-sha= latest-sha= -->")
 
 
@@ -1548,6 +1568,44 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertNotIn("comparison link", body)
         self.assertNotIn("https://github.com/owner/repo\n", body)
 
+    def test_invalid_shas_withhold_commands_for_that_snapshot(self):
+        invalid_restore = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=snapshot_bytes("[U:1:2]"),
+            restore_sha="bad",
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertNotIn("Reply `/restore`", invalid_restore)
+        self.assertIn("Reply `/approve`", invalid_restore)
+        self.assertNotIn("no restore or approval command is offered", invalid_restore)
+        self.assertIn("the affected restore or approval command is not offered", invalid_restore)
+        invalid_latest = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=snapshot_bytes("[U:1:2]"),
+            restore_sha=SHA_A,
+            latest_sha="bad",
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertNotIn("Reply `/approve`", invalid_latest)
+        self.assertIn("Reply `/restore`", invalid_latest)
+        self.assertNotIn("no restore or approval command is offered", invalid_latest)
+
+    def test_null_shas_omit_commands_and_comparison_link(self):
+        body = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=snapshot_bytes("[U:1:2]"),
+            restore_sha=NULL_SHA,
+            latest_sha=NULL_SHA,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertNotIn("comparison link", body)
+        self.assertNotIn("Reply `/restore`", body)
+        self.assertNotIn("Reply `/approve`", body)
+
     def test_only_the_latest_snapshot_unreadable_blames_the_latest_only(self):
         body = render_issue_body(
             previous_bytes=snapshot_bytes("[U:1:1]"),
@@ -1837,6 +1895,18 @@ class RenderCommentTests(unittest.TestCase):
     def test_restore_pr_without_url_still_renders(self):
         text = render_comment("restore_pr")
         self.assertIn("stays paused until", text)
+
+    def test_restore_pr_rejects_unsafe_urls(self):
+        for url in (
+            "https://example.invalid/pr/1\nInjected: yes",
+            "https://example.invalid/pr/1\rInjected: yes",
+            "https://example.invalid/pr/1 Injected: yes",
+            "javascript:alert(1)",
+            "http://example.invalid/pr/1",
+            "https://user:password@example.invalid/pr/1",
+        ):
+            with self.subTest(url=repr(url)), self.assertRaises(SyncError):
+                render_comment("restore_pr", pr_url=url)
 
     def test_unknown_kind_raises(self):
         with self.assertRaises(SyncError):
