@@ -309,6 +309,35 @@ class ParseCommandsTests(unittest.TestCase):
         self.assertEqual(parse_commands(unindented), (True, False))
         self.assertEqual(parse_instructions(unindented), (True, False))
 
+    def test_markdown_code_and_container_contexts_are_not_commands(self):
+        for body in (
+            "`example\n/restore\n`",
+            "> quoted paragraph\n/restore",
+            "- quoted item\n/restore",
+            "<pre>\n/restore\n</pre>",
+            "<code>\n/approve\n</code>",
+            "<!--\n/restore\n-->",
+            "` /restore and /approve `",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(parse_commands(body), (False, False))
+                self.assertEqual(parse_instructions(body), (False, False))
+
+    def test_real_commands_after_markdown_contexts_still_work(self):
+        cases = (
+            ("`example\n/restore\n`\n/approve", (False, True), (False, True)),
+            ("> quoted paragraph\n\n/restore", (True, False), (True, False)),
+            ("- quoted item\n\n/restore", (True, False), (True, False)),
+            ("<pre>\n/restore\n</pre>\n/approve", (False, True), (False, True)),
+            ("<code>\n/approve\n</code>\n\n/restore", (True, False), (True, False)),
+            ("Use `example\n/restore", (True, False), (True, False)),
+            ("`example` /restore and /approve", (True, True), (False, False)),
+        )
+        for body, expected_mentions, expected_instructions in cases:
+            with self.subTest(body=body):
+                self.assertEqual(parse_commands(body), expected_mentions)
+                self.assertEqual(parse_instructions(body), expected_instructions)
+
     def test_homoglyph_command_matches_nothing(self):
         self.assertEqual(parse_commands("/appr\u043eve"), (False, False))
         self.assertEqual(parse_instructions("/app\u043fr\u0435st\u043ere"), (False, False))
@@ -2045,6 +2074,23 @@ class ClassifyCommandTests(unittest.TestCase):
             "```text\n/restore\n```",
             "~~~text\n/approve\n~~~",
             "- ```text\n  /restore\n  ```",
+        ):
+            with self.subTest(body=body):
+                decision = classify_command(
+                    body=body,
+                    association="OWNER",
+                    author="maintainer",
+                    current_bytes=self.current,
+                    latest_bytes=self.latest,
+                )
+                self.assertEqual(decision.decision, "no_command")
+
+    def test_markdown_noncommands_are_not_applied(self):
+        for body in (
+            "`example\n/restore\n`",
+            "> quoted paragraph\n/restore",
+            "- quoted item\n/restore",
+            "<pre>\n/restore\n</pre>",
         ):
             with self.subTest(body=body):
                 decision = classify_command(
