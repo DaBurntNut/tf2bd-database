@@ -25,6 +25,7 @@ from snapshot_review import (
     classify_push,
     compare_snapshots,
     is_authorized,
+    is_null_sha,
     is_readable,
     main,
     mark_resolved,
@@ -44,6 +45,7 @@ from sources import SyncError
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 SHA_C = "c" * 64
+NULL_SHA = "0" * 40
 
 
 def snapshot_bytes(*steamids: str) -> bytes:
@@ -62,6 +64,21 @@ class ValidateShaTests(unittest.TestCase):
         self.assertFalse(validate_sha("g" * 40))
         self.assertFalse(validate_sha(""))
         self.assertFalse(validate_sha(SHA_A + " "))
+
+    def test_rejects_a_trailing_line_feed(self):
+        for value in (SHA_A + "\n", SHA_C + "\n", "0" * 40 + "\n"):
+            with self.subTest(value=repr(value)):
+                self.assertFalse(validate_sha(value))
+
+    def test_rejects_null_commit_ids(self):
+        for value in (NULL_SHA, "0" * 64):
+            with self.subTest(value=value):
+                self.assertFalse(validate_sha(value))
+
+    def test_null_id_recognition_requires_a_commit_length(self):
+        for value in ("0", "0" * 39, "0" * 41, "0" * 63, "0" * 65):
+            with self.subTest(value=repr(value)):
+                self.assertFalse(is_null_sha(value))
 
 
 class ParseSnapshotBytesTests(unittest.TestCase):
@@ -255,6 +272,75 @@ class ParseCommandsTests(unittest.TestCase):
         self.assertEqual(parse_instructions(quoted), (False, True))
         self.assertEqual(parse_commands(quoted), (False, True))
 
+    def test_fenced_code_commands_are_not_commands(self):
+        for body in (
+            "```text\n/restore\n```",
+            "~~~text\n/approve\n~~~",
+            "Example:\n```text\n/restore\n```\nThanks",
+            "```text\n/restore",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(parse_commands(body), (False, False))
+                self.assertEqual(parse_instructions(body), (False, False))
+
+    def test_real_command_after_a_closed_fence_still_works(self):
+        body = "```text\nexample\n```\n/restore"
+        self.assertEqual(parse_commands(body), (True, False))
+        self.assertEqual(parse_instructions(body), (True, False))
+
+    def test_list_prefixed_fenced_code_commands_are_not_commands(self):
+        for body in (
+            "- ```text\n  /restore\n  ```",
+            "1. ```text\n   /approve\n   ```",
+            "- ~~~text\n  /restore\n  ~~~",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(parse_commands(body), (False, False))
+                self.assertEqual(parse_instructions(body), (False, False))
+
+    def test_list_fence_preserves_commands_outside_the_container(self):
+        closed = "- ```text\n  /restore\n  ```\n/approve"
+        self.assertEqual(parse_commands(closed), (False, True))
+        self.assertEqual(parse_instructions(closed), (False, True))
+
+        # An unindented line ends the list fence; a later indented fence is a
+        # new code block rather than a command instruction.
+        unindented = "- ```text\n/restore\n  ```\n/approve"
+        self.assertEqual(parse_commands(unindented), (True, False))
+        self.assertEqual(parse_instructions(unindented), (True, False))
+
+    def test_markdown_code_and_container_contexts_are_not_commands(self):
+        for body in (
+            "`example\n/restore\n`",
+            "> quoted paragraph\n/restore",
+            "- quoted item\n/restore",
+            "<pre>\n/restore\n</pre>",
+            "<code>\n/approve\n</code>",
+            "<code>example\n/restore\n</code>",
+            '<code class="example">example\n/approve\n</code>',
+            "<!--\n/restore\n-->",
+            "` /restore and /approve `",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(parse_commands(body), (False, False))
+                self.assertEqual(parse_instructions(body), (False, False))
+
+    def test_real_commands_after_markdown_contexts_still_work(self):
+        cases = (
+            ("`example\n/restore\n`\n/approve", (False, True), (False, True)),
+            ("> quoted paragraph\n\n/restore", (True, False), (True, False)),
+            ("- quoted item\n\n/restore", (True, False), (True, False)),
+            ("<pre>\n/restore\n</pre>\n/approve", (False, True), (False, True)),
+            ("<code>\n/approve\n</code>\n\n/restore", (True, False), (True, False)),
+            ("<code>example\n/restore\n</code>\n/approve", (False, True), (False, True)),
+            ("Use `example\n/restore", (True, False), (True, False)),
+            ("`example` /restore and /approve", (True, True), (False, False)),
+        )
+        for body, expected_mentions, expected_instructions in cases:
+            with self.subTest(body=body):
+                self.assertEqual(parse_commands(body), expected_mentions)
+                self.assertEqual(parse_instructions(body), expected_instructions)
+
     def test_homoglyph_command_matches_nothing(self):
         self.assertEqual(parse_commands("/appr\u043eve"), (False, False))
         self.assertEqual(parse_instructions("/app\u043fr\u0435st\u043ere"), (False, False))
@@ -442,6 +528,17 @@ class ClassifyPushTests(unittest.TestCase):
     def test_branch_deletion_sha_is_unverifiable(self):
         """A deletion removes the snapshot instead of changing it, so it proves nothing."""
         self.assertEqual(self.classify(push_payload(after="0" * 40), after="0" * 40), "unverifiable")
+
+    def test_trailing_line_feed_in_push_bounds_is_unverifiable(self):
+        for before, after in (
+            (SHA_A + "\n", SHA_B),
+            (SHA_A, SHA_B + "\n"),
+            ("0" * 40 + "\n", SHA_B),
+            (SHA_A, "0" * 40 + "\n"),
+        ):
+            with self.subTest(before=repr(before), after=repr(after)):
+                payload = push_payload(before=before, after=after, head_commit={"id": after})
+                self.assertEqual(self.classify(payload, before=before, after=after), "unverifiable")
 
     def test_mismatched_payload_bounds_are_unverifiable(self):
         self.assertEqual(self.classify(push_payload(before=SHA_C)), "unverifiable")
@@ -679,12 +776,19 @@ class SelectIssueTests(unittest.TestCase):
         payload = [{"number": 12, "title": "Something else", "body": "x"}]
         self.assertIsNone(select_issue(payload))
 
-    def test_lowest_number_wins(self):
+    def test_duplicate_default_selection_fails_closed(self):
+        """An arbitrary open review must never decide which other review is ignored.
+
+        Normal selection is fail-closed when two or more reviews match. Callers
+        recovering closed history can explicitly request the newest match.
+        """
         payload = [
             {"number": 30, "title": ISSUE_TITLE, "body": "newest"},
             {"number": 7, "title": ISSUE_TITLE, "body": "oldest"},
         ]
-        self.assertEqual(select_issue(payload), (7, "oldest"))
+        with self.assertRaises(SyncError):
+            select_issue(payload)
+        self.assertEqual(select_issue(payload, newest=True), (30, "newest"))
 
     def test_missing_body_becomes_empty(self):
         self.assertEqual(select_issue([{"number": 3, "title": ISSUE_TITLE}]), (3, ""))
@@ -726,6 +830,13 @@ class MarkerTests(unittest.TestCase):
     def test_invalid_latest_sha_fails_closed(self):
         body = "<!-- snapshot-review: restore-sha=" + SHA_A + " latest-sha=xyz -->"
         self.assertEqual(parse_marker(body), (None, None))
+
+    def test_null_shas_fail_closed(self):
+        for restore, latest in ((NULL_SHA, SHA_B), (SHA_A, NULL_SHA), (NULL_SHA, NULL_SHA)):
+            with self.subTest(restore=restore, latest=latest):
+                body = f"<!-- snapshot-review: restore-sha={restore} latest-sha={latest} resolved=approved -->"
+                self.assertEqual(parse_marker(body), (None, None))
+                self.assertEqual(parse_resolved(body), "")
 
     def test_hex_shas_too_short_to_use_fail_closed(self):
         # The marker pattern accepts any run of hex digits, so a truncated SHA
@@ -774,6 +885,7 @@ class MarkerTests(unittest.TestCase):
 
     def test_render_marker_with_invalid_shas_renders_empty(self):
         self.assertEqual(render_marker("bad", SHA_B), f"<!-- snapshot-review: restore-sha= latest-sha={SHA_B} -->")
+        self.assertEqual(render_marker(NULL_SHA, NULL_SHA), "<!-- snapshot-review: restore-sha= latest-sha= -->")
         self.assertEqual(render_marker(None, None), "<!-- snapshot-review: restore-sha= latest-sha= -->")
 
 
@@ -822,6 +934,230 @@ class ResolutionProvenanceTests(unittest.TestCase):
         events.insert(1, {"event": "reopened", "actor": {"login": "owner", "type": "User"}})
         self.assertEqual(self._verified(body, events), "")
 
+    def test_a_reopen_after_the_close_invalidates_the_resolution(self):
+        body = render_marker(SHA_A, SHA_B, resolved="approved")
+        events = self._events(body)
+        events.append({"event": "reopened", "actor": {"login": "owner", "type": "User"}})
+
+        self.assertEqual(self._verified(body, events), "")
+        self.assertIsNone(
+            select_issue(
+                [
+                    {
+                        "number": 90,
+                        "title": ISSUE_TITLE,
+                        "body": body,
+                        "author": BOT_AUTHOR_NAME,
+                        "author_type": "Bot",
+                    }
+                ],
+                resolved_only=True,
+                timelines={90: events},
+            )
+        )
+
+    def test_a_later_outcome_replaces_an_older_resolution(self):
+        approved = render_marker(SHA_A, SHA_B, resolved="approved")
+        restored = render_marker(SHA_A, SHA_B, resolved="restored")
+        bot = {"login": BOT_AUTHOR_NAME, "type": "Bot"}
+        events = [
+            {
+                "event": "commented",
+                "actor": bot,
+                "body": snapshot_review.render_resolution_comment(approved, "approved"),
+            },
+            {
+                "event": "commented",
+                "actor": bot,
+                "body": snapshot_review.render_resolution_comment(restored, "restored"),
+            },
+            {"event": "closed", "actor": bot},
+        ]
+
+        # A failed close can leave a retryable open issue with more than one
+        # outcome comment and no reopen between them. An older approval must
+        # not authorize a body rewritten after the later restore outcome.
+        self.assertEqual(self._verified(approved, events), "")
+        self.assertEqual(self._verified(restored, events), "restored")
+
+
+class ReviewListProvenanceTests(unittest.TestCase):
+    @staticmethod
+    def _item(title: str = ISSUE_TITLE) -> dict[str, object]:
+        return {
+            "number": 42,
+            "title": title,
+            "body": "review body",
+            "author": BOT_AUTHOR_NAME,
+            "author_type": "Bot",
+        }
+
+    @staticmethod
+    def _rename(source: str, destination: str) -> dict[str, object]:
+        return {
+            "event": "renamed",
+            "actor": {"login": "owner", "type": "User"},
+            "rename": {"from": source, "to": destination},
+        }
+
+    def _validate(self, payload: object, timelines: object) -> None:
+        function = getattr(snapshot_review, "validate_review_list", None)
+        self.assertIsNotNone(function, "review-list rename validation is missing")
+        function(payload, timelines=timelines)
+
+    def test_a_renamed_review_is_rejected_even_when_its_title_no_longer_matches(self):
+        renamed = "maintainer renamed this issue"
+        with self.assertRaises(SyncError):
+            self._validate([self._item(renamed)], {42: [self._rename(ISSUE_TITLE, renamed)]})
+
+    def test_a_review_title_renamed_away_and_back_is_rejected(self):
+        events = [self._rename(ISSUE_TITLE, "temporary"), self._rename("temporary", ISSUE_TITLE)]
+        with self.assertRaises(SyncError):
+            self._validate([self._item()], {42: events})
+
+    def test_an_unrelated_bot_rename_does_not_pause_the_review_guard(self):
+        item = self._item("Release notes")
+        self._validate([item], {42: [self._rename("Old release notes", "Release notes")]})
+
+    def test_a_missing_bot_timeline_fails_closed(self):
+        with self.assertRaises(SyncError):
+            self._validate([self._item()], {})
+
+    def test_an_exact_title_without_rename_events_remains_valid(self):
+        self._validate([self._item()], {42: []})
+
+
+class BodyProvenanceTests(unittest.TestCase):
+    """An editable issue body needs server-verified edit provenance."""
+
+    @staticmethod
+    def _payload(
+        body: str,
+        *,
+        edits: list[dict[str, object]] | None = None,
+        has_next_page: bool = False,
+        end_cursor: str | None = None,
+        author: dict[str, object] | None = None,
+    ) -> dict[str, object]:
+        if edits is None:
+            edits = [
+                {
+                    "editedAt": "2026-01-01T00:00:00Z",
+                    "editor": {"login": "github-actions", "__typename": "Bot"},
+                }
+            ]
+        if author is None:
+            author = {"login": "github-actions", "__typename": "Bot"}
+        return {
+            "data": {
+                "repository": {
+                    "issue": {
+                        "number": 42,
+                        "title": ISSUE_TITLE,
+                        "state": "OPEN",
+                        "body": body,
+                        "author": author,
+                        "userContentEdits": {
+                            "nodes": edits,
+                            "pageInfo": {"hasNextPage": has_next_page, "endCursor": end_cursor},
+                        },
+                    }
+                }
+            }
+        }
+
+    def _verify(self, payload: object, *, expected_body: str | None = None) -> str:
+        return snapshot_review.verify_issue_body(
+            payload,
+            number=42,
+            title=ISSUE_TITLE,
+            state="OPEN",
+            expected_body=expected_body,
+        )
+
+    def test_bot_creator_and_bot_only_edit_history_verify_the_body(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        self.assertEqual(self._verify(self._payload(body)), body)
+        self.assertEqual(self._verify(self._payload(body, edits=[])), body)
+
+    def _verify_pages(self, payloads: list[object]) -> str:
+        return snapshot_review.verify_issue_body_pages(
+            payloads,
+            number=42,
+            title=ISSUE_TITLE,
+            state="OPEN",
+        )
+
+    def test_complete_edit_history_pages_verify_the_same_body(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        bot = {"login": "github-actions", "__typename": "Bot"}
+        first = self._payload(
+            body,
+            edits=[{"editedAt": "2026-01-01T00:00:00Z", "editor": bot}],
+            has_next_page=True,
+            end_cursor="cursor-1",
+        )
+        second = self._payload(
+            body,
+            edits=[{"editedAt": "2026-01-02T00:00:00Z", "editor": bot}],
+        )
+        self.assertEqual(self._verify_pages([first, second]), body)
+
+    def test_a_body_change_or_broken_page_chain_fails_closed(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        edited = "Edited\n" + render_marker(SHA_C, SHA_B)
+        first = self._payload(body, has_next_page=True, end_cursor="cursor-1")
+        with self.subTest(body_changed=True), self.assertRaises(SyncError):
+            self._verify_pages([first, self._payload(edited)])
+        with self.subTest(missing_next_page=True), self.assertRaises(SyncError):
+            self._verify_pages([self._payload(body), self._payload(body)])
+
+    def test_graphql_errors_fail_closed(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        payload = self._payload(body)
+        payload["errors"] = [{"message": "partial response"}]
+        with self.assertRaises(SyncError):
+            self._verify(payload)
+
+    def test_a_non_bot_body_edit_is_rejected(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        edits = [
+            {
+                "editedAt": "2026-01-01T00:00:00Z",
+                "editor": {"login": "github-actions", "__typename": "Bot"},
+            },
+            {
+                "editedAt": "2026-01-02T00:00:00Z",
+                "editor": {"login": "owner", "__typename": "User"},
+            },
+        ]
+        with self.assertRaises(SyncError):
+            self._verify(self._payload(body, edits=edits))
+
+    def test_truncated_or_malformed_edit_history_fails_closed(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        with self.subTest(truncated=True), self.assertRaises(SyncError):
+            self._verify(self._payload(body, has_next_page=True))
+        edits = [{"editedAt": "2026-01-01T00:00:00Z", "editor": None}]
+        with self.subTest(malformed_editor=True), self.assertRaises(SyncError):
+            self._verify(self._payload(body, edits=edits))
+        payload = self._payload(body)
+        del payload["data"]["repository"]["issue"]["userContentEdits"]
+        with self.subTest(missing_history=True), self.assertRaises(SyncError):
+            self._verify(payload)
+
+    def test_the_rest_body_must_match_the_graphql_body(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        edited = "Review edited\n" + render_marker(SHA_C, SHA_B)
+        with self.assertRaises(SyncError):
+            self._verify(self._payload(body), expected_body=edited)
+
+    def test_a_non_bot_creator_is_rejected(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        author = {"login": "owner", "__typename": "User"}
+        with self.assertRaises(SyncError):
+            self._verify(self._payload(body, author=author))
+
 
 class ResolutionTests(unittest.TestCase):
     def test_marker_round_trips_without_a_resolution(self):
@@ -845,6 +1181,15 @@ class ResolutionTests(unittest.TestCase):
         self.assertEqual(parse_marker(updated), (SHA_A, SHA_B))
         self.assertEqual(parse_resolved(updated), "restored")
         self.assertIn("Some text.", updated)
+
+    def test_mark_resolved_can_bind_restore_to_the_actual_commit(self):
+        body = render_marker(SHA_A, SHA_B)
+        updated = mark_resolved(body, "restored", latest_sha=SHA_C)
+        self.assertEqual(parse_marker(updated), (SHA_A, SHA_C))
+        self.assertEqual(parse_resolved(updated), "restored")
+        self.assertEqual(parse_marker(body), (SHA_A, SHA_B))
+        with self.assertRaises(SyncError):
+            mark_resolved(body, "restored", latest_sha="not-a-sha")
 
     def test_mark_resolved_rejects_unknown_decisions_and_bad_markers(self):
         with self.assertRaises(SyncError):
@@ -894,7 +1239,8 @@ class ResolutionTests(unittest.TestCase):
             {"number": 5, "title": ISSUE_TITLE, "body": "old"},
             {"number": 90, "title": ISSUE_TITLE, "body": "new"},
         ]
-        self.assertEqual(select_issue(payload), (5, "old"))
+        with self.assertRaises(SyncError):
+            select_issue(payload)
         self.assertEqual(select_issue(payload, newest=True), (90, "new"))
 
 
@@ -1287,6 +1633,56 @@ class RenderIssueBodyTests(unittest.TestCase):
         self.assertNotIn("comparison link", body)
         self.assertNotIn("`bad`", body)
 
+    def test_repository_with_trailing_line_feed_omits_comparison_link(self):
+        body = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=snapshot_bytes("[U:1:2]"),
+            restore_sha=SHA_A,
+            latest_sha=SHA_B,
+            repository="owner/repo\n",
+            origin="human",
+        )
+        self.assertNotIn("comparison link", body)
+        self.assertNotIn("https://github.com/owner/repo\n", body)
+
+    def test_invalid_shas_withhold_commands_for_that_snapshot(self):
+        invalid_restore = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=snapshot_bytes("[U:1:2]"),
+            restore_sha="bad",
+            latest_sha=SHA_B,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertNotIn("Reply `/restore`", invalid_restore)
+        self.assertIn("Reply `/approve`", invalid_restore)
+        self.assertNotIn("no restore or approval command is offered", invalid_restore)
+        self.assertIn("the affected restore or approval command is not offered", invalid_restore)
+        invalid_latest = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=snapshot_bytes("[U:1:2]"),
+            restore_sha=SHA_A,
+            latest_sha="bad",
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertNotIn("Reply `/approve`", invalid_latest)
+        self.assertIn("Reply `/restore`", invalid_latest)
+        self.assertNotIn("no restore or approval command is offered", invalid_latest)
+
+    def test_null_shas_omit_commands_and_comparison_link(self):
+        body = render_issue_body(
+            previous_bytes=snapshot_bytes("[U:1:1]"),
+            current_bytes=snapshot_bytes("[U:1:2]"),
+            restore_sha=NULL_SHA,
+            latest_sha=NULL_SHA,
+            repository="owner/repo",
+            origin="human",
+        )
+        self.assertNotIn("comparison link", body)
+        self.assertNotIn("Reply `/restore`", body)
+        self.assertNotIn("Reply `/approve`", body)
+
     def test_only_the_latest_snapshot_unreadable_blames_the_latest_only(self):
         body = render_issue_body(
             previous_bytes=snapshot_bytes("[U:1:1]"),
@@ -1675,6 +2071,40 @@ class ClassifyCommandTests(unittest.TestCase):
             latest_bytes=self.latest,
         )
         self.assertEqual(decision.decision, "no_command")
+
+    def test_fenced_code_command_is_not_applied(self):
+        for body in (
+            "```text\n/restore\n```",
+            "~~~text\n/approve\n~~~",
+            "- ```text\n  /restore\n  ```",
+        ):
+            with self.subTest(body=body):
+                decision = classify_command(
+                    body=body,
+                    association="OWNER",
+                    author="maintainer",
+                    current_bytes=self.current,
+                    latest_bytes=self.latest,
+                )
+                self.assertEqual(decision.decision, "no_command")
+
+    def test_markdown_noncommands_are_not_applied(self):
+        for body in (
+            "`example\n/restore\n`",
+            "> quoted paragraph\n/restore",
+            "- quoted item\n/restore",
+            "<pre>\n/restore\n</pre>",
+            "<code>example\n/restore\n</code>",
+        ):
+            with self.subTest(body=body):
+                decision = classify_command(
+                    body=body,
+                    association="OWNER",
+                    author="maintainer",
+                    current_bytes=self.current,
+                    latest_bytes=self.latest,
+                )
+                self.assertEqual(decision.decision, "no_command")
 
     def test_bot_reply_is_never_read_as_a_command(self):
         # The bot's own replies name commands, so they would re-trigger the
@@ -2248,6 +2678,38 @@ class CliTests(TempDirTestCase):
         self.assertIn("found=true", written)
         self.assertIn("issue_number=9", written)
 
+    def test_select_issue_rejects_duplicate_default_matches(self):
+        list_file = self.root / "issues.json"
+        list_file.write_text(
+            json.dumps(
+                [
+                    {"number": 7, "title": ISSUE_TITLE, "body": "old"},
+                    {"number": 30, "title": ISSUE_TITLE, "body": "new"},
+                ]
+            ),
+            encoding="utf-8",
+        )
+        code, _, err = self.run_cli(
+            ["select-issue", "--list-file", str(list_file), "--output", str(self.root / "b.md")]
+        )
+        self.assertEqual(code, 2)
+        self.assertIn("multiple snapshot-review issues", err)
+        self.assertFalse((self.root / "b.md").exists())
+
+        code, out, _ = self.run_cli(
+            [
+                "select-issue",
+                "--newest",
+                "--list-file",
+                str(list_file),
+                "--output",
+                str(self.root / "newest.md"),
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn("issue_number=30", out)
+        self.assertEqual((self.root / "newest.md").read_text(encoding="utf-8"), "new")
+
     def test_select_issue_without_a_match(self):
         list_file = self.root / "issues.json"
         list_file.write_text(json.dumps([{"number": 9, "title": "Other", "body": "x"}]), encoding="utf-8")
@@ -2257,6 +2719,45 @@ class CliTests(TempDirTestCase):
         self.assertEqual(code, 0)
         self.assertIn("found=false", out)
         self.assertFalse((self.root / "b.md").exists())
+
+    def test_verify_body_accepts_repeated_graphql_pages(self):
+        body = "Review\n" + render_marker(SHA_A, SHA_B)
+        bot = {"login": "github-actions", "__typename": "Bot"}
+        first = BodyProvenanceTests._payload(
+            body,
+            edits=[{"editedAt": "2026-01-01T00:00:00Z", "editor": bot}],
+            has_next_page=True,
+            end_cursor="cursor-1",
+        )
+        second = BodyProvenanceTests._payload(
+            body,
+            edits=[{"editedAt": "2026-01-02T00:00:00Z", "editor": bot}],
+        )
+        first_file = self.root / "first.json"
+        second_file = self.root / "second.json"
+        first_file.write_text(json.dumps(first), encoding="utf-8")
+        second_file.write_text(json.dumps(second), encoding="utf-8")
+        output = self.root / "verified.md"
+        code, out, err = self.run_cli(
+            [
+                "verify-body",
+                "--issue-file",
+                str(first_file),
+                "--issue-file",
+                str(second_file),
+                "--number",
+                "42",
+                "--title",
+                ISSUE_TITLE,
+                "--state",
+                "OPEN",
+                "--output",
+                str(output),
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(out, "verified=true\n")
+        self.assertEqual(output.read_text(encoding="utf-8"), body)
 
     def test_parse_marker_reports_the_resolution(self):
         body_file = self.root / "body.md"
@@ -2276,6 +2777,26 @@ class CliTests(TempDirTestCase):
         written = out_file.read_text(encoding="utf-8")
         self.assertEqual(written.count("snapshot-review:"), 1)
         self.assertEqual(parse_resolved(written), "approved")
+
+    def test_mark_resolved_cli_can_advance_the_latest_sha(self):
+        body_file = self.root / "body.md"
+        body_file.write_text(render_marker(SHA_A, SHA_B), encoding="utf-8")
+        out_file = self.root / "resolved.md"
+        code, _, err = self.run_cli(
+            [
+                "mark-resolved",
+                "--body-file",
+                str(body_file),
+                "--decision",
+                "restored",
+                "--latest-sha",
+                SHA_C,
+                "--output",
+                str(out_file),
+            ]
+        )
+        self.assertEqual(code, 0, err)
+        self.assertEqual(parse_marker(out_file.read_text(encoding="utf-8")), (SHA_A, SHA_C))
 
     def test_resolution_comment_cli_binds_the_state_marker(self):
         body_file = self.root / "body.md"

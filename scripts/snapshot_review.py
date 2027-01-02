@@ -21,6 +21,8 @@ Usage:
         --restore-sha <sha> --latest-sha <sha> --repo owner/repo \
         --origin human --output issue-body.md
     python3 scripts/snapshot_review.py parse-marker --body-file issue-body.md
+    python3 scripts/snapshot_review.py verify-body --issue-file issue.json --number 42 \
+        --title 'Snapshot changed — review required' --state OPEN --output verified-body.md
     python3 scripts/snapshot_review.py parse-command --comment-body-file comment.md \
         --association OWNER --current cur.json --latest latest.json
     python3 scripts/snapshot_review.py render-comment --kind approved --output comment.md
@@ -102,8 +104,11 @@ __all__ = [
     "render_marker",
     "render_resolution_comment",
     "select_issue",
+    "validate_review_list",
     "validate_sha",
     "verified_resolution",
+    "verify_issue_body",
+    "verify_issue_body_pages",
 ]
 
 LOGGER = logging.getLogger("snapshot_review")
@@ -115,6 +120,11 @@ ISSUE_TITLE = "Snapshot changed — review required"
 # update; anything else needs maintainer review.
 BOT_AUTHOR_NAME = "github-actions[bot]"
 BOT_AUTHOR_EMAIL = "41898282+github-actions[bot]@users.noreply.github.com"
+# GraphQL reports the Actions bot without the REST ``[bot]`` suffix. Both
+# spellings are accepted only together with GraphQL's ``Bot`` typename; a
+# different bot or a user account is not provenance for an editable body.
+BOT_GRAPHQL_AUTHOR_NAME = "github-actions"
+BOT_ACTOR_LOGINS = frozenset({BOT_AUTHOR_NAME, BOT_GRAPHQL_AUTHOR_NAME})
 
 # Origins returned by classify_push for one push's snapshot change.
 ORIGIN_BOT = "bot"
@@ -147,8 +157,8 @@ MAX_SNAPSHOT_BYTES = MAX_FILE_BYTES
 
 _SHA_RE = re.compile(r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$", re.ASCII)
 # GitHub sends an all-zero SHA as the missing end of a branch creation or
-# deletion. It is well-formed hex, so it passes _SHA_RE; treat it separately.
-_NULL_SHA_RE = re.compile(r"^0+$", re.ASCII)
+# deletion. It has commit-shaped hex, but it is not a commit to fetch or compare.
+_NULL_SHA_RE = re.compile(r"^(?:0{40}|0{64})$", re.ASCII)
 _MARKER_RE = re.compile(
     r"<!--\s*snapshot-review:\s*restore-sha=([0-9a-f]*)\s+latest-sha=([0-9a-f]*)"
     r"(?:\s+resolved=([a-z-]*))?\s*-->",
@@ -234,8 +244,10 @@ def _one_line(value: str) -> str:
 
 
 def validate_sha(value: str) -> bool:
-    """Return whether ``value`` is a full lowercase hex commit SHA."""
-    return _SHA_RE.match(value) is not None
+    """Return whether ``value`` is a full, nonzero lowercase commit SHA."""
+    # ``$`` can match before a final newline; fullmatch rejects that malformed input.
+    # An all-zero ID is GitHub's missing-commit sentinel, not a commit to read.
+    return _SHA_RE.fullmatch(value) is not None and _NULL_SHA_RE.fullmatch(value) is None
 
 
 def is_null_sha(value: str) -> bool:
@@ -428,13 +440,13 @@ def classify_push_detail(
     """
     if not isinstance(payload, Mapping):
         return ORIGIN_UNVERIFIABLE, "the push payload is not a JSON object"
-    if not validate_sha(before) or not validate_sha(after):
-        return ORIGIN_UNVERIFIABLE, "either end of the push is not a full commit SHA"
     # A branch creation can carry a commit list that looks exactly like a bot
     # update, and a deletion has no commit on the after side. Neither gives a
     # before and after pair to compare, so the push proves nothing.
     if is_null_sha(before) or is_null_sha(after):
         return ORIGIN_UNVERIFIABLE, "the push created or deleted the branch, so there is no previous commit"
+    if not validate_sha(before) or not validate_sha(after):
+        return ORIGIN_UNVERIFIABLE, "either end of the push is not a full commit SHA"
     if payload.get("before") != before or payload.get("after") != after:
         return ORIGIN_UNVERIFIABLE, "the payload before and after do not match the push bounds"
     commits = payload.get("commits")
@@ -654,11 +666,12 @@ def select_issue(
     instead of acting on an unreadable state. When no review issue matches,
     this returns ``None``.
 
-    By default the lowest-numbered match wins, so a duplicate open review cannot
-    take over the state. The workflow passes ``newest=True`` for the closed list,
-    where the highest number wins, since an older closed review belongs to a
-    snapshot that has long since moved on. The flag applies to whatever list it
-    is given; the function does not tell open from closed reviews.
+    By default, one match selects a review. Multiple matches raise ``SyncError``
+    rather than letting an arbitrary open review decide which other review is
+    ignored. The workflow passes ``newest=True`` for the closed list, where an
+    older closed review belongs to a snapshot that has long since moved on. The
+    flag applies to whatever list it is given; the function does not tell open
+    from closed reviews.
 
     ``unresolved_only=True`` skips issues whose marker already records an
     outcome. Without it, one decided review closed after an older hand-closed
@@ -725,25 +738,461 @@ def select_issue(
         return None
     if newest:
         return max(matches, key=lambda entry: entry[0])
-    return min(matches, key=lambda entry: entry[0])
+    if len(matches) > 1:
+        raise SyncError("multiple snapshot-review issues match; investigate before acting")
+    return matches[0]
+
+
+def validate_review_list(payload: object, *, timelines: Mapping[int, object]) -> None:
+    """Reject title edits that could hide a bot-created snapshot review.
+
+    Review discovery currently uses the exact title, so a renamed review would
+    otherwise disappear from both open and closed selections. The REST timeline
+    records title changes as ``renamed`` events with a ``rename.from``/``to``
+    object. For every Actions-bot issue, build the graph of those title changes
+    and reject it when its current title is connected to ``ISSUE_TITLE``. This
+    catches both a renamed review and one renamed away and back, while leaving
+    unrelated bot issues and their rename history alone.
+
+    A missing or malformed bot timeline is unknown review state and therefore
+    fails closed. Timelines for non-bot issues are not needed or trusted for
+    this check. The caller must supply the complete, server-provided timelines
+    for every bot-authored entry in ``payload``.
+    """
+    if not isinstance(payload, list):
+        raise SyncError("the review-issue list is not a JSON array")
+    if not isinstance(timelines, Mapping):
+        raise SyncError("review-list validation requires server-provided timelines")
+
+    for item in payload:
+        if not isinstance(item, Mapping):
+            raise SyncError("a review-issue entry is not an object")
+        number = item.get("number")
+        title = item.get("title")
+        if not isinstance(number, int) or isinstance(number, bool):
+            raise SyncError("a review-issue entry has no issue number")
+        if not isinstance(title, str):
+            raise SyncError("a review-issue entry has no title")
+        if item.get("author") != BOT_AUTHOR_NAME:
+            continue
+        if "author_type" in item and item["author_type"] != "Bot":
+            raise SyncError("a bot review entry has inconsistent creator metadata")
+
+        events = timelines.get(number)
+        if not isinstance(events, list):
+            raise SyncError("a bot review entry has no complete timeline")
+        if any(not isinstance(event, Mapping) for event in events):
+            raise SyncError("a bot review timeline entry is not an object")
+
+        # Undirected edges preserve the title history even if the API returns
+        # events in an unexpected order. A review renamed through several
+        # intermediate titles remains connected to the original title.
+        title_graph: dict[str, set[str]] = {}
+        for event in events:
+            if event.get("event") != "renamed":
+                continue
+            rename = event.get("rename")
+            if not isinstance(rename, Mapping):
+                raise SyncError("a renamed review event has no rename object")
+            source = rename.get("from")
+            destination = rename.get("to")
+            if not isinstance(source, str) or not source or not isinstance(destination, str) or not destination:
+                raise SyncError("a renamed review event has incomplete title history")
+            title_graph.setdefault(source, set()).add(destination)
+            title_graph.setdefault(destination, set()).add(source)
+
+        if title == ISSUE_TITLE:
+            if ISSUE_TITLE in title_graph:
+                raise SyncError("the snapshot review title has been edited; review state is unknown")
+            continue
+
+        # An unrelated bot issue can have its own rename history. Only a chain
+        # connecting its current title to the review title is suspicious.
+        pending = [title]
+        seen = {title}
+        while pending:
+            current = pending.pop()
+            for neighbor in title_graph.get(current, ()):
+                if neighbor == ISSUE_TITLE:
+                    raise SyncError("the snapshot review title has been edited; review state is unknown")
+                if neighbor not in seen:
+                    seen.add(neighbor)
+                    pending.append(neighbor)
+
+
+_FENCE_OPEN_RE = re.compile(
+    r"^(?P<indent> {0,3})(?:(?P<list>[-+*]|\d{1,9}[.)])(?P<padding>[ \t]+))?"
+    r"(?P<fence>`{3,}|~{3,})(?P<info>.*)$",
+    re.ASCII,
+)
+_FENCE_CLOSE_RE = re.compile(r"^(?P<fence>`+|~+)[ \t]*$", re.ASCII)
+
+
+def _indent_columns(line: str) -> int:
+    """Return the visual indentation of a line's leading spaces and tabs."""
+    columns = 0
+    for character in line:
+        if character == " ":
+            columns += 1
+        elif character == "\t":
+            columns += 4 - columns % 4
+        else:
+            break
+    return columns
+
+
+def _opening_fence(line: str) -> tuple[str, int, int] | None:
+    """Return ``(character, length, content indent)`` for a code fence.
+
+    A list marker can share the opener's line. Its content column is the
+    indentation required for lines to remain in that list item; without a list
+    marker, the fence itself is top-level and has no such requirement.
+    """
+    match = _FENCE_OPEN_RE.fullmatch(line)
+    if match is None:
+        return None
+    fence = match.group("fence")
+    # CommonMark does not allow a backtick in a backtick fence's info string.
+    if fence[0] == "`" and "`" in match.group("info"):
+        return None
+    list_marker = match.group("list")
+    if list_marker is None:
+        content_indent = 0
+    else:
+        prefix = match.group("indent") + list_marker + (match.group("padding") or "")
+        content_indent = len(prefix.expandtabs(4))
+    return fence[0], len(fence), content_indent
+
+
+def _is_fence_close(line: str, character: str, minimum_length: int, content_indent: int) -> bool:
+    """Return whether a line closes the active code fence at its container level."""
+    indent = _indent_columns(line)
+    if indent < content_indent or indent > content_indent + 3:
+        return False
+    match = _FENCE_CLOSE_RE.fullmatch(line.lstrip(" \t"))
+    if match is None:
+        return False
+    fence = match.group("fence")
+    return fence[0] == character and len(fence) >= minimum_length
+
+
+_QUOTE_RE = re.compile(r"^ {0,3}>")
+_LIST_RE = re.compile(r"^ {0,3}(?P<marker>[-+*]|\d{1,9}[.)])(?P<padding>[ \t]?|$)")
+_HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
+_THEMATIC_RE = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
+_HTML_OPEN_RE = re.compile(r"^ {0,3}<(?P<tag>[A-Za-z][A-Za-z0-9-]*)(?:[ \t][^>]*)?>")
+_HTML_COMMENT_RE = re.compile(r"^ {0,3}<!--")
+_INLINE_CODE_TOKEN_RE = re.compile(r"`+|<code\b[^>]*>|</code\s*>", re.IGNORECASE)
+_HTML_BLANK_TAGS = frozenset(
+    {
+        "address",
+        "article",
+        "aside",
+        "base",
+        "basefont",
+        "blockquote",
+        "body",
+        "caption",
+        "center",
+        "col",
+        "colgroup",
+        "dd",
+        "details",
+        "dialog",
+        "dir",
+        "div",
+        "dl",
+        "dt",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "frame",
+        "frameset",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "head",
+        "header",
+        "hr",
+        "html",
+        "iframe",
+        "legend",
+        "li",
+        "link",
+        "main",
+        "menu",
+        "menuitem",
+        "nav",
+        "noframes",
+        "ol",
+        "optgroup",
+        "option",
+        "p",
+        "param",
+        "search",
+        "section",
+        "summary",
+        "table",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "title",
+        "tr",
+        "track",
+        "ul",
+    }
+)
+_HTML_TAG_ENDED = frozenset({"pre", "script", "style", "textarea"})
+
+
+def _quote_content(line: str) -> str | None:
+    match = _QUOTE_RE.match(line)
+    if match is None:
+        return None
+    end = match.end()
+    if end < len(line) and line[end] in " \t":
+        end += 1
+    return line[end:]
+
+
+def _list_content(line: str) -> str | None:
+    match = _LIST_RE.match(line)
+    if match is None:
+        return None
+    return line[match.end() :]
+
+
+def _html_block_start(line: str) -> tuple[str, str] | None:
+    if _HTML_COMMENT_RE.match(line):
+        if "-->" in line:
+            return "closed", ""
+        return "comment", ""
+    match = _HTML_OPEN_RE.match(line)
+    if match is None:
+        return None
+    tag = match.group("tag").lower()
+    remainder = line[match.end() :]
+    if tag in _HTML_TAG_ENDED:
+        if re.search(rf"</{re.escape(tag)}\s*>", remainder, re.IGNORECASE):
+            return "closed", ""
+        return "tag", tag
+    if tag in _HTML_BLANK_TAGS or not remainder.strip():
+        return "blank", ""
+    return None
+
+
+def _is_block_start(line: str) -> bool:
+    return bool(
+        _QUOTE_RE.match(line)
+        or _LIST_RE.match(line)
+        or _HEADING_RE.match(line)
+        or _THEMATIC_RE.fullmatch(line)
+        or _opening_fence(line) is not None
+        or _html_block_start(line) is not None
+    )
+
+
+def _container_paragraph(content: str, previous: bool = False) -> bool:
+    """Whether unmarked following lines continue a quoted/list paragraph."""
+    if not content.strip():
+        return False
+    quote = _quote_content(content)
+    if quote is not None:
+        return _container_paragraph(quote, previous)
+    if _opening_fence(content) is not None or _html_block_start(content) is not None:
+        return False
+    if _HEADING_RE.match(content) or _THEMATIC_RE.fullmatch(content):
+        return False
+    nested_list = _list_content(content)
+    if nested_list is not None:
+        return _container_paragraph(nested_list, False)
+    # Indented lines can continue an already open paragraph; they cannot start
+    # one as indented code.
+    return previous or not content.startswith(("    ", "\t"))
+
+
+def _html_ends(state: tuple[str, str], line: str) -> bool:
+    kind, value = state
+    if kind == "blank":
+        return not line.strip()
+    if kind == "comment":
+        return "-->" in line
+    if kind == "tag":
+        return re.search(rf"</{re.escape(value)}\s*>", line, re.IGNORECASE) is not None
+    return False
+
+
+def _markdown_lines(body: str) -> tuple[list[str | None], list[bool]]:
+    lines = body.splitlines()
+    visible: list[str | None] = [None] * len(lines)
+    breaks = [True] * len(lines)
+    fence: tuple[str, int, int] | None = None
+    html: tuple[str, str] | None = None
+    lazy_paragraph = False
+    paragraph_open = False
+    for index, raw in enumerate(lines):
+        if fence is not None:
+            character, minimum_length, content_indent = fence
+            if not raw.strip():
+                paragraph_open = False
+                continue
+            if _indent_columns(raw) < content_indent:
+                fence = None
+            else:
+                paragraph_open = False
+                if _is_fence_close(raw, character, minimum_length, content_indent):
+                    fence = None
+                continue
+        if html is not None:
+            paragraph_open = False
+            if _html_ends(html, raw):
+                html = None
+            continue
+        if not raw.strip():
+            lazy_paragraph = False
+            paragraph_open = False
+            continue
+        quote = _quote_content(raw)
+        if quote is not None:
+            paragraph_open = False
+            lazy_paragraph = _container_paragraph(quote, lazy_paragraph)
+            continue
+        if lazy_paragraph:
+            if not _is_block_start(raw):
+                paragraph_open = False
+                continue
+            lazy_paragraph = False
+        opening = _opening_fence(raw)
+        if opening is not None:
+            fence = opening
+            paragraph_open = False
+            lazy_paragraph = False
+            continue
+        html_start = _html_block_start(raw)
+        if html_start is not None:
+            paragraph_open = False
+            lazy_paragraph = False
+            if html_start[0] != "closed":
+                html = html_start
+            continue
+        list_content = _list_content(raw)
+        if list_content is not None:
+            visible[index] = raw
+            breaks[index] = True
+            paragraph_open = False
+            lazy_paragraph = _container_paragraph(list_content, False)
+            continue
+        if _is_block_start(raw):
+            visible[index] = raw
+            breaks[index] = True
+            paragraph_open = False
+            lazy_paragraph = False
+            continue
+        visible[index] = raw
+        breaks[index] = not paragraph_open
+        paragraph_open = True
+    return visible, breaks
+
+
+def _escaped(line: str, position: int) -> bool:
+    backslashes = 0
+    position -= 1
+    while position >= 0 and line[position] == "\\":
+        backslashes += 1
+        position -= 1
+    return backslashes % 2 == 1
+
+
+def _inline_code_token(line_index: int, match: re.Match[str]) -> tuple[int, int, int, str, int]:
+    """Describe one backtick run or HTML code-element delimiter."""
+    text = match.group(0)
+    if text.startswith("`"):
+        return line_index, match.start(), match.end(), "tick", len(text)
+    if text.startswith("</"):
+        return line_index, match.start(), match.end(), "html_close", 0
+    return line_index, match.start(), match.end(), "html_open", 0
+
+
+def _mask_inline_code(lines: list[str]) -> list[str]:
+    """Mask backtick and HTML code spans without masking following prose."""
+    tokens: list[tuple[int, int, int, str, int]] = [
+        _inline_code_token(line_index, match)
+        for line_index, line in enumerate(lines)
+        for match in _INLINE_CODE_TOKEN_RE.finditer(line)
+    ]
+    if not tokens:
+        return lines.copy()
+    next_match: list[int | None] = [None] * len(tokens)
+    next_ticks: dict[int, int] = {}
+    next_html_close: int | None = None
+    for index in range(len(tokens) - 1, -1, -1):
+        kind, length = tokens[index][3], tokens[index][4]
+        if kind == "tick":
+            next_match[index] = next_ticks.get(length)
+            next_ticks[length] = index
+        elif kind == "html_open":
+            next_match[index] = next_html_close
+        elif kind == "html_close":
+            next_html_close = index
+    characters = [list(line) for line in lines]
+    index = 0
+    while index < len(tokens):
+        line_index, start, end, kind, _ = tokens[index]
+        if kind == "html_close" or (kind == "tick" and _escaped(lines[line_index], start)):
+            index += 1
+            continue
+        closing = next_match[index]
+        if closing is None:
+            index += 1
+            continue
+        close_line, close_start, close_end, _, _ = tokens[closing]
+        for current in range(line_index, close_line + 1):
+            line_start = start if current == line_index else 0
+            line_end = close_end if current == close_line else len(lines[current])
+            for position in range(line_start, line_end):
+                if current == line_index and start <= position < end:
+                    continue
+                if current == close_line and close_start <= position < close_end:
+                    continue
+                characters[current][position] = " "
+        index = closing + 1
+    return ["".join(line) for line in characters]
 
 
 def _command_scan(body: str) -> tuple[set[str], set[str]]:
-    """Return ``(mentions, instructions)`` for one comment body.
+    """Return command mentions and instructions outside Markdown non-command contexts.
 
-    ``mentions`` holds every command named anywhere on an unquoted line.
-    ``instructions`` holds only commands that are the entire line, ignoring
-    surrounding whitespace. Both are case-insensitive and require a word
-    boundary after the command, so ``/restores`` counts as neither.
+    Fenced and HTML code, inline code spans, and quoted or list-item lazy
+    continuations are not commands. Ordinary paragraph lines retain the
+    existing surrounding-whitespace rule.
     """
+    visible, breaks = _markdown_lines(body)
+    masked: list[str | None] = visible.copy()
+    index = 0
+    while index < len(visible):
+        if visible[index] is None:
+            index += 1
+            continue
+        end = index + 1
+        while end < len(visible) and visible[end] is not None and not breaks[end]:
+            end += 1
+        group = [line for line in visible[index:end] if line is not None]
+        masked[index:end] = _mask_inline_code(group)
+        index = end
     mentions: set[str] = set()
     instructions: set[str] = set()
-    for raw_line in body.splitlines():
-        line = raw_line.lstrip()
-        # A quoted line repeats someone else's words; it is never an instruction.
-        if line.startswith(">"):
+    for raw in masked:
+        if raw is None:
             continue
-        alone = raw_line.strip()
+        line = raw.lstrip()
+        alone = raw.strip()
         for name, pattern in _COMMAND_PATTERNS.items():
             if pattern.search(line):
                 mentions.add(name)
@@ -841,18 +1290,134 @@ def parse_resolved(body: str) -> str:
     return resolved if resolved in RESOLUTIONS else ""
 
 
-def mark_resolved(body: str, decision: str) -> str:
+def _graphql_issue(payload: object) -> Mapping[str, object]:
+    """Extract one issue from a GraphQL response, rejecting partial errors."""
+    if not isinstance(payload, Mapping):
+        raise SyncError("the GraphQL issue response is not an object")
+    if "errors" in payload and payload["errors"] != []:
+        raise SyncError("the GraphQL issue response contains errors")
+    data = payload.get("data")
+    if not isinstance(data, Mapping):
+        raise SyncError("the GraphQL issue response has no data object")
+    repository = data.get("repository")
+    if not isinstance(repository, Mapping):
+        raise SyncError("the GraphQL issue response has no repository object")
+    issue = repository.get("issue")
+    if not isinstance(issue, Mapping):
+        raise SyncError("the GraphQL issue response has no issue object")
+    return issue
+
+
+def _is_actions_bot(actor: object) -> bool:
+    if not isinstance(actor, Mapping):
+        return False
+    login = actor.get("login")
+    return isinstance(login, str) and login in BOT_ACTOR_LOGINS and actor.get("__typename") == "Bot"
+
+
+def verify_issue_body_pages(
+    payloads: list[object],
+    *,
+    number: int,
+    title: str,
+    state: str,
+    expected_body: str | None = None,
+) -> str:
+    """Return a body verified from a complete sequence of GraphQL pages.
+
+    Every page must describe the same issue body, creator, state, and title.
+    The pages must form a complete ``userContentEdits`` history: all but the
+    last page have a next page and cursor, and the last page does not. Every
+    recorded editor must be the Actions bot. Thus a human edit cannot be hidden
+    by paging, and a body changed while pages were being fetched fails closed.
+    ``expected_body`` optionally binds the pages to a separate REST body read.
+    """
+    if not isinstance(payloads, list) or not payloads:
+        raise SyncError("the GraphQL issue response page list is empty")
+    body: str | None = None
+    for index, payload in enumerate(payloads):
+        issue = _graphql_issue(payload)
+        issue_number = issue.get("number")
+        if (
+            not isinstance(issue_number, int)
+            or isinstance(issue_number, bool)
+            or issue_number != number
+            or issue.get("title") != title
+            or issue.get("state") != state
+        ):
+            raise SyncError("the GraphQL issue identity does not match the requested review")
+        page_body = issue.get("body")
+        if not isinstance(page_body, str):
+            raise SyncError("the GraphQL issue body is not text")
+        if body is None:
+            body = page_body
+        elif page_body != body:
+            raise SyncError("the issue body changed while reading its edit history")
+        if expected_body is not None and page_body != expected_body:
+            raise SyncError("the issue body changed between the REST and GraphQL reads")
+        if not _is_actions_bot(issue.get("author")):
+            raise SyncError("the GraphQL issue creator is not the Actions bot")
+
+        edits = issue.get("userContentEdits")
+        if not isinstance(edits, Mapping):
+            raise SyncError("the GraphQL issue edit history is missing")
+        nodes = edits.get("nodes")
+        page_info = edits.get("pageInfo")
+        if not isinstance(nodes, list) or not isinstance(page_info, Mapping):
+            raise SyncError("the GraphQL issue edit history is malformed")
+        has_next = page_info.get("hasNextPage")
+        if not isinstance(has_next, bool):
+            raise SyncError("the GraphQL issue edit history has no valid page state")
+        if index + 1 < len(payloads):
+            cursor = page_info.get("endCursor")
+            if not has_next or not isinstance(cursor, str) or not cursor:
+                raise SyncError("the GraphQL issue edit history is truncated or inconsistent")
+        elif has_next:
+            raise SyncError("the GraphQL issue edit history is truncated")
+        for entry in nodes:
+            if not isinstance(entry, Mapping):
+                raise SyncError("a GraphQL issue edit record is not an object")
+            edited_at = entry.get("editedAt")
+            editor = entry.get("editor")
+            if not isinstance(edited_at, str) or not edited_at or not isinstance(editor, Mapping):
+                raise SyncError("a GraphQL issue edit record is incomplete")
+            if not _is_actions_bot(editor):
+                raise SyncError("the issue body has a non-bot edit; refusing to use its marker")
+    if body is None:  # The nonempty page list and text check make this unreachable.
+        raise SyncError("the GraphQL issue response has no body")
+    return body
+
+
+def verify_issue_body(
+    payload: object,
+    *,
+    number: int,
+    title: str,
+    state: str,
+    expected_body: str | None = None,
+) -> str:
+    """Verify one GraphQL issue response, including its complete edit history."""
+    return verify_issue_body_pages([payload], number=number, title=title, state=state, expected_body=expected_body)
+
+
+def mark_resolved(body: str, decision: str, *, latest_sha: str | None = None) -> str:
     """Rewrite the issue body's marker to record how the review was resolved.
 
     Raises ``SyncError`` for an unknown decision or a body with no valid marker,
     because silently appending a second marker would leave the issue describing
-    two different states.
+    two different states. ``latest_sha`` optionally binds a restore resolution
+    to the actual commit that restored the snapshot; approvals retain the
+    reviewed SHA unless a caller explicitly supplies a replacement.
     """
     if decision not in RESOLUTIONS:
         raise SyncError(f"unknown review resolution: {decision}")
     restore, latest = parse_marker(body)
     if latest is None:
         raise SyncError("the review issue has no valid state marker to resolve")
+    if latest_sha is not None:
+        if not validate_sha(latest_sha):
+            raise SyncError("the replacement latest SHA is not a full, nonzero commit SHA")
+        latest = latest_sha
     marker = render_marker(restore, latest, resolved=decision)
     stripped = _MARKER_RE.sub("", body).rstrip()
     return f"{stripped}\n{marker}\n"
@@ -873,7 +1438,7 @@ def render_marker(
 
 def _compare_url(repository: str, restore_sha: str | None, latest_sha: str | None) -> str | None:
     """Build the GitHub comparison URL, or ``None`` when it cannot be built safely."""
-    if _REPO_RE.match(repository) is None:
+    if _REPO_RE.fullmatch(repository) is None:
         return None
     if restore_sha is None or latest_sha is None:
         return None
@@ -950,10 +1515,12 @@ def render_issue_body(
     ``classify_push`` can return, ``bot``, must never reach this renderer: the
     workflow maps it to no review, because a verified bot update opens none.
 
-    Both variants offer ``/restore`` only when the previous snapshot was read,
-    so a restore is never advertised from a guessed previous state. When that
-    snapshot is readable, an unattributed change still says so: the unknown is
-    who edited the file, not what the file used to contain.
+    Both variants offer ``/restore`` only when the previous snapshot was read
+    and a valid restore commit was supplied, so a restore is never advertised
+    from a guessed previous state. ``/approve`` likewise requires a usable
+    latest snapshot and a valid latest commit. When the previous snapshot is
+    readable, an unattributed change still says so: the unknown is who edited
+    the file, not what the file used to contain.
 
     The added and removed SteamIDs are deliberately not listed here: the
     comparison link is the only place they appear, so do not re-add the counts
@@ -979,9 +1546,12 @@ def render_issue_body(
     diff = compare_snapshots(previous_bytes, current_bytes)
     previous_ok = diff.previous.index is not None
     current_ok = diff.current.index is not None
-    approve_ok = _approval_ready(diff.current)
     unverifiable = origin == "unverifiable"
-    restore_known = restore_sha is not None and validate_sha(restore_sha)
+    restore_known = restore_sha is not None and restore_sha != "" and validate_sha(restore_sha)
+    latest_known = latest_sha is not None and validate_sha(latest_sha)
+    restore_offer = previous_ok and restore_known
+    approve_ok = _approval_ready(diff.current) and latest_known
+    identifiers_valid = (restore_sha is None or restore_sha == "" or restore_known) and latest_known
     # Set when the investigate sentence belongs after the command sentence, not in the opening.
     investigate_after_commands = False
     lines: list[str] = ["## Snapshot changed — review required", ""]
@@ -1024,11 +1594,11 @@ def render_issue_body(
         lines.append(f"Review what changed: [comparison link]({compare_url})")
 
     lines.append("")
-    if previous_ok:
+    if restore_offer:
         lines.append("- Reply `/restore` to restore the previous snapshot and run a fresh sync.")
     if approve_ok:
         lines.append("- Reply `/approve` to accept this snapshot and run a fresh sync.")
-    if previous_ok or approve_ok:
+    if restore_offer or approve_ok:
         lines.append("")
         lines.append(_ONE_COMMAND_SENTENCE)
     command_reasons = _command_reason_lines(
@@ -1036,15 +1606,23 @@ def render_issue_body(
         previous_looked_up=previous_bytes is not None or restore_known,
         # Without a valid restore point nothing was read, so "cannot be read" would be wrong.
         previous_unavailable=previous_unavailable and restore_known,
+        restore_known=restore_known,
+        restore_supplied=restore_sha is not None and restore_sha != "",
+        latest_known=latest_known,
     )
     if command_reasons:
-        if previous_ok or approve_ok:
+        if restore_offer or approve_ok:
             lines.append("")
         lines.extend(command_reasons)
     paragraphs: list[str] = []
     if investigate_after_commands:
         paragraphs.append("Please investigate rather than guessing.")
-    if not previous_ok and not approve_ok:
+    if not identifiers_valid:
+        paragraphs.append(
+            "The snapshot commit identifiers are missing or invalid. Please investigate rather than guessing; "
+            "the affected restore or approval command is not offered."
+        )
+    elif not restore_offer and not approve_ok:
         # A missing latest file has nothing to edit, so the step is to add it back.
         if current_bytes is None:
             step = "Next step: Add the latest snapshot file back so it can be read."
@@ -1059,9 +1637,9 @@ def render_issue_body(
             "that they disappeared from the upstream list."
         )
     # With neither snapshot readable, the "Next step" paragraph already says each change updates the issue.
-    if not unverifiable and (previous_ok or approve_ok):
+    if not unverifiable and (restore_offer or approve_ok):
         again = "If the snapshot changes again, this issue will be updated and you'll need to review the new version."
-        if previous_ok:
+        if restore_offer:
             again += " If you manually restore the exact previous snapshot, the bot can resume and close this issue."
         paragraphs.append(again)
     paragraphs.append(
@@ -1079,32 +1657,43 @@ def render_issue_body(
 
 
 def _command_reason_lines(
-    diff: SnapshotDiff, *, previous_looked_up: bool, previous_unavailable: bool = False
+    diff: SnapshotDiff,
+    *,
+    previous_looked_up: bool,
+    previous_unavailable: bool = False,
+    restore_known: bool = True,
+    restore_supplied: bool = True,
+    latest_known: bool = True,
 ) -> list[str]:
-    """Render one sentence saying why ``/restore`` or ``/approve`` is not offered.
+    """Render why a restore or approval command is not offered.
 
-    Nothing is rendered when both snapshots can be read. Otherwise the sentence
-    names each unreadable side and the reason it could not be read. When no
-    restore point is known and no previous snapshot was provided, the previous
-    snapshot was never looked up, so the sentence says the restore point is
-    unknown instead of that the file was not found. When the restore point could
-    not be read (``previous_unavailable``), the previous snapshot is described as
-    unreadable, not missing.
+    Readability and commit identity are checked separately. An empty restore
+    SHA means that no restore point was supplied; a malformed or null SHA is
+    not a usable restore point. An unreadable snapshot keeps its specific parse
+    reason, while a readable snapshot with an invalid commit identifier says
+    that the identifier is unknown.
     """
-    previous_ok = diff.previous.index is not None
-    current_ok = _approval_ready(diff.current)
+    previous_readable = diff.previous.index is not None
+    current_readable = _approval_ready(diff.current)
+    previous_ok = previous_readable and restore_known
+    current_ok = current_readable and latest_known
     if previous_ok and current_ok:
         return []
-    if not previous_ok and previous_unavailable:
+    if not restore_known and restore_supplied:
+        previous = "the restore point is unknown"
+    elif not previous_readable and previous_unavailable:
         previous = "the previous snapshot at the restore point cannot be read"
-    elif previous_ok or previous_looked_up:
+    elif previous_readable or previous_looked_up:
         if diff.previous.reason == MISSING_SNAPSHOT_REASON:
             previous = "the previous snapshot does not exist at the restore point"
         else:
             previous = f"the previous snapshot {_read_reason(diff.previous)}"
     else:
         previous = "the restore point is unknown"
-    latest = f"the latest snapshot {_approval_reason(diff.current)}"
+    if current_readable and not latest_known:
+        latest = "the latest snapshot commit is unknown"
+    else:
+        latest = f"the latest snapshot {_approval_reason(diff.current)}"
     if not previous_ok and not current_ok:
         return [f"Neither command is offered: {previous}, and {latest}."]
     if not previous_ok:
@@ -1185,20 +1774,36 @@ def verified_resolution(body: str, events: object) -> str:
     close_index = close_indexes[-1]
     if not _is_bot_actor(events[close_index].get("actor")):
         return ""
+    # The issue list and timeline are fetched separately. A reopen after the
+    # selected close means the review is no longer closed, even if the earlier
+    # list still contains it; an older approval must not authorize that state.
+    if any(event.get("event") == "reopened" for event in events[close_index + 1 :]):
+        return ""
     expected_comment = render_resolution_comment(body, decision)
     # An old outcome comment cannot authorize a close after a later reopen.
     start = 0
     for index in range(close_index):
         if events[index].get("event") == "reopened":
             start = index + 1
-    for event in events[start:close_index]:
-        if (
-            event.get("event") == "commented"
-            and _is_bot_actor(event.get("actor"))
-            and event.get("body") == expected_comment
-        ):
-            return decision
-    return ""
+    # A failed close can leave an issue open after its outcome comment. A later
+    # command can then add another outcome before the close succeeds, without
+    # a reopen. Accept only the latest bot resolution-style reply, not any
+    # older comment that happens to match the current body. Other bot replies
+    # are irrelevant; a malformed resolution-style reply fails closed too.
+    outcome_comment: str | None = None
+    for event in reversed(events[start:close_index]):
+        if event.get("event") != "commented" or not _is_bot_actor(event.get("actor")):
+            continue
+        event_body = event.get("body")
+        if not isinstance(event_body, str):
+            return ""
+        if BOT_REPLY_MARKER not in event_body or "snapshot-review:" not in event_body:
+            continue
+        outcome_comment = event_body
+        break
+    if outcome_comment != expected_comment:
+        return ""
+    return decision
 
 
 def _comment_text(kind: str, *, error: str | None = None, pr_url: str | None = None) -> str:
@@ -1443,6 +2048,11 @@ def build_parser() -> argparse.ArgumentParser:
     resolve = subparsers.add_parser("mark-resolved", help="record how a review was resolved in the issue body")
     resolve.add_argument("--body-file", required=True, metavar="PATH", help="issue body file")
     resolve.add_argument("--decision", required=True, metavar="DECISION", help="approved, restored, or undone")
+    resolve.add_argument(
+        "--latest-sha",
+        metavar="SHA",
+        help="bind the resolution to the actual restore commit instead of the reviewed edit",
+    )
     resolve.add_argument("--output", required=True, metavar="PATH", help="resolved body output file")
 
     resolution_comment = subparsers.add_parser(
@@ -1501,6 +2111,35 @@ def build_parser() -> argparse.ArgumentParser:
         help="git's answer to whether this push changed the snapshot file",
     )
 
+    verify = subparsers.add_parser("verify-body", help="verify an issue body and its complete GraphQL edit provenance")
+    verify.add_argument(
+        "--issue-file",
+        required=True,
+        action="append",
+        metavar="PATH",
+        help="GraphQL issue response JSON file; repeat for each edit-history page",
+    )
+    verify.add_argument("--number", required=True, type=int, metavar="NUMBER", help="expected issue number")
+    verify.add_argument("--title", required=True, metavar="TITLE", help="expected exact issue title")
+    verify.add_argument("--state", required=True, choices=("OPEN", "CLOSED"), help="expected issue state")
+    verify.add_argument(
+        "--body-file",
+        metavar="PATH",
+        help="optional REST body that must exactly match the GraphQL body",
+    )
+    verify.add_argument("--output", required=True, metavar="PATH", help="verified issue body output file")
+
+    validate = subparsers.add_parser(
+        "validate-review-list", help="reject title edits that could hide a snapshot review"
+    )
+    validate.add_argument("--list-file", required=True, metavar="PATH", help="gh issue list JSON file")
+    validate.add_argument(
+        "--timeline-dir",
+        required=True,
+        metavar="PATH",
+        help="directory containing REST timelines named <issue-number>.json",
+    )
+
     issue = subparsers.add_parser("select-issue", help="find the open snapshot-review issue")
     issue.add_argument("--list-file", required=True, metavar="PATH", help="gh issue list JSON file")
     issue.add_argument("--output", required=True, metavar="PATH", help="issue body output file")
@@ -1543,6 +2182,21 @@ def _run_compare(args: argparse.Namespace) -> int:
     return 0
 
 
+def _run_verify_body(args: argparse.Namespace) -> int:
+    payloads = [_read_json_file(Path(path)) for path in args.issue_file]
+    expected_body = _read_text_file(Path(args.body_file)) if args.body_file is not None else None
+    body = verify_issue_body_pages(
+        payloads,
+        number=args.number,
+        title=args.title,
+        state=args.state,
+        expected_body=expected_body,
+    )
+    _write_text_file(Path(args.output), body)
+    print("verified=true")
+    return 0
+
+
 def _run_parse_marker(args: argparse.Namespace) -> int:
     body = _read_text_file(Path(args.body_file))
     restore, latest = parse_marker(body)
@@ -1559,7 +2213,7 @@ def _run_parse_marker(args: argparse.Namespace) -> int:
 
 def _run_mark_resolved(args: argparse.Namespace) -> int:
     body = _read_text_file(Path(args.body_file))
-    _write_text_file(Path(args.output), mark_resolved(body, args.decision))
+    _write_text_file(Path(args.output), mark_resolved(body, args.decision, latest_sha=args.latest_sha))
     return 0
 
 
@@ -1630,26 +2284,40 @@ def _run_classify_push(args: argparse.Namespace) -> int:
     return 0
 
 
+def _load_timelines(payload: object, directory: Path) -> dict[int, object]:
+    """Load the available server timelines for numbered issue-list entries."""
+    if not isinstance(payload, list):
+        raise SyncError("the review-issue list is not a JSON array")
+    if not directory.is_dir():
+        raise SyncError(read_error_message(display_path(directory), "not a directory"))
+    timelines: dict[int, object] = {}
+    for item in payload:
+        if not isinstance(item, Mapping):
+            continue
+        number = item.get("number")
+        if not isinstance(number, int) or isinstance(number, bool):
+            continue
+        timeline_file = directory / f"{number}.json"
+        if timeline_file.exists():
+            timelines[number] = _read_json_file(timeline_file)
+    return timelines
+
+
+def _run_validate_review_list(args: argparse.Namespace) -> int:
+    payload = _read_json_file(Path(args.list_file))
+    timelines = _load_timelines(payload, Path(args.timeline_dir))
+    validate_review_list(payload, timelines=timelines)
+    print("validated=true")
+    return 0
+
+
 def _run_select_issue(args: argparse.Namespace) -> int:
     payload = _read_json_file(Path(args.list_file))
     timelines: dict[int, object] | None = None
     if args.unresolved_only or args.resolved_only:
         if args.timeline_dir is None:
             raise SyncError("resolution filtering requires --timeline-dir")
-        directory = Path(args.timeline_dir)
-        if not directory.is_dir():
-            raise SyncError(read_error_message(display_path(directory), "not a directory"))
-        timelines = {}
-        if isinstance(payload, list):
-            for item in payload:
-                if not isinstance(item, Mapping):
-                    continue
-                number = item.get("number")
-                if not isinstance(number, int) or isinstance(number, bool):
-                    continue
-                timeline_file = directory / f"{number}.json"
-                if timeline_file.exists():
-                    timelines[number] = _read_json_file(timeline_file)
+        timelines = _load_timelines(payload, Path(args.timeline_dir))
     found = select_issue(
         payload,
         newest=args.newest,
@@ -1682,6 +2350,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.command == "compare":
             return _run_compare(args)
+        if args.command == "verify-body":
+            return _run_verify_body(args)
         if args.command == "parse-marker":
             return _run_parse_marker(args)
         if args.command == "mark-resolved":
@@ -1698,6 +2368,8 @@ def main(argv: list[str] | None = None) -> int:
             return _run_git_evidence(args)
         if args.command == "classify-push":
             return _run_classify_push(args)
+        if args.command == "validate-review-list":
+            return _run_validate_review_list(args)
         if args.command == "select-issue":
             return _run_select_issue(args)
         if args.command == "issue-title":

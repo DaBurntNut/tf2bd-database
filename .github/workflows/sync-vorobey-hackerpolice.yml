@@ -268,18 +268,19 @@ jobs:
               jq -s 'add' > "$dest"
           }
 
-          # Fetch server-side timelines for every bot-created review candidate.
-          # Resolution filtering needs the close event and the exact bot outcome
-          # comment; an issue-body marker alone is not provenance. The timeline
-          # files are named by issue number for snapshot_review.py's selector.
+          # Fetch server-side timelines for every Actions-bot issue, including
+          # issues whose titles no longer match the review title. Resolution
+          # filtering needs the close event and the exact bot outcome comment;
+          # an issue-body marker alone is not provenance. Rename events are
+          # retained so a renamed review cannot disappear from discovery. The
+          # timeline files are named by issue number for snapshot_review.py.
           fetch_review_timelines() {
-            local list_file="$1" directory="$2" title="$3"
+            local list_file="$1" directory="$2"
             local numbers="$RUNNER_TEMP/review-timeline-numbers"
             local number destination
             rm -f "$numbers"
             mkdir -p "$directory"
-            if ! jq -r --arg title "$title" \
-              '.[] | select(.title == $title and .author == "github-actions[bot]") | .number' \
+            if ! jq -r '.[] | select(.author == "github-actions[bot]") | .number' \
               "$list_file" > "$numbers"; then
               return 1
             fi
@@ -290,13 +291,79 @@ jobs:
               destination="$directory/$number.json"
               rm -f "$destination"
               if ! gh api --paginate "repos/$REPOSITORY/issues/$number/timeline" \
-                --jq '[.[] | {event,created_at,actor: {login: .actor.login, type: .actor.type}, body}]' |
+                --jq '[.[] | {event,created_at,actor: {login: .actor.login, type: .actor.type}, body,rename: .rename}]' |
                 jq -s 'add' > "$destination"; then
                 rm -f "$destination"
                 return 1
               fi
             done < "$numbers"
             rm -f "$numbers"
+            python3 scripts/snapshot_review.py validate-review-list \
+              --list-file "$list_file" --timeline-dir "$directory"
+          }
+
+          # Read the issue body and every edit-history page. All pages must
+          # describe the same body and Actions-bot history; a human edit, a
+          # truncated history, or a body change during pagination pauses
+          # instead of authorizing a marker or a command. The 100-page bound
+          # fails closed rather than accepting an incomplete history.
+          fetch_verified_review_body() {
+            local number="$1" title="$2" state="$3" expected_body="$4" output="$5"
+            local owner="${REPOSITORY%%/*}" name="${REPOSITORY#*/}"
+            local response cursor="null" has_next next_cursor
+            local page=0
+            local -a verify_args responses=()
+            if [[ ! "$REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
+              [[ ! "$number" =~ ^[0-9]+$ ]]; then
+              return 1
+            fi
+            rm -f "$output"
+            verify_args=(--number "$number" --title "$title" --state "$state" --output "$output")
+            while (( page < 100 )); do
+              response="$RUNNER_TEMP/review-body-$number-$state-$page.json"
+              rm -f "$response"
+              if ! gh api graphql \
+                -f query='query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){number title state body author{login __typename} userContentEdits(first:100,after:$after){nodes{editedAt editor{login __typename}} pageInfo{hasNextPage endCursor}}}}}' \
+                -F owner="$owner" -F name="$name" -F number="$number" -F after="$cursor" > "$response"; then
+                rm -f "${responses[@]}" "$response" "$output"
+                return 1
+              fi
+              responses+=("$response")
+              verify_args+=(--issue-file "$response")
+              if ! has_next=$(jq -r '.data.repository.issue.userContentEdits.pageInfo.hasNextPage' "$response"); then
+                rm -f "${responses[@]}" "$output"
+                return 1
+              fi
+              case "$has_next" in
+                true)
+                  if ! next_cursor=$(jq -er '.data.repository.issue.userContentEdits.pageInfo.endCursor | select(type == "string" and length > 0 and . != "null")' "$response"); then
+                    rm -f "${responses[@]}" "$output"
+                    return 1
+                  fi
+                  cursor="$next_cursor"
+                  ;;
+                false)
+                  break
+                  ;;
+                *)
+                  rm -f "${responses[@]}" "$output"
+                  return 1
+                  ;;
+              esac
+              page=$((page + 1))
+            done
+            if [[ "$has_next" != "false" ]]; then
+              rm -f "${responses[@]}" "$output"
+              return 1
+            fi
+            if [[ "$expected_body" != "-" ]]; then
+              verify_args+=(--body-file "$expected_body")
+            fi
+            if ! python3 scripts/snapshot_review.py verify-body "${verify_args[@]}" >&2; then
+              rm -f "${responses[@]}" "$output"
+              return 1
+            fi
+            rm -f "${responses[@]}"
           }
 
           # Read the snapshot at one commit, fetching only that commit when the
@@ -570,8 +637,19 @@ jobs:
             if [[ ! "$number" =~ ^[0-9]+$ ]]; then
               return 1
             fi
+            # A closed resolved body is still editable. Bind it to the complete
+            # bot-only edit history before using its marker as an accepted state.
+            if ! fetch_verified_review_body "$number" "$issue_title" CLOSED \
+              "$RUNNER_TEMP/accepted-issue-body.md" "$RUNNER_TEMP/accepted-issue-body-verified.md"; then
+              return 1
+            fi
+            # The timeline may have changed while the body was being verified.
+            # Refresh it before using an old resolution as an ancestry boundary.
+            if ! fetch_review_timelines "$RUNNER_TEMP/closed-issues.json" "$RUNNER_TEMP/closed-timelines"; then
+              return 1
+            fi
             if ! marked=$(python3 scripts/snapshot_review.py parse-marker \
-              --body-file "$RUNNER_TEMP/accepted-issue-body.md" \
+              --body-file "$RUNNER_TEMP/accepted-issue-body-verified.md" \
               --timeline-file "$RUNNER_TEMP/closed-timelines/$number.json"); then
               return 1
             fi
@@ -906,7 +984,7 @@ jobs:
             local commits="$RUNNER_TEMP/snapshot-commits.json" payload="$RUNNER_TEMP/snapshot-push.json"
             local body="$RUNNER_TEMP/decided-issue-body.md"
             local reviewed="$RUNNER_TEMP/decided-snapshot.json" history="$RUNNER_TEMP/history-snapshot.json"
-            local history_after history_before classified decided marked status origin_state
+            local history_after history_before classified decided decided_number marked status origin_state
             rm -f "$commits" "$payload" "$body" "$reviewed" "$history"
             if ! gh api "repos/$REPOSITORY/commits" -X GET -f path="$SNAPSHOT" \
               -f per_page=1 -f sha="$BASE_BRANCH" > "$commits"; then
@@ -994,22 +1072,49 @@ jobs:
               rm -f "$RUNNER_TEMP/closed-issues.json"
               return 1
             fi
-            if ! fetch_review_timelines "$RUNNER_TEMP/closed-issues.json" "$RUNNER_TEMP/closed-timelines" "$issue_title"; then
+            if ! fetch_review_timelines "$RUNNER_TEMP/closed-issues.json" "$RUNNER_TEMP/closed-timelines"; then
               rm -f "$RUNNER_TEMP/closed-issues.json"
               return 1
             fi
             if decided=$(python3 scripts/snapshot_review.py select-issue --newest --resolved-only \
               --timeline-dir "$RUNNER_TEMP/closed-timelines" \
-              --list-file "$RUNNER_TEMP/closed-issues.json" --output "$body") &&
-              [[ "$(field "$decided" found)" == "true" ]] &&
-              marked=$(python3 scripts/snapshot_review.py parse-marker --body-file "$body") &&
-              [[ -n "$(field "$marked" resolved)" ]] &&
-              [[ -n "$(field "$marked" latest_sha)" ]] &&
-              snapshot_at "$(field "$marked" latest_sha)" "$reviewed" &&
-              cmp -s "$reviewed" "$SNAPSHOT"; then
-              rm -f "$reviewed"
-              printf 'accounted\t%s\t%s\n' "$history_after" "$history_before"
-              return 0
+              --list-file "$RUNNER_TEMP/closed-issues.json" --output "$body"); then
+              if [[ "$(field "$decided" found)" == "true" ]]; then
+                decided_number=$(field "$decided" issue_number)
+                if [[ ! "$decided_number" =~ ^[0-9]+$ ]]; then
+                  rm -f "$reviewed"
+                  return 1
+                fi
+                # This is a second closed-resolved use of an editable body.
+                # Verify it before allowing the decision to account for content.
+                if ! fetch_verified_review_body "$decided_number" "$issue_title" CLOSED \
+                  "$body" "$RUNNER_TEMP/decided-issue-body-verified.md"; then
+                  rm -f "$reviewed"
+                  return 1
+                fi
+                # A reopen can arrive after the initial selection and body
+                # verification. Re-read the timeline before accepting it.
+                if ! fetch_review_timelines "$RUNNER_TEMP/closed-issues.json" "$RUNNER_TEMP/closed-timelines"; then
+                  rm -f "$reviewed"
+                  return 1
+                fi
+                if ! marked=$(python3 scripts/snapshot_review.py parse-marker \
+                  --body-file "$RUNNER_TEMP/decided-issue-body-verified.md" \
+                  --timeline-file "$RUNNER_TEMP/closed-timelines/$decided_number.json"); then
+                  rm -f "$reviewed"
+                  return 1
+                fi
+                if [[ -z "$(field "$marked" resolved)" || -z "$(field "$marked" latest_sha)" ]]; then
+                  rm -f "$reviewed"
+                  return 1
+                fi
+                if snapshot_at "$(field "$marked" latest_sha)" "$reviewed" &&
+                  cmp -s "$reviewed" "$SNAPSHOT"; then
+                  rm -f "$reviewed"
+                  printf 'accounted\t%s\t%s\n' "$history_after" "$history_before"
+                  return 0
+                fi
+              fi
             fi
             rm -f "$reviewed"
             printf '%s\t%s\t%s\n' "$origin_state" "$history_after" "$history_before"
@@ -1106,12 +1211,19 @@ jobs:
           if ! list_review_issues open "$RUNNER_TEMP/review-issues.json"; then
             pause_run "Could not list the open issues; the snapshot review state is unknown, so this sync is paused."
           fi
+          # Timelines are needed even for an exact-title match: a human may
+          # have renamed the review away and back, and renamed reviews must be
+          # found before the exact-title selector can hide them.
+          if ! fetch_review_timelines "$RUNNER_TEMP/review-issues.json" "$RUNNER_TEMP/review-timelines"; then
+            pause_run "Could not verify open review provenance; the snapshot review state is unknown, so this sync is paused."
+          fi
           if ! selected=$(python3 scripts/snapshot_review.py select-issue \
             --list-file "$RUNNER_TEMP/review-issues.json" --output "$RUNNER_TEMP/review-issue-body.md"); then
             pause_run "Could not read the open-issue list; the snapshot review state is unknown, so this sync is paused."
           fi
           issue_found=$(field "$selected" found)
           issue_number=$(field "$selected" issue_number)
+          review_body_file="$RUNNER_TEMP/review-issue-body.md"
 
           # Closing the review issue by hand decides nothing. If the snapshot still
           # matches the version that issue described, the review is reopened so this
@@ -1127,7 +1239,7 @@ jobs:
             if ! list_review_issues closed "$RUNNER_TEMP/closed-issues.json"; then
               pause_run "Could not list the closed issues; the snapshot review state is unknown, so this sync is paused."
             fi
-            if ! fetch_review_timelines "$RUNNER_TEMP/closed-issues.json" "$RUNNER_TEMP/closed-timelines" "$issue_title"; then
+            if ! fetch_review_timelines "$RUNNER_TEMP/closed-issues.json" "$RUNNER_TEMP/closed-timelines"; then
               pause_run "Could not verify closed review provenance; the snapshot review state is unknown, so this sync is paused."
             fi
             if ! closed=$(python3 scripts/snapshot_review.py select-issue --newest --unresolved-only \
@@ -1144,8 +1256,16 @@ jobs:
               if [[ -z "$closed_number" ]]; then
                 pause_run "Could not identify the closed review; this sync is paused."
               fi
+              # An unresolved closed review has no outcome comment to anchor
+              # its marker. Verify its editable body before using the marker
+              # to decide whether it should be reopened or treated as moot.
+              if ! fetch_verified_review_body "$closed_number" "$issue_title" CLOSED \
+                "$review_body_file" "$RUNNER_TEMP/verified-closed-body.md"; then
+                pause_run "Could not verify the snapshot review body; this sync is paused."
+              fi
+              review_body_file="$RUNNER_TEMP/verified-closed-body.md"
               if ! closed_marked=$(python3 scripts/snapshot_review.py parse-marker \
-                --body-file "$RUNNER_TEMP/review-issue-body.md" \
+                --body-file "$review_body_file" \
                 --timeline-file "$RUNNER_TEMP/closed-timelines/$closed_number.json"); then
                 pause_run "Could not read the closed review marker or its provenance; this sync is paused."
               fi
@@ -1165,11 +1285,22 @@ jobs:
             fi
           fi
 
+          # An open review has no resolution comment to authenticate its
+          # current body. Verify it before reading either SHA or using the
+          # automatic exact-manual-restore branch below.
+          if [[ "$issue_found" == "true" ]]; then
+            if ! fetch_verified_review_body "$issue_number" "$issue_title" OPEN \
+              "$review_body_file" "$RUNNER_TEMP/verified-open-body.md"; then
+              pause_run "Could not verify the snapshot review body; this sync is paused."
+            fi
+            review_body_file="$RUNNER_TEMP/verified-open-body.md"
+          fi
+
           restore_sha=""
           origin=""
           origin_reason=""
           if [[ "$issue_found" == "true" ]]; then
-            if ! marked=$(python3 scripts/snapshot_review.py parse-marker --body-file "$RUNNER_TEMP/review-issue-body.md"); then
+            if ! marked=$(python3 scripts/snapshot_review.py parse-marker --body-file "$review_body_file"); then
               pause_run "Could not read the snapshot review issue; this sync is paused."
             fi
             restore_sha=$(field "$marked" restore_sha)
@@ -1243,8 +1374,17 @@ jobs:
               pause_run "Could not compare the snapshot with its restore point; this sync is paused."
             fi
             if [[ "$(field "$checked" manual_restore)" == "true" ]]; then
+              # Bind the resolution to the commit whose snapshot bytes were just
+              # verified, not to the pre-restore edit in the open review body.
+              if ! resolution_latest=$(git rev-parse --verify HEAD 2>/dev/null); then
+                pause_run "Could not identify the restore commit; this sync is paused."
+              fi
+              if [[ ! "$resolution_latest" =~ $sha_pattern ]]; then
+                pause_run "Could not identify the restore commit; this sync is paused."
+              fi
               if ! python3 scripts/snapshot_review.py mark-resolved \
-                --body-file "$RUNNER_TEMP/review-issue-body.md" --decision undone \
+                --body-file "$review_body_file" --decision undone \
+                --latest-sha "$resolution_latest" \
                 --output "$RUNNER_TEMP/review-issue-resolved.md"; then
                 pause_run "Could not record the resolution on the snapshot review issue; this sync is paused."
               fi
@@ -1408,15 +1548,94 @@ jobs:
             fi
           }
 
+          # Fetch the body and every edit-history page together. The verifier
+          # binds the creator and every editor to the Actions bot and rejects
+          # a truncated history, a non-bot edit, or a body change between
+          # pages before a command can act. The page bound fails closed.
+          fetch_verified_review_body() {
+            local number="$1" title="$2" state="$3" expected_body="$4" output="$5"
+            local owner="${REPOSITORY%%/*}" name="${REPOSITORY#*/}"
+            local response cursor="null" has_next next_cursor
+            local page=0
+            local -a verify_args responses=()
+            if [[ ! "$REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] ||
+              [[ ! "$number" =~ ^[0-9]+$ ]]; then
+              return 1
+            fi
+            rm -f "$output"
+            verify_args=(--number "$number" --title "$title" --state "$state" --output "$output")
+            while (( page < 100 )); do
+              response="$RUNNER_TEMP/review-body-$number-$state-$page.json"
+              rm -f "$response"
+              if ! gh api graphql \
+                -f query='query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){issue(number:$number){number title state body author{login __typename} userContentEdits(first:100,after:$after){nodes{editedAt editor{login __typename}} pageInfo{hasNextPage endCursor}}}}}' \
+                -F owner="$owner" -F name="$name" -F number="$number" -F after="$cursor" > "$response"; then
+                rm -f "${responses[@]}" "$response" "$output"
+                return 1
+              fi
+              responses+=("$response")
+              verify_args+=(--issue-file "$response")
+              if ! has_next=$(jq -r '.data.repository.issue.userContentEdits.pageInfo.hasNextPage' "$response"); then
+                rm -f "${responses[@]}" "$output"
+                return 1
+              fi
+              case "$has_next" in
+                true)
+                  if ! next_cursor=$(jq -er '.data.repository.issue.userContentEdits.pageInfo.endCursor | select(type == "string" and length > 0 and . != "null")' "$response"); then
+                    rm -f "${responses[@]}" "$output"
+                    return 1
+                  fi
+                  cursor="$next_cursor"
+                  ;;
+                false)
+                  break
+                  ;;
+                *)
+                  rm -f "${responses[@]}" "$output"
+                  return 1
+                  ;;
+              esac
+              page=$((page + 1))
+            done
+            if [[ "$has_next" != "false" ]]; then
+              rm -f "${responses[@]}" "$output"
+              return 1
+            fi
+            if [[ "$expected_body" != "-" ]]; then
+              verify_args+=(--body-file "$expected_body")
+            fi
+            if ! python3 scripts/snapshot_review.py verify-body "${verify_args[@]}" >&2; then
+              rm -f "${responses[@]}" "$output"
+              return 1
+            fi
+            rm -f "${responses[@]}"
+          }
+
           # Record how the review ended in the issue body before closing it. The
           # bot also posts the exact resolved marker in an outcome comment. A
           # later run can then verify the decision from server-attributed
           # timeline events instead of trusting editable body text alone.
           resolve_and_close() {
             local decision="$1"
+            local latest_override="${2:-}"
+            local latest_args=()
+            # A restore resolution must name the commit now at HEAD, not the
+            # pre-restore edit in the review body. Approval retains the reviewed
+            # SHA; an explicit override is useful to isolated callers/tests.
+            if [[ "$decision" == "restored" && -z "$latest_override" ]]; then
+              if ! latest_override=$(git rev-parse --verify HEAD 2>/dev/null); then
+                return 1
+              fi
+            fi
+            if [[ -n "$latest_override" ]]; then
+              if [[ ! "$latest_override" =~ $sha_pattern ]] || [[ "$latest_override" =~ ^0+$ ]]; then
+                return 1
+              fi
+              latest_args=(--latest-sha "$latest_override")
+            fi
             if ! python3 scripts/snapshot_review.py mark-resolved \
               --body-file "$RUNNER_TEMP/review-issue-body.md" --decision "$decision" \
-              --output "$RUNNER_TEMP/review-issue-resolved.md"; then
+              "${latest_args[@]}" --output "$RUNNER_TEMP/review-issue-resolved.md"; then
               return 1
             fi
             if ! python3 scripts/snapshot_review.py render-resolution-comment \
@@ -1463,8 +1682,9 @@ jobs:
           if [[ "$issue_state" != "OPEN" ]]; then
             stop_without_sync "Snapshot review issue #$ISSUE_NUMBER is $issue_state, so this command does nothing."
           fi
-          if ! gh issue view "$ISSUE_NUMBER" --repo "$REPOSITORY" --json body --jq .body > "$RUNNER_TEMP/review-issue-body.md"; then
-            pause_review "Could not read the snapshot review issue body; the sync stays paused."
+          if ! fetch_verified_review_body "$ISSUE_NUMBER" "$ISSUE_TITLE_TEXT" OPEN - \
+            "$RUNNER_TEMP/review-issue-body.md"; then
+            pause_review "Could not verify the snapshot review body; the sync stays paused."
           fi
           if ! marked=$(python3 scripts/snapshot_review.py parse-marker --body-file "$RUNNER_TEMP/review-issue-body.md"); then
             pause_review "Could not read the snapshot review issue state; the sync stays paused."
