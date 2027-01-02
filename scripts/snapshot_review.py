@@ -876,44 +876,306 @@ def _is_fence_close(line: str, character: str, minimum_length: int, content_inde
     return fence[0] == character and len(fence) >= minimum_length
 
 
-def _command_scan(body: str) -> tuple[set[str], set[str]]:
-    """Return ``(mentions, instructions)`` for one comment body.
+_QUOTE_RE = re.compile(r"^ {0,3}>")
+_LIST_RE = re.compile(r"^ {0,3}(?P<marker>[-+*]|\d{1,9}[.)])(?P<padding>[ \t]?|$)")
+_HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
+_THEMATIC_RE = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
+_HTML_OPEN_RE = re.compile(r"^ {0,3}<(?P<tag>[A-Za-z][A-Za-z0-9-]*)(?:[ \t][^>]*)?>")
+_HTML_COMMENT_RE = re.compile(r"^ {0,3}<!--")
+_BACKTICK_RE = re.compile(r"`+")
+_HTML_BLANK_TAGS = frozenset(
+    {
+        "address",
+        "article",
+        "aside",
+        "base",
+        "basefont",
+        "blockquote",
+        "body",
+        "caption",
+        "center",
+        "col",
+        "colgroup",
+        "dd",
+        "details",
+        "dialog",
+        "dir",
+        "div",
+        "dl",
+        "dt",
+        "fieldset",
+        "figcaption",
+        "figure",
+        "footer",
+        "form",
+        "frame",
+        "frameset",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "head",
+        "header",
+        "hr",
+        "html",
+        "iframe",
+        "legend",
+        "li",
+        "link",
+        "main",
+        "menu",
+        "menuitem",
+        "nav",
+        "noframes",
+        "ol",
+        "optgroup",
+        "option",
+        "p",
+        "param",
+        "search",
+        "section",
+        "summary",
+        "table",
+        "tbody",
+        "td",
+        "tfoot",
+        "th",
+        "thead",
+        "title",
+        "tr",
+        "track",
+        "ul",
+    }
+)
+_HTML_TAG_ENDED = frozenset({"pre", "script", "style", "textarea"})
 
-    ``mentions`` holds every command named anywhere on an unquoted line outside
-    a fenced code block. ``instructions`` holds only commands that are the
-    entire line, ignoring surrounding whitespace. Both are case-insensitive
-    and require a word boundary after the command, so ``/restores`` counts as
-    neither. An unclosed fence consumes the rest of the comment rather than
-    allowing its contents to become commands. List-prefixed fences retain their
-    container indentation boundary, so an unindented command after the list is
-    still recognized.
-    """
-    mentions: set[str] = set()
-    instructions: set[str] = set()
+
+def _quote_content(line: str) -> str | None:
+    match = _QUOTE_RE.match(line)
+    if match is None:
+        return None
+    end = match.end()
+    if end < len(line) and line[end] in " \t":
+        end += 1
+    return line[end:]
+
+
+def _list_content(line: str) -> str | None:
+    match = _LIST_RE.match(line)
+    if match is None:
+        return None
+    return line[match.end() :]
+
+
+def _html_block_start(line: str) -> tuple[str, str] | None:
+    if _HTML_COMMENT_RE.match(line):
+        if "-->" in line:
+            return "closed", ""
+        return "comment", ""
+    match = _HTML_OPEN_RE.match(line)
+    if match is None:
+        return None
+    tag = match.group("tag").lower()
+    remainder = line[match.end() :]
+    if tag in _HTML_TAG_ENDED:
+        if re.search(rf"</{re.escape(tag)}\s*>", remainder, re.IGNORECASE):
+            return "closed", ""
+        return "tag", tag
+    if tag in _HTML_BLANK_TAGS or not remainder.strip():
+        return "blank", ""
+    return None
+
+
+def _is_block_start(line: str) -> bool:
+    return bool(
+        _QUOTE_RE.match(line)
+        or _LIST_RE.match(line)
+        or _HEADING_RE.match(line)
+        or _THEMATIC_RE.fullmatch(line)
+        or _opening_fence(line) is not None
+        or _html_block_start(line) is not None
+    )
+
+
+def _container_paragraph(content: str, previous: bool = False) -> bool:
+    """Whether unmarked following lines continue a quoted/list paragraph."""
+    if not content.strip():
+        return False
+    quote = _quote_content(content)
+    if quote is not None:
+        return _container_paragraph(quote, previous)
+    if _opening_fence(content) is not None or _html_block_start(content) is not None:
+        return False
+    if _HEADING_RE.match(content) or _THEMATIC_RE.fullmatch(content):
+        return False
+    nested_list = _list_content(content)
+    if nested_list is not None:
+        return _container_paragraph(nested_list, False)
+    # Indented lines can continue an already open paragraph; they cannot start
+    # one as indented code.
+    return previous or not content.startswith(("    ", "\t"))
+
+
+def _html_ends(state: tuple[str, str], line: str) -> bool:
+    kind, value = state
+    if kind == "blank":
+        return not line.strip()
+    if kind == "comment":
+        return "-->" in line
+    if kind == "tag":
+        return re.search(rf"</{re.escape(value)}\s*>", line, re.IGNORECASE) is not None
+    return False
+
+
+def _markdown_lines(body: str) -> tuple[list[str | None], list[bool]]:
+    lines = body.splitlines()
+    visible: list[str | None] = [None] * len(lines)
+    breaks = [True] * len(lines)
     fence: tuple[str, int, int] | None = None
-    for raw_line in body.splitlines():
+    html: tuple[str, str] | None = None
+    lazy_paragraph = False
+    paragraph_open = False
+    for index, raw in enumerate(lines):
         if fence is not None:
             character, minimum_length, content_indent = fence
-            if not raw_line.strip():
-                # Blank lines do not end either a top-level or list-item fence.
+            if not raw.strip():
+                paragraph_open = False
                 continue
-            if _indent_columns(raw_line) < content_indent:
-                # The list item ended. Process this line as outside the fence;
-                # it may be a real command or a new top-level fence.
+            if _indent_columns(raw) < content_indent:
                 fence = None
             else:
-                if _is_fence_close(raw_line, character, minimum_length, content_indent):
+                paragraph_open = False
+                if _is_fence_close(raw, character, minimum_length, content_indent):
                     fence = None
                 continue
-        line = raw_line.lstrip()
-        # A quoted line repeats someone else's words; it is never an instruction.
-        if line.startswith(">"):
+        if html is not None:
+            paragraph_open = False
+            if _html_ends(html, raw):
+                html = None
             continue
-        opening = _opening_fence(raw_line)
+        if not raw.strip():
+            lazy_paragraph = False
+            paragraph_open = False
+            continue
+        quote = _quote_content(raw)
+        if quote is not None:
+            paragraph_open = False
+            lazy_paragraph = _container_paragraph(quote, lazy_paragraph)
+            continue
+        if lazy_paragraph:
+            if not _is_block_start(raw):
+                paragraph_open = False
+                continue
+            lazy_paragraph = False
+        opening = _opening_fence(raw)
         if opening is not None:
             fence = opening
+            paragraph_open = False
+            lazy_paragraph = False
             continue
-        alone = raw_line.strip()
+        html_start = _html_block_start(raw)
+        if html_start is not None:
+            paragraph_open = False
+            lazy_paragraph = False
+            if html_start[0] != "closed":
+                html = html_start
+            continue
+        list_content = _list_content(raw)
+        if list_content is not None:
+            visible[index] = raw
+            breaks[index] = True
+            paragraph_open = False
+            lazy_paragraph = _container_paragraph(list_content, False)
+            continue
+        if _is_block_start(raw):
+            visible[index] = raw
+            breaks[index] = True
+            paragraph_open = False
+            lazy_paragraph = False
+            continue
+        visible[index] = raw
+        breaks[index] = not paragraph_open
+        paragraph_open = True
+    return visible, breaks
+
+
+def _escaped(line: str, position: int) -> bool:
+    backslashes = 0
+    position -= 1
+    while position >= 0 and line[position] == "\\":
+        backslashes += 1
+        position -= 1
+    return backslashes % 2 == 1
+
+
+def _mask_inline_code(lines: list[str]) -> list[str]:
+    runs: list[tuple[int, int, int, int]] = [
+        (line_index, match.start(), match.end(), match.end() - match.start())
+        for line_index, line in enumerate(lines)
+        for match in _BACKTICK_RE.finditer(line)
+    ]
+    if not runs:
+        return lines.copy()
+    next_same: list[int | None] = [None] * len(runs)
+    latest: dict[int, int] = {}
+    for index in range(len(runs) - 1, -1, -1):
+        length = runs[index][3]
+        next_same[index] = latest.get(length)
+        latest[length] = index
+    characters = [list(line) for line in lines]
+    index = 0
+    while index < len(runs):
+        line_index, start, end, _ = runs[index]
+        if _escaped(lines[line_index], start):
+            index += 1
+            continue
+        closing = next_same[index]
+        if closing is None:
+            index += 1
+            continue
+        close_line, close_start, close_end, _ = runs[closing]
+        for current in range(line_index, close_line + 1):
+            line_start = start if current == line_index else 0
+            line_end = close_end if current == close_line else len(lines[current])
+            for position in range(line_start, line_end):
+                if current == line_index and start <= position < end:
+                    continue
+                if current == close_line and close_start <= position < close_end:
+                    continue
+                characters[current][position] = " "
+        index = closing + 1
+    return ["".join(line) for line in characters]
+
+
+def _command_scan(body: str) -> tuple[set[str], set[str]]:
+    """Return command mentions and instructions outside Markdown non-command contexts.
+
+    Fenced and HTML code, inline code spans, and quoted or list-item lazy
+    continuations are not commands. Ordinary paragraph lines retain the
+    existing surrounding-whitespace rule.
+    """
+    visible, breaks = _markdown_lines(body)
+    masked: list[str | None] = visible.copy()
+    index = 0
+    while index < len(visible):
+        if visible[index] is None:
+            index += 1
+            continue
+        end = index + 1
+        while end < len(visible) and visible[end] is not None and not breaks[end]:
+            end += 1
+        group = [line for line in visible[index:end] if line is not None]
+        masked[index:end] = _mask_inline_code(group)
+        index = end
+    mentions: set[str] = set()
+    instructions: set[str] = set()
+    for raw in masked:
+        if raw is None:
+            continue
+        line = raw.lstrip()
+        alone = raw.strip()
         for name, pattern in _COMMAND_PATTERNS.items():
             if pattern.search(line):
                 mentions.add(name)
