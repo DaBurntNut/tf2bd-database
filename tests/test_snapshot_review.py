@@ -288,6 +288,27 @@ class ParseCommandsTests(unittest.TestCase):
         self.assertEqual(parse_commands(body), (True, False))
         self.assertEqual(parse_instructions(body), (True, False))
 
+    def test_list_prefixed_fenced_code_commands_are_not_commands(self):
+        for body in (
+            "- ```text\n  /restore\n  ```",
+            "1. ```text\n   /approve\n   ```",
+            "- ~~~text\n  /restore\n  ~~~",
+        ):
+            with self.subTest(body=body):
+                self.assertEqual(parse_commands(body), (False, False))
+                self.assertEqual(parse_instructions(body), (False, False))
+
+    def test_list_fence_preserves_commands_outside_the_container(self):
+        closed = "- ```text\n  /restore\n  ```\n/approve"
+        self.assertEqual(parse_commands(closed), (False, True))
+        self.assertEqual(parse_instructions(closed), (False, True))
+
+        # An unindented line ends the list fence; a later indented fence is a
+        # new code block rather than a command instruction.
+        unindented = "- ```text\n/restore\n  ```\n/approve"
+        self.assertEqual(parse_commands(unindented), (True, False))
+        self.assertEqual(parse_instructions(unindented), (True, False))
+
     def test_homoglyph_command_matches_nothing(self):
         self.assertEqual(parse_commands("/appr\u043eve"), (False, False))
         self.assertEqual(parse_instructions("/app\u043fr\u0435st\u043ere"), (False, False))
@@ -2020,7 +2041,11 @@ class ClassifyCommandTests(unittest.TestCase):
         self.assertEqual(decision.decision, "no_command")
 
     def test_fenced_code_command_is_not_applied(self):
-        for body in ("```text\n/restore\n```", "~~~text\n/approve\n~~~"):
+        for body in (
+            "```text\n/restore\n```",
+            "~~~text\n/approve\n~~~",
+            "- ```text\n  /restore\n  ```",
+        ):
             with self.subTest(body=body):
                 decision = classify_command(
                     body=body,
