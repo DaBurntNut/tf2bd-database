@@ -666,11 +666,12 @@ def select_issue(
     instead of acting on an unreadable state. When no review issue matches,
     this returns ``None``.
 
-    By default the lowest-numbered match wins, so a duplicate open review cannot
-    take over the state. The workflow passes ``newest=True`` for the closed list,
-    where the highest number wins, since an older closed review belongs to a
-    snapshot that has long since moved on. The flag applies to whatever list it
-    is given; the function does not tell open from closed reviews.
+    By default, one match selects a review. Multiple matches raise ``SyncError``
+    rather than letting an arbitrary open review decide which other review is
+    ignored. The workflow passes ``newest=True`` for the closed list, where an
+    older closed review belongs to a snapshot that has long since moved on. The
+    flag applies to whatever list it is given; the function does not tell open
+    from closed reviews.
 
     ``unresolved_only=True`` skips issues whose marker already records an
     outcome. Without it, one decided review closed after an older hand-closed
@@ -737,7 +738,9 @@ def select_issue(
         return None
     if newest:
         return max(matches, key=lambda entry: entry[0])
-    return min(matches, key=lambda entry: entry[0])
+    if len(matches) > 1:
+        raise SyncError("multiple snapshot-review issues match; investigate before acting")
+    return matches[0]
 
 
 def validate_review_list(payload: object, *, timelines: Mapping[int, object]) -> None:
