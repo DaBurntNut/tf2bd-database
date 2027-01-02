@@ -882,7 +882,7 @@ _HEADING_RE = re.compile(r"^ {0,3}#{1,6}(?:[ \t]|$)")
 _THEMATIC_RE = re.compile(r"^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")
 _HTML_OPEN_RE = re.compile(r"^ {0,3}<(?P<tag>[A-Za-z][A-Za-z0-9-]*)(?:[ \t][^>]*)?>")
 _HTML_COMMENT_RE = re.compile(r"^ {0,3}<!--")
-_BACKTICK_RE = re.compile(r"`+")
+_INLINE_CODE_TOKEN_RE = re.compile(r"`+|<code\b[^>]*>|</code\s*>", re.IGNORECASE)
 _HTML_BLANK_TAGS = frozenset(
     {
         "address",
@@ -1110,32 +1110,49 @@ def _escaped(line: str, position: int) -> bool:
     return backslashes % 2 == 1
 
 
+def _inline_code_token(line_index: int, match: re.Match[str]) -> tuple[int, int, int, str, int]:
+    """Describe one backtick run or HTML code-element delimiter."""
+    text = match.group(0)
+    if text.startswith("`"):
+        return line_index, match.start(), match.end(), "tick", len(text)
+    if text.startswith("</"):
+        return line_index, match.start(), match.end(), "html_close", 0
+    return line_index, match.start(), match.end(), "html_open", 0
+
+
 def _mask_inline_code(lines: list[str]) -> list[str]:
-    runs: list[tuple[int, int, int, int]] = [
-        (line_index, match.start(), match.end(), match.end() - match.start())
+    """Mask backtick and HTML code spans without masking following prose."""
+    tokens: list[tuple[int, int, int, str, int]] = [
+        _inline_code_token(line_index, match)
         for line_index, line in enumerate(lines)
-        for match in _BACKTICK_RE.finditer(line)
+        for match in _INLINE_CODE_TOKEN_RE.finditer(line)
     ]
-    if not runs:
+    if not tokens:
         return lines.copy()
-    next_same: list[int | None] = [None] * len(runs)
-    latest: dict[int, int] = {}
-    for index in range(len(runs) - 1, -1, -1):
-        length = runs[index][3]
-        next_same[index] = latest.get(length)
-        latest[length] = index
+    next_match: list[int | None] = [None] * len(tokens)
+    next_ticks: dict[int, int] = {}
+    next_html_close: int | None = None
+    for index in range(len(tokens) - 1, -1, -1):
+        kind, length = tokens[index][3], tokens[index][4]
+        if kind == "tick":
+            next_match[index] = next_ticks.get(length)
+            next_ticks[length] = index
+        elif kind == "html_open":
+            next_match[index] = next_html_close
+        elif kind == "html_close":
+            next_html_close = index
     characters = [list(line) for line in lines]
     index = 0
-    while index < len(runs):
-        line_index, start, end, _ = runs[index]
-        if _escaped(lines[line_index], start):
+    while index < len(tokens):
+        line_index, start, end, kind, _ = tokens[index]
+        if kind == "html_close" or (kind == "tick" and _escaped(lines[line_index], start)):
             index += 1
             continue
-        closing = next_same[index]
+        closing = next_match[index]
         if closing is None:
             index += 1
             continue
-        close_line, close_start, close_end, _ = runs[closing]
+        close_line, close_start, close_end, _, _ = tokens[closing]
         for current in range(line_index, close_line + 1):
             line_start = start if current == line_index else 0
             line_end = close_end if current == close_line else len(lines[current])
