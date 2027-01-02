@@ -316,6 +316,8 @@ class ParseCommandsTests(unittest.TestCase):
             "- quoted item\n/restore",
             "<pre>\n/restore\n</pre>",
             "<code>\n/approve\n</code>",
+            "<code>example\n/restore\n</code>",
+            "<code class=\"example\">example\n/approve\n</code>",
             "<!--\n/restore\n-->",
             "` /restore and /approve `",
         ):
@@ -330,6 +332,7 @@ class ParseCommandsTests(unittest.TestCase):
             ("- quoted item\n\n/restore", (True, False), (True, False)),
             ("<pre>\n/restore\n</pre>\n/approve", (False, True), (False, True)),
             ("<code>\n/approve\n</code>\n\n/restore", (True, False), (True, False)),
+            ("<code>example\n/restore\n</code>\n/approve", (False, True), (False, True)),
             ("Use `example\n/restore", (True, False), (True, False)),
             ("`example` /restore and /approve", (True, True), (False, False)),
         )
@@ -2091,6 +2094,7 @@ class ClassifyCommandTests(unittest.TestCase):
             "> quoted paragraph\n/restore",
             "- quoted item\n/restore",
             "<pre>\n/restore\n</pre>",
+            "<code>example\n/restore\n</code>",
         ):
             with self.subTest(body=body):
                 decision = classify_command(
