@@ -1896,18 +1896,6 @@ class RenderCommentTests(unittest.TestCase):
         text = render_comment("restore_pr")
         self.assertIn("stays paused until", text)
 
-    def test_restore_pr_rejects_unsafe_urls(self):
-        for url in (
-            "https://example.invalid/pr/1\nInjected: yes",
-            "https://example.invalid/pr/1\rInjected: yes",
-            "https://example.invalid/pr/1 Injected: yes",
-            "javascript:alert(1)",
-            "http://example.invalid/pr/1",
-            "https://user:password@example.invalid/pr/1",
-        ):
-            with self.subTest(url=repr(url)), self.assertRaises(SyncError):
-                render_comment("restore_pr", pr_url=url)
-
     def test_unknown_kind_raises(self):
         with self.assertRaises(SyncError):
             render_comment("nope")

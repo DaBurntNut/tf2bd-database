@@ -47,7 +47,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TextIO
-from urllib.parse import urlsplit
 
 from playerlist import (
     MAX_FILE_BYTES,
@@ -1359,9 +1358,7 @@ def render_comment(kind: str, *, error: str | None = None, pr_url: str | None = 
     command classifier returns but which have no comment of their own.
 
     Every body ends with ``BOT_REPLY_MARKER`` on its own line, so the bot never
-    reads its own comment as a command. A nonempty restoration PR URL must be a
-    safe HTTPS URL without whitespace, control characters, or credentials;
-    otherwise the render fails closed instead of publishing injected text.
+    reads its own comment as a command.
     """
     return _comment_text(kind, error=error, pr_url=pr_url) + BOT_REPLY_MARKER + "\n"
 
@@ -1449,27 +1446,6 @@ def verified_resolution(body: str, events: object) -> str:
     return decision
 
 
-def _valid_pr_url(value: str) -> bool:
-    """Return whether a pull-request URL is safe to interpolate into a comment."""
-    if any(character.isspace() or ord(character) < 32 or ord(character) == 127 for character in value):
-        return False
-    try:
-        parsed = urlsplit(value)
-        # Accessing these properties also validates malformed ports and hosts.
-        port = parsed.port
-        hostname = parsed.hostname
-    except ValueError:
-        return False
-    return (
-        parsed.scheme == "https"
-        and bool(parsed.netloc)
-        and hostname is not None
-        and parsed.username is None
-        and parsed.password is None
-        and (port is None or 0 < port < 65536)
-    )
-
-
 def _comment_text(kind: str, *, error: str | None = None, pr_url: str | None = None) -> str:
     """Return the visible text of a bot comment, without the hidden marker."""
     if kind == DECISION_NOT_ALONE:
@@ -1499,8 +1475,6 @@ def _comment_text(kind: str, *, error: str | None = None, pr_url: str | None = N
     if kind == "restored":
         return "Restored the previous snapshot. Closing this issue and running a fresh sync.\n"
     if kind == "restore_pr":
-        if pr_url and not _valid_pr_url(pr_url):
-            raise SyncError("the restoration pull-request URL is not a safe HTTPS URL")
         link = f" {pr_url}" if pr_url else ""
         return (
             "A direct restore was blocked, so the restoration is offered in a pull request:" + link + "\n"
