@@ -817,20 +817,56 @@ def validate_review_list(payload: object, *, timelines: Mapping[int, object]) ->
                     pending.append(neighbor)
 
 
+_FENCE_OPEN_RE = re.compile(r"^ {0,3}(?P<fence>`{3,}|~{3,})(?P<info>.*)$", re.ASCII)
+_FENCE_CLOSE_RE = re.compile(r"^ {0,3}(?P<fence>`+|~+)[ \t]*$", re.ASCII)
+
+
+def _opening_fence(line: str) -> tuple[str, int] | None:
+    """Return the fence character and length when a line opens a code fence."""
+    match = _FENCE_OPEN_RE.fullmatch(line)
+    if match is None:
+        return None
+    fence = match.group("fence")
+    # CommonMark does not allow a backtick in a backtick fence's info string.
+    if fence[0] == "`" and "`" in match.group("info"):
+        return None
+    return fence[0], len(fence)
+
+
+def _is_fence_close(line: str, character: str, minimum_length: int) -> bool:
+    """Return whether a line closes the active code fence."""
+    match = _FENCE_CLOSE_RE.fullmatch(line)
+    if match is None:
+        return False
+    fence = match.group("fence")
+    return fence[0] == character and len(fence) >= minimum_length
+
+
 def _command_scan(body: str) -> tuple[set[str], set[str]]:
     """Return ``(mentions, instructions)`` for one comment body.
 
-    ``mentions`` holds every command named anywhere on an unquoted line.
-    ``instructions`` holds only commands that are the entire line, ignoring
-    surrounding whitespace. Both are case-insensitive and require a word
-    boundary after the command, so ``/restores`` counts as neither.
+    ``mentions`` holds every command named anywhere on an unquoted line outside
+    a fenced code block. ``instructions`` holds only commands that are the
+    entire line, ignoring surrounding whitespace. Both are case-insensitive
+    and require a word boundary after the command, so ``/restores`` counts as
+    neither. An unclosed fence consumes the rest of the comment rather than
+    allowing its contents to become commands.
     """
     mentions: set[str] = set()
     instructions: set[str] = set()
+    fence: tuple[str, int] | None = None
     for raw_line in body.splitlines():
         line = raw_line.lstrip()
         # A quoted line repeats someone else's words; it is never an instruction.
         if line.startswith(">"):
+            continue
+        if fence is not None:
+            if _is_fence_close(raw_line, *fence):
+                fence = None
+            continue
+        opening = _opening_fence(raw_line)
+        if opening is not None:
+            fence = opening
             continue
         alone = raw_line.strip()
         for name, pattern in _COMMAND_PATTERNS.items():
